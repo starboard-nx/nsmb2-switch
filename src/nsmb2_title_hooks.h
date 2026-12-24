@@ -487,6 +487,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // pixel-exactly inside their NSMBUD-style slots under the Timer. Yield is
     // disabled because the yield test uses the full Src rect (which would always
     // overlap the Timer); presence gating keeps it off every menu/map screen.
+    // Layout gate: Coin Rush (PlaySceneInfoMeterCoin1P_00, slots at y=165) and
+    // StreetPass Coin Rush reuse the same 320x240 / 512x256 backdrop size but
+    // have no Score pane, so RequireMatchedRegionMask on Region 5 (1P Score
+    // digits) keeps the slot-free [24..168, 98..140] strip from leaking there.
+    // 2P Co-op (slots at x 110/160/210) never reaches this: its 0.70x item box
+    // (~81x59 halves) fails Region 0's >=100x74 presence anchor.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 0.0F;
@@ -513,6 +519,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.YieldToUpperUi = false;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
+        r.RequireMatchedRegionMask = static_cast<uint8_t>(1U << 5U);
         p.AddLowerHudRegion(r);
     }
 

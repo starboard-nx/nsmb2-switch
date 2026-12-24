@@ -412,6 +412,13 @@ void TestProfileAndLayoutBounds() {
                 "Star Coin slot clip must cover all three 40x40 slots");
         Require(!slots.YieldToUpperUi && !slots.CountsForHudPresence && slots.RequireHudPresence,
                 "Star Coin slot backdrop must not yield on its full-screen Src rect or count as presence");
+        Require(slots.RequireMatchedRegionMask == static_cast<uint8_t>(1U << 5U) &&
+                    profile.LowerHudRegions[5].SrcTop - 2.5F > 145.0F,
+                "Star Coin slot backdrop must require 1P Score digits (absent in Coin Rush, whose slots sit at y=165)");
+        // 2P Co-op N_ItemSetP_00 is scaled 0.70x (W_Item_00 halves ~81x59), so it
+        // must never establish HUD presence (its slots at x 110/160/210 would leak).
+        Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false) == -1,
+                "2P 0.70x Reserve Item frame must not satisfy the Region 0 presence anchor");
         Require(slots.AnchorX == coins.AnchorX && slots.AnchorY == coins.AnchorY &&
                     slots.TargetX == coins.TargetX && slots.TargetY == coins.TargetY &&
                     slots.Scale == coins.Scale && slots.WideSide == coins.WideSide,
