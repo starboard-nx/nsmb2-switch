@@ -38,6 +38,16 @@ struct Nsmb2BuildInfo {
     uint32_t DataAddress = 0U;
     uint32_t DataSize = 0U;
 
+    // 16:9 foreground tilemap culling hook targets (verified across all 5
+    // regional code.bin dumps, zero direct callers to CourseScene::draw):
+    //   CourseSceneDrawVtableSlot: .rodata vtable slot holding CourseScene::draw
+    //   CourseSceneDrawOrigPc:     .text entry of CourseScene::draw
+    //   CourseViewRectPtr:         .data global holding the view-rect singleton
+    //                              whose [ptr + 0x10..0x1C] is {L, T, R, B}.
+    uint32_t CourseSceneDrawVtableSlot = 0U;
+    uint32_t CourseSceneDrawOrigPc = 0U;
+    uint32_t CourseViewRectPtr = 0U;
+
     [[nodiscard]] constexpr bool IsImmutableAddress(uint32_t addr) const noexcept {
         if ((addr & 3U) != 0U) {
             return false;
@@ -47,6 +57,11 @@ struct Nsmb2BuildInfo {
         const bool inRodata = RodataSize >= 4U && addr >= RodataAddress &&
                               (addr - RodataAddress) <= (RodataSize - 4U);
         return inText || inRodata;
+    }
+
+    [[nodiscard]] constexpr bool IsDataAddress(uint32_t addr) const noexcept {
+        return (addr & 3U) == 0U && DataSize >= 4U && addr >= DataAddress &&
+               (addr - DataAddress) <= (DataSize - 4U);
     }
 };
 
@@ -71,6 +86,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x00100000U, 0x00469484U,
         0x0056A000U, 0x0006F5CCU,
         0x005DA000U, 0x00028F40U,
+        0x005C4CACU, 0x003CE45CU, 0x005E64C0U,
     },
     // North America v0 (CTR-P-ABEE, title 000400000007AE00)
     {
@@ -92,6 +108,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x00100000U, 0x00469454U,
         0x0056A000U, 0x0006F5CCU,
         0x005DA000U, 0x00028F40U,
+        0x005C4CACU, 0x003CE42CU, 0x005E64C0U,
     },
     // Japan v0 (CTR-P-ABEJ, title 000400000007AD00)
     {
@@ -113,6 +130,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x00100000U, 0x004693C4U,
         0x0056A000U, 0x0006F5CCU,
         0x005DA000U, 0x00028F40U,
+        0x005C4CACU, 0x003CE39CU, 0x005E64C0U,
     },
     // Korea v0 (CTR-P-ABEK, title 00040000000B8900)
     {
@@ -134,6 +152,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x00100000U, 0x00469D84U,
         0x0056A000U, 0x0006F754U,
         0x005DA000U, 0x00028F78U,
+        0x005C4E2CU, 0x003CEB50U, 0x005E64C0U,
     },
     // Taiwan v0 (CTR-P-ABEW, title 00040000000B8A00)
     {
@@ -155,6 +174,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x00100000U, 0x00469EF4U,
         0x0056A000U, 0x0006F754U,
         0x005DA000U, 0x00028F78U,
+        0x005C4E2CU, 0x003CEB88U, 0x005E64C0U,
     },
 }};
 
@@ -206,6 +226,11 @@ static_assert([]() constexpr {
     for (size_t i = 0U; i < kNsmb2KnownBuilds.size(); ++i) {
         const auto& b = kNsmb2KnownBuilds[i];
         if (b.Region == Nsmb2BuildRegion::Unknown || b.TitleId == 0ULL) {
+            return false;
+        }
+        if (!b.IsImmutableAddress(b.CourseSceneDrawVtableSlot) ||
+            !b.IsImmutableAddress(b.CourseSceneDrawOrigPc) ||
+            !b.IsDataAddress(b.CourseViewRectPtr)) {
             return false;
         }
         for (size_t w = 0U; w < b.Words.size(); ++w) {

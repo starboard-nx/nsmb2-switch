@@ -654,6 +654,7 @@ inline void RegisterTitleHooks() noexcept {
         "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
     };
     h.Settings = MakeNsmb2SettingsProvider();
+    h.Cheats = MakeNsmb2CheatsProvider();
     StarboardCtr::SetTitleHooks(h);
 }
 

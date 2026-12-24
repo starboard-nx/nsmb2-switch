@@ -1,7 +1,9 @@
 #include "nsmb2_build_signatures.h"
+#include "nsmb2_runtime_hooks.h"
 #include "nsmb2_title_hooks.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -502,12 +504,179 @@ void TestProfileAndLayoutBounds() {
             "boot overlay phase helper must transition cleanly on gameplay entry");
 }
 
+struct FakeHookMemory {
+    std::unordered_map<uint32_t, uint32_t> Words;
+
+    [[nodiscard]] bool IsMapped(uint32_t addr, size_t size) const noexcept {
+        for (size_t off = 0U; off < size; off += 4U) {
+            if (Words.find(addr + static_cast<uint32_t>(off)) == Words.end()) {
+                return false;
+            }
+        }
+        return size > 0U;
+    }
+
+    [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+        const auto it = Words.find(addr);
+        if (it == Words.end()) {
+            return false;
+        }
+        if (out != nullptr) {
+            *out = it->second;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool Write32(uint32_t addr, uint32_t val) const noexcept {
+        // Mirror guest MMU permissions: immutable .text/.rodata reject Write32.
+        if (addr < 0x005DA000U) {
+            return false;
+        }
+        auto& self = const_cast<FakeHookMemory&>(*this);
+        if (self.Words.find(addr) == self.Words.end()) {
+            return false;
+        }
+        self.Words[addr] = val;
+        return true;
+    }
+
+    [[nodiscard]] bool WriteHostBytes(uint32_t addr,
+                                      std::span<const uint8_t> bytes) const noexcept {
+        if ((addr & 3U) != 0U || bytes.size() != 4U) {
+            return false;
+        }
+        auto& self = const_cast<FakeHookMemory&>(*this);
+        if (self.Words.find(addr) == self.Words.end()) {
+            return false;
+        }
+        self.Words[addr] = static_cast<uint32_t>(bytes[0]) |
+                           (static_cast<uint32_t>(bytes[1]) << 8U) |
+                           (static_cast<uint32_t>(bytes[2]) << 16U) |
+                           (static_cast<uint32_t>(bytes[3]) << 24U);
+        return true;
+    }
+};
+
+void TestRuntimeTileCullHook() {
+    using StarboardTitle::Nsmb2RuntimeHooks;
+
+    // 1. Verify Cheats provider is registered and exposes pre/post PCs.
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    Require(hooks.Cheats.ShouldUpdate != nullptr && hooks.Cheats.Update != nullptr &&
+                hooks.Cheats.HandlesPc != nullptr && hooks.Cheats.ExecuteHook != nullptr &&
+                hooks.Cheats.NoteStateRestored != nullptr &&
+                hooks.Cheats.FormatPerfMetrics != nullptr,
+            "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks via Cheats provider");
+    Require(hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPreHookPc) &&
+                hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPostHookPc) &&
+                !hooks.Cheats.HandlesPc(0x00100000U),
+            "HandlesPc must match only the pre/post tile-cull hook PCs");
+
+    // 2. Test all 5 regional builds: signature detection, vtable patch, pre/post widen+restore.
+    constexpr uint32_t kCamObjAddr = 0x14001000U;
+    for (const auto& build : StarboardTitle::kNsmb2KnownBuilds) {
+        FakeHookMemory mem;
+        for (const auto& [addr, word] : build.Words) {
+            mem.Words[addr] = word;
+        }
+        mem.Words[build.CourseSceneDrawVtableSlot] = build.CourseSceneDrawOrigPc;
+        mem.Words[build.CourseViewRectPtr] = kCamObjAddr;
+        mem.Words[kCamObjAddr + 0x10U] = std::bit_cast<uint32_t>(100.0F);
+        mem.Words[kCamObjAddr + 0x14U] = std::bit_cast<uint32_t>(0.0F);
+        mem.Words[kCamObjAddr + 0x18U] = std::bit_cast<uint32_t>(500.0F);
+        mem.Words[kCamObjAddr + 0x1CU] = std::bit_cast<uint32_t>(240.0F);
+
+        Nsmb2RuntimeHooks runtime;
+        Require(runtime.ShouldUpdate(), "unverified runtime should request Update");
+        Require(runtime.Update(mem), "first Update on valid build should report signature check");
+        Require(runtime.GetStats().SignatureMatches &&
+                    runtime.GetStats().Region == build.Region &&
+                    runtime.GetStats().VtableHookPatched,
+                "valid build must verify signature and patch CourseScene::draw vtable slot");
+        Require(mem.Words[build.CourseSceneDrawVtableSlot] == Nsmb2RuntimeHooks::kBgDrawPreHookPc,
+                "CourseScene::draw vtable slot must point to pre-hook sentinel");
+
+        uint32_t regs[16]{};
+        regs[14] = 0x003CE900U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
+                "pre-hook must execute cleanly");
+        Require(nextPc == build.CourseSceneDrawOrigPc && regs[15] == build.CourseSceneDrawOrigPc,
+                "pre-hook must branch to original CourseScene::draw");
+        Require(regs[14] == Nsmb2RuntimeHooks::kBgDrawPostHookPc,
+                "pre-hook must redirect LR to post-hook sentinel");
+        Require(std::bit_cast<float>(mem.Words[kCamObjAddr + 0x10U]) ==
+                    100.0F - Nsmb2RuntimeHooks::kTileCullExtraHalfWidth &&
+                std::bit_cast<float>(mem.Words[kCamObjAddr + 0x18U]) ==
+                    500.0F + Nsmb2RuntimeHooks::kTileCullExtraHalfWidth,
+                "pre-hook must widen left/right view rect by kTileCullExtraHalfWidth");
+
+        nextPc = 0U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPostHookPc, st, mem, &nextPc),
+                "post-hook must execute cleanly");
+        Require(nextPc == 0x003CE900U && regs[15] == 0x003CE900U,
+                "post-hook must return to caller LR");
+        Require(mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F) &&
+                mem.Words[kCamObjAddr + 0x18U] == std::bit_cast<uint32_t>(500.0F),
+                "post-hook must restore exact original IEEE-754 left/right bits");
+
+        // Stale-save recovery in Update() if post-hook was skipped.
+        regs[14] = 0x003CE904U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
+                "second pre-hook should succeed");
+        (void)runtime.Update(mem);
+        Require(mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F) &&
+                mem.Words[kCamObjAddr + 0x18U] == std::bit_cast<uint32_t>(500.0F) &&
+                runtime.GetStats().TileCullStaleRestores == 1U,
+                "Update must restore any orphaned widened view rect");
+
+        // Invalid width / null camPtr must passthrough without modifying RAM or LR.
+        mem.Words[kCamObjAddr + 0x18U] = std::bit_cast<uint32_t>(120.0F);
+        regs[14] = 0x003CE908U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
+                "invalid width must safely passthrough");
+        Require(nextPc == build.CourseSceneDrawOrigPc && regs[14] == 0x003CE908U &&
+                mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F),
+                "passthrough must leave LR and view rect untouched");
+
+        // Perf metrics + NoteStateRestored reset.
+        char perfBuf[128]{};
+        const size_t perfLen = runtime.FormatPerfMetrics(perfBuf, sizeof(perfBuf));
+        Require(perfLen > 0U && std::strstr(perfBuf, "nsmb2_bg_widen=1") != nullptr,
+                "FormatPerfMetrics must emit nsmb2_bg_widen=1");
+        runtime.NoteStateRestored();
+        Require(!runtime.GetStats().SignatureChecked && !runtime.GetStats().VtableHookPatched,
+                "NoteStateRestored must reset signature and vtable hook state");
+    }
+
+    // 3. Unknown build must never patch the vtable.
+    {
+        FakeHookMemory badMem;
+        for (const auto& [addr, word] : StarboardTitle::kNsmb2KnownBuilds[0].Words) {
+            badMem.Words[addr] = word ^ 0x12345678U;
+        }
+        const uint32_t slot = StarboardTitle::kNsmb2KnownBuilds[0].CourseSceneDrawVtableSlot;
+        const uint32_t orig = StarboardTitle::kNsmb2KnownBuilds[0].CourseSceneDrawOrigPc;
+        badMem.Words[slot] = orig;
+
+        Nsmb2RuntimeHooks runtime;
+        (void)runtime.Update(badMem);
+        Require(runtime.GetStats().SignatureChecked && !runtime.GetStats().SignatureMatches &&
+                    !runtime.GetStats().VtableHookPatched && !runtime.ShouldUpdate(),
+                "unknown build must fail verification and disable updates");
+        Require(badMem.Words[slot] == orig,
+                "unknown build must never modify vtable memory");
+    }
+}
+
 } // namespace
 
 int main() {
     TestIdentityAndHooks();
     TestBuildSignaturesAllRegions();
     TestProfileAndLayoutBounds();
+    TestRuntimeTileCullHook();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);
