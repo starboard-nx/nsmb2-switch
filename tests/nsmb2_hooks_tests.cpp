@@ -312,7 +312,7 @@ void TestProfileAndLayoutBounds() {
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
-    Require(profile.LowerHudRegionCount == 6U, "profile should register 6 verified LowerHudRegions");
+    Require(profile.LowerHudRegionCount == 7U, "profile should register 7 verified LowerHudRegions");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
 
@@ -397,6 +397,31 @@ void TestProfileAndLayoutBounds() {
             "StarCoin_00 slot 0 (Coin Rush 1P) must match LowerHudRegion 4 (Star Coins CoinRush)");
     Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, true) == 5,
             "PlaySceneInfoMeter T_ScoreNumber_00 must match LowerHudRegion 5 (Score digits)");
+    // Empty Star Coin slots are baked into the 320x240 P_Back_00 backdrop (512x256).
+    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true) == 6,
+            "PlaySceneInfoMeter P_Back_00 backdrop must match LowerHudRegion 6 (empty Star Coin slots)");
+    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, false) == -1,
+            "Star Coin slot backdrop lift must stay gated on in-course HUD presence");
+    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 256U, 256U}, true) == -1,
+            "non-InfoMeter full-screen backdrops must never match the Star Coin slot region");
+    {
+        const auto& slots = profile.LowerHudRegions[6];
+        const auto& coins = profile.LowerHudRegions[3];
+        Require(slots.ClipToSourceRegion && slots.HasClipRect() && slots.ClipLeft <= 25.0F &&
+                    slots.ClipRight >= 167.0F && slots.ClipTop <= 99.0F && slots.ClipBottom >= 139.0F,
+                "Star Coin slot clip must cover all three 40x40 slots");
+        Require(!slots.YieldToUpperUi && !slots.CountsForHudPresence && slots.RequireHudPresence,
+                "Star Coin slot backdrop must not yield on its full-screen Src rect or count as presence");
+        Require(slots.AnchorX == coins.AnchorX && slots.AnchorY == coins.AnchorY &&
+                    slots.TargetX == coins.TargetX && slots.TargetY == coins.TargetY &&
+                    slots.Scale == coins.Scale && slots.WideSide == coins.WideSide,
+                "collected Star Coins must land exactly inside the lifted empty slots");
+        const float slotTop = slots.TargetY + (slots.ClipTop - slots.AnchorY) * slots.Scale;
+        const float slotLeft = slots.TargetX + (slots.ClipLeft - slots.AnchorX) * slots.Scale;
+        const auto& timer = profile.UpperHudRegions[1];
+        Require(slotTop >= timer.TargetY + 14.0F && slotLeft > 340.0F && slotLeft < 352.0F,
+                "Star Coin slots must sit right-aligned directly beneath the Timer without overlap");
+    }
     // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0.
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false) == -1,
             "CourseSelect_00 64x64 P_IconShadow must not match ReserveItem presence");

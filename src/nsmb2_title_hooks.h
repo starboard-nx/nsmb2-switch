@@ -318,7 +318,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // NSMBUD single-screen style:
     //   Top-left:   Lives + Coins (row 1), Score digits (row 2)
     //   Top-center: Reserve Item box
-    //   Top-right:  Timer (row 1), 3 Star/Moon Coins (row 2)
+    //   Top-right:  Timer (row 1), 3 Star/Moon Coin slots + coins (row 2)
     // Courses render with an orthographic 2.5D camera, so LowerHudRequiresUpper3dScene
     // must be false; Region 0's exact 32x32 StockIcon W_Item_00 / W_SelectItemS_00
     // presence anchor prevents false positives on all menu/map screens.
@@ -420,7 +420,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 172.0F;
         r.AnchorY = 99.0F;
         r.TargetX = 392.0F;
-        r.TargetY = 23.0F;
+        r.TargetY = 24.0F;
         r.Scale = 0.30F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = true;
@@ -472,6 +472,45 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.40F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
+        r.CountsForHudPresence = false;
+        r.RequireHudPresence = true;
+        p.AddLowerHudRegion(r);
+    }
+
+    // Region 6: Empty Star/Moon Coin slot silhouettes. NSMB2 never draws the
+    // uncollected slots as separate quads: they are baked into the full-screen
+    // PlaySceneInfoMeter_00 P_Back_00 backdrop (tr_PlaySceneInfoBack1P_00,
+    // 320x240 quad, 512x256 texture). Lift that backdrop scissor-clipped to the
+    // 3 slot circles [24..168, 98..140] (40x40 slots centered (45,119)/(96,119)/(147,119);
+    // tight clip so no pale backdrop margin frames the slots)
+    // with the exact Region 3 anchor/target/scale, so collected coins land
+    // pixel-exactly inside their NSMBUD-style slots under the Timer. Yield is
+    // disabled because the yield test uses the full Src rect (which would always
+    // overlap the Timer); presence gating keeps it off every menu/map screen.
+    {
+        CtrTitleProfile::LowerHudRegion r{};
+        r.SrcLeft = 0.0F;
+        r.SrcTop = 0.0F;
+        r.SrcRight = 320.0F;
+        r.SrcBottom = 240.0F;
+        r.MinDrawWidth = 316.0F;
+        r.MaxDrawWidth = 324.0F;
+        r.MinDrawHeight = 236.0F;
+        r.MaxDrawHeight = 244.0F;
+        r.RequiredTextureWidth = 512U;
+        r.RequiredTextureHeight = 256U;
+        r.ClipToSourceRegion = true;
+        r.ClipLeft = 24.0F;
+        r.ClipTop = 98.0F;
+        r.ClipRight = 168.0F;
+        r.ClipBottom = 140.0F;
+        r.AnchorX = 172.0F;
+        r.AnchorY = 99.0F;
+        r.TargetX = 392.0F;
+        r.TargetY = 24.0F;
+        r.Scale = 0.30F;
+        r.WideSide = 1.0F;
+        r.YieldToUpperUi = false;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         p.AddLowerHudRegion(r);
