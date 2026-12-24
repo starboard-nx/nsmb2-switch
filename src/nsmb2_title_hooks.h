@@ -37,6 +37,12 @@ namespace StarboardTitle {
 //   starboard-ctr's shader precompiler).
 // - ExtData ID: 0x00000000000007AF (EU); verify Coin Rush DLC / StreetPass
 //   services (cecd:u, boss:U, nwm::UDS, nim:aoc, am:app) stub cleanly at boot.
+// Title mode-select card: Center anchor, 30% of window height, bottom-biased
+// (VerticalBias 0.90 -> top = 0.032H + 0.636H * 0.90 = 0.6044H) so it sits
+// between the 3D logo and the copyright bar; footer legend hidden.
+inline constexpr Sm3dl::Renderer::UiOverlayLayoutSpec kNsmb2TitleMenuLayout = {
+    Sm3dl::Renderer::UiOverlayAnchor::Center, 0.30F, 0.025F, 0.020F, 0.58F, true, 0.90F, 0.0F};
+
 inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> titleId) {
     using Sm3dl::Renderer::UiOverlayAnchor;
     using Sm3dlNativeGame::CtrTitleProfile;
@@ -58,8 +64,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.BottomScreenOverlayMinBootDraws = 14U;
     p.BottomScreenOverlayBootEnterFrames = 8U;
     p.OverlayBaseTabLabel = "Course / Map";
-    p.OverlayBootLayout = {UiOverlayAnchor::Center, 0.54F, 0.025F, 0.020F, 0.58F, false, 0.62F, 0.0F};
-    p.OverlayBaseLayout = p.OverlayBootLayout;
+    // Boot phase (Title mode select, File/Mario/Player select, Options: every
+    // bottom menu shown over the 3D title logo before the first course) uses the
+    // compact below-logo card; ResolveActiveOverlayLayout() returns this layout
+    // unconditionally until gameplay starts, so it must never cover the logo.
+    p.OverlayBootLayout = kNsmb2TitleMenuLayout;
+    // Post-boot interactive menus (Shop, Coin Rush, number select) keep the
+    // larger centered in-course modal.
+    p.OverlayBaseLayout = {UiOverlayAnchor::Center, 0.54F, 0.025F, 0.020F, 0.58F, false, 0.62F, 0.0F};
     p.OverlayStartOpensModal = false;
     p.OverlayStyledModalChrome = true;
     p.OverlayModalDarkRim = false;
@@ -559,7 +571,34 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         worldMap.ExitStreak = 5U;
         p.AddLowerAutoModeRule(worldMap);
     }
-    // Rule 4: Interactive bottom-screen menus (FileSelect=61, MarioSelect=32,
+    // Rule 4: Title mode select after returning to title post-boot (Solo Play /
+    // Co-op Play / Options, 31 draws; the boot phase uses OverlayBootLayout)
+    // -> compact NSMBUD-style menu card BELOW the 3D title logo instead of a
+    // 0.54-height centered modal over the logo. Uniquely probed by the full-width
+    // "Options" tab bar ([-3..323, 203..267], 326x64, 16x64 texture). Card spans
+    // ~[0.604..0.904] of the window height: clear of the logo (bottom ~0.58) and
+    // the "(C) Nintendo" / total-coin bar (top ~0.92); D-Pad/A legend hidden so
+    // nothing overlaps that bar.
+    {
+        CtrTitleProfile::LowerScreenAutoModeRule titleMenu{};
+        titleMenu.Action = LowerScreenAutoAction::AutoModal;
+        titleMenu.MinTexturedDraws = 14U;
+        titleMenu.MaxTexturedDraws = 0xFFFFFFFFU;
+        titleMenu.RequireNoLowerHudMatch = true;
+        titleMenu.ProbeLeft = -6.0F;
+        titleMenu.ProbeTop = 200.0F;
+        titleMenu.ProbeRight = 326.0F;
+        titleMenu.ProbeBottom = 270.0F;
+        titleMenu.MaxProbeDrawWidth = 330.0F;
+        titleMenu.MaxProbeDrawHeight = 66.0F;
+        titleMenu.RequiredTextureWidth = 16U;
+        titleMenu.RequiredTextureHeight = 64U;
+        titleMenu.ModalLayout = kNsmb2TitleMenuLayout;
+        titleMenu.EnterStreak = 6U;
+        titleMenu.ExitStreak = 8U;
+        p.AddLowerAutoModeRule(titleMenu);
+    }
+    // Rule 5: Interactive bottom-screen menus (FileSelect=61, MarioSelect=32,
     // PlayerSelect=29, Option=39, SaveConfirmWindow=34, PackSelect=21,
     // ShopInfo=40, CoinRushMiiList=49, CoinRushCourseIn=16, NumberSelect=43,
     // Surechigai=45) -> centered modal that auto-closes on entering a course
@@ -570,7 +609,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         modal.MinTexturedDraws = 14U;
         modal.MaxTexturedDraws = 0xFFFFFFFFU;
         modal.RequireNoLowerHudMatch = true;
-        modal.ModalLayout = p.OverlayBootLayout;
+        modal.ModalLayout = p.OverlayBaseLayout;
         modal.EnterStreak = 6U;
         modal.ExitStreak = 8U;
         p.AddLowerAutoModeRule(modal);

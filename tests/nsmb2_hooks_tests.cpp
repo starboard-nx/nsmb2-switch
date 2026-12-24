@@ -313,8 +313,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
     Require(profile.LowerHudRegionCount == 6U, "profile should register 6 verified LowerHudRegions");
-    Require(profile.LowerAutoModeRuleCount == 5U,
-            "profile should register 5 verified LowerScreenAutoModeRules");
+    Require(profile.LowerAutoModeRuleCount == 6U,
+            "profile should register 6 verified LowerScreenAutoModeRules");
 
     for (uint8_t i = 0U; i < profile.UpperHudRegionCount; ++i) {
         Require(profile.UpperHudRegions[i].Valid(), "every UpperHudRegion must be valid");
@@ -443,7 +443,7 @@ void TestProfileAndLayoutBounds() {
         {41.0F, 224.0F, 41.0F, 224.0F, 16U, 16U},    // W_SelectW_09 at y=224
         {15.5F, 36.0F, 304.5F, 94.0F, 32U, 64U},     // File 1 button
     }};
-    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectCursorBottom) == 4,
+    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectCursorBottom) == 5,
             "FileSelect 16x16 cursor at y=224 must NOT false-match Rule 2 commonDialog");
 
     // 4. World Map bottom screen (CourseSelect_00 = 99 draws, with P_TotalCoin_00 32x32) ->
@@ -458,14 +458,63 @@ void TestProfileAndLayoutBounds() {
             "World Map CourseSelect_00 must classify as Rule 3 AutoCornerCard");
 
     // 5. File Select / Mode Select (61/32 draws, no StockIcon, rivet, or TotalCoin32) ->
-    //    Rule 4 (AutoModal).
+    //    Rule 5 (generic AutoModal).
     const std::array<DrawRect, 2> fileSelectBottom{{
         {15.5F, 36.0F, 304.5F, 94.0F, 32U, 64U},  // File 1 button
         {59.0F, 46.0F, 269.0F, 84.0F, 512U, 256U}, // File 1 text
     }};
-    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectBottom) == 4 &&
+    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectBottom) == 5 &&
+                profile.LowerAutoModeRules[5].Action == LowerScreenAutoAction::AutoModal,
+            "FileSelect_00 (61 draws) must classify as Rule 5 generic AutoModal");
+    Require(profile.LowerAutoModeRules[5].ModalLayout.HeightFraction ==
+                    profile.OverlayBaseLayout.HeightFraction &&
+                profile.LowerAutoModeRules[5].ModalLayout.VerticalBias ==
+                    profile.OverlayBaseLayout.VerticalBias &&
+                profile.OverlayBaseLayout.HeightFraction >= 0.50F,
+            "post-boot generic menus (Shop/Coin Rush) keep the larger centered modal");
+    // Boot phase ignores auto-mode rules (ResolveActiveOverlayLayout returns
+    // OverlayBootLayout), so the boot layout itself must be the below-logo card.
+    Require(profile.OverlayBootLayout.HeightFraction ==
+                    profile.LowerAutoModeRules[4].ModalLayout.HeightFraction &&
+                profile.OverlayBootLayout.VerticalBias ==
+                    profile.LowerAutoModeRules[4].ModalLayout.VerticalBias &&
+                profile.OverlayBootLayout.HideFooterLegend,
+            "boot-phase title menus must use the compact below-logo card");
+
+    // 5b. Title mode select (Solo Play / Co-op Play / Options, 31 draws; dumped
+    //     from hidden Ryujinx frame 1200) -> Rule 4 compact card BELOW the logo.
+    const std::array<DrawRect, 4> titleModeSelectBottom{{
+        {8.2F, 32.2F, 278.6F, 98.8F, 32U, 64U},     // Solo Play button frame
+        {14.0F, 112.3F, 274.0F, 176.3F, 32U, 64U},  // Co-op Play button frame
+        {-3.0F, 203.0F, 323.0F, 267.0F, 16U, 64U},  // Options tab bar (unique)
+        {1.5F, 207.7F, 318.5F, 222.3F, 8U, 64U},    // Options bar highlight
+    }};
+    Require(ClassifyLowerAutoMode(profile, 31U, titleModeSelectBottom) == 4 &&
                 profile.LowerAutoModeRules[4].Action == LowerScreenAutoAction::AutoModal,
-            "FileSelect_00 (61 draws) must classify as Rule 4 AutoModal");
+            "Title mode select must classify as Rule 4 below-logo AutoModal");
+    {
+        const auto& lay = profile.LowerAutoModeRules[4].ModalLayout;
+        // Mirrors PlaceUiOverlayLayout(Center): margin 0.032H, top = margin + avail*bias.
+        const float hf = lay.HeightFraction;
+        const float top = 0.032F + (1.0F - hf - 2.0F * 0.032F) * lay.VerticalBias;
+        const float bottom = top + hf;
+        const float width1080 = hf * 1080.0F * 320.0F / 240.0F;
+        Require(lay.Anchor == Sm3dl::Renderer::UiOverlayAnchor::Center && lay.HideFooterLegend,
+                "title menu card must be horizontally centered with no footer legend");
+        Require(top >= 0.595F, "title menu card must start below the 3D logo (bottom ~0.58H)");
+        Require(bottom <= 0.912F, "title menu card must end above the copyright/coin bar (~0.92H)");
+        Require(hf >= 0.28F && width1080 >= 420.0F,
+                "title menu card must stay legible (>= 0.28H, >= 420 px wide at 1080p)");
+        Require(hf < profile.OverlayBaseLayout.HeightFraction,
+                "title menu card must be more compact than the post-boot centered modal");
+    }
+    // Options bar probe must not steal the pause/dialog/world-map rules.
+    const std::array<DrawRect, 2> titleBarOnlyFewDraws{{
+        {-3.0F, 203.0F, 323.0F, 267.0F, 16U, 64U},
+        {1.5F, 207.7F, 318.5F, 222.3F, 8U, 64U},
+    }};
+    Require(ClassifyLowerAutoMode(profile, 10U, titleBarOnlyFewDraws) == -1,
+            "title menu rule must respect the 14-draw floor (no flash during transitions)");
 
     // 4. Loading spinner (WaitParts_00 = 10 draws) -> no auto-mode flash.
     const std::array<DrawRect, 1> waitBottom{{
