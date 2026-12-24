@@ -1,0 +1,492 @@
+#include "nsmb2_build_signatures.h"
+#include "nsmb2_title_hooks.h"
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <span>
+#include <string_view>
+#include <unordered_map>
+
+namespace {
+
+using namespace StarboardTitle;
+using Sm3dlNativeGame::CtrTitleProfile;
+using Sm3dlNativeGame::LowerScreenAutoAction;
+
+int gFailures = 0;
+
+void Require(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", message);
+        ++gFailures;
+    }
+}
+
+struct FakeMemory {
+    std::unordered_map<uint32_t, uint32_t> Words;
+    uint64_t Reads = 0U;
+
+    void PutU32(uint32_t addr, uint32_t value) { Words[addr] = value; }
+
+    [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+        const auto it = Words.find(addr);
+        if (it == Words.end()) {
+            return false;
+        }
+        *out = it->second;
+        return true;
+    }
+
+    [[nodiscard]] StarboardCtr::TitleCheatMemory AsBridge() noexcept {
+        StarboardCtr::TitleCheatMemory bridge{};
+        bridge.Context = this;
+        bridge.Read32Fn = [](void* ctx, uint32_t addr, uint32_t* out) noexcept {
+            auto* self = static_cast<FakeMemory*>(ctx);
+            ++self->Reads;
+            return self->Read32(addr, out);
+        };
+        return bridge;
+    }
+};
+
+struct DrawRect {
+    float Left = 0.0F;
+    float Top = 0.0F;
+    float Right = 0.0F;
+    float Bottom = 0.0F;
+    uint16_t TexW = 0U;
+    uint16_t TexH = 0U;
+
+    [[nodiscard]] constexpr float Width() const noexcept { return Right - Left; }
+    [[nodiscard]] constexpr float Height() const noexcept { return Bottom - Top; }
+};
+
+constexpr float kFilterTol = 2.5F;
+
+[[nodiscard]] int MatchUpperRegion(const CtrTitleProfile& p, const DrawRect& d,
+                                   bool lowerHudPresent) noexcept {
+    const float w = d.Width();
+    const float h = d.Height();
+    for (uint8_t i = 0U; i < p.UpperHudRegionCount; ++i) {
+        const auto& r = p.UpperHudRegions[i];
+        if (r.RequireLowerHudPresent && !lowerHudPresent) {
+            continue;
+        }
+        if (r.RequiredTextureWidth != 0U && d.TexW != r.RequiredTextureWidth) {
+            continue;
+        }
+        if (r.RequiredTextureHeight != 0U && d.TexH != r.RequiredTextureHeight) {
+            continue;
+        }
+        if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
+            d.Top >= r.SrcTop - kFilterTol && d.Bottom <= r.SrcBottom + kFilterTol &&
+            w >= r.MinDrawWidth && w <= r.MaxDrawWidth &&
+            h >= r.MinDrawHeight && h <= r.MaxDrawHeight) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+[[nodiscard]] int MatchLowerRegion(const CtrTitleProfile& p, const DrawRect& d,
+                                   bool hudPresenceActive) noexcept {
+    const float w = d.Width();
+    const float h = d.Height();
+    for (uint8_t i = 0U; i < p.LowerHudRegionCount; ++i) {
+        const auto& r = p.LowerHudRegions[i];
+        if (r.RequireHudPresence && !hudPresenceActive) {
+            continue;
+        }
+        if (r.RequiredTextureWidth != 0U && d.TexW != r.RequiredTextureWidth) {
+            continue;
+        }
+        if (r.RequiredTextureHeight != 0U && d.TexH != r.RequiredTextureHeight) {
+            continue;
+        }
+        if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
+            d.Top >= r.SrcTop - kFilterTol && d.Bottom <= r.SrcBottom + kFilterTol &&
+            w >= r.MinDrawWidth && w <= r.MaxDrawWidth &&
+            h >= r.MinDrawHeight && h <= r.MaxDrawHeight) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+[[nodiscard]] int ClassifyLowerAutoMode(const CtrTitleProfile& p, uint32_t totalDraws,
+                                        std::span<const DrawRect> draws) noexcept {
+    bool hudMatched = false;
+    for (const auto& d : draws) {
+        const int idx = MatchLowerRegion(p, d, hudMatched);
+        if (idx >= 0 && p.LowerHudRegions[static_cast<size_t>(idx)].CountsForHudPresence) {
+            hudMatched = true;
+        }
+    }
+    for (uint8_t i = 0U; i < p.LowerAutoModeRuleCount; ++i) {
+        const auto& rule = p.LowerAutoModeRules[i];
+        if (!rule.Valid()) {
+            continue;
+        }
+        if (rule.RequireNoLowerHudMatch && hudMatched) {
+            continue;
+        }
+        if (totalDraws < rule.MinTexturedDraws || totalDraws > rule.MaxTexturedDraws) {
+            continue;
+        }
+        const bool needsProbe = rule.HasProbeRect() || rule.RequiredTextureWidth != 0U ||
+                                rule.RequiredTextureHeight != 0U;
+        bool probeHit = !needsProbe;
+        if (needsProbe) {
+            for (const auto& d : draws) {
+                if (rule.RequiredTextureWidth != 0U && d.TexW != rule.RequiredTextureWidth) {
+                    continue;
+                }
+                if (rule.RequiredTextureHeight != 0U && d.TexH != rule.RequiredTextureHeight) {
+                    continue;
+                }
+                if (rule.HasProbeRect()) {
+                    if (d.Left < rule.ProbeLeft - kFilterTol ||
+                        d.Right > rule.ProbeRight + kFilterTol ||
+                        d.Top < rule.ProbeTop - kFilterTol ||
+                        d.Bottom > rule.ProbeBottom + kFilterTol ||
+                        d.Width() > rule.MaxProbeDrawWidth ||
+                        d.Height() > rule.MaxProbeDrawHeight) {
+                        continue;
+                    }
+                }
+                probeHit = true;
+                break;
+            }
+        }
+        if (probeHit) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void TestIdentityAndHooks() {
+    StarboardTitle::RegisterTitleHooks();
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    Require(hooks.Identity.Slug == "nsmb2", "slug should be nsmb2");
+    Require(hooks.Identity.DisplayName == "New Super Mario Bros. 2",
+            "display name should be New Super Mario Bros. 2");
+    Require(hooks.Identity.SwitchRootDir == "sdmc:/switch/nsmb2",
+            "switch root dir should be sdmc:/switch/nsmb2");
+    Require(hooks.Identity.NroFilename == "nsmb2.nro",
+            "nro filename should be nsmb2.nro");
+    Require(hooks.Identity.PluginFilename == "nsmb2_title_aot.so",
+            "plugin filename should be nsmb2_title_aot.so");
+    Require(hooks.Identity.ProcessManifestFilename == "nsmb2_native_process_manifest.json",
+            "process manifest filename should be nsmb2_native_process_manifest.json");
+    Require(hooks.Identity.GameFontArchive.empty(),
+            "game font archive should be empty on Day-1 bringup");
+    Require(hooks.Identity.GameFontArchives().empty(),
+            "game font archive fallbacks should be empty on Day-1 bringup");
+    Require(hooks.Native60Hz, "NSMB2 runs natively at 60 Hz");
+    Require(!hooks.EnableRightEyeSkip, "right eye skip starts disabled for Day-1 bringup");
+    Require(!hooks.EnableWidescreenFrustum, "widescreen frustum starts disabled for 2D bringup");
+    Require(!hooks.UseNw4cViewMatrixUniforms,
+            "NW4C view matrix uniforms stay off until camera rows are verified");
+    Require(!hooks.ShowMotionSettings, "gyro aiming motion settings should be hidden for NSMB2");
+    Require(hooks.ShowMiiSettings, "Mii settings should be shown for NSMB2 Coin Rush");
+    Require(hooks.Settings.OnSettingChanged != nullptr,
+            "settings change callback should be registered");
+}
+
+void TestBuildSignaturesAllRegions() {
+    constexpr std::array<Nsmb2BuildRegion, 5> kExpectedRegions{{
+        Nsmb2BuildRegion::Europe,
+        Nsmb2BuildRegion::NorthAmerica,
+        Nsmb2BuildRegion::Japan,
+        Nsmb2BuildRegion::Korea,
+        Nsmb2BuildRegion::Taiwan,
+    }};
+    constexpr std::array<uint64_t, 5> kExpectedTitleIds{{
+        0x000400000007AF00ULL,
+        0x000400000007AE00ULL,
+        0x000400000007AD00ULL,
+        0x00040000000B8900ULL,
+        0x00040000000B8A00ULL,
+    }};
+
+    Require(kNsmb2KnownBuilds.size() == 5U, "all 5 regional NSMB2 builds should be listed");
+    Require(!IsNsmb2TitleId(0x00040000001BFB00ULL), "non-NSMB2 title ID must not match");
+    Require(Nsmb2BuildRegionName(Nsmb2BuildRegion::Unknown) == "Unknown",
+            "unknown build region name should be Unknown");
+
+    for (size_t i = 0U; i < kNsmb2KnownBuilds.size(); ++i) {
+        const auto& build = kNsmb2KnownBuilds[i];
+        Require(build.Region == kExpectedRegions[i], "build order should be EU/US/JP/KR/TW");
+        Require(build.TitleId == kExpectedTitleIds[i], "build title ID should match region");
+        Require(IsNsmb2TitleId(build.TitleId), "regional title ID should be recognized");
+        Require(FindNsmb2BuildByTitleId(build.TitleId) == &build,
+                "FindNsmb2BuildByTitleId should resolve exact build entry");
+        Require(!Nsmb2BuildRegionName(build.Region).empty() &&
+                    Nsmb2BuildRegionName(build.Region) != "Unknown",
+                "known region name should be non-empty");
+
+        // All 10 signature words must sit in immutable .text/.rodata.
+        for (const auto& [addr, word] : build.Words) {
+            Require(build.IsImmutableAddress(addr),
+                    "every NSMB2 signature word must be inside immutable .text/.rodata");
+            Require(word != 0U && word != 0xFFFFFFFFU,
+                    "signature word must be non-trivial");
+        }
+        // Boundary and overflow checks on IsImmutableAddress.
+        Require(!build.IsImmutableAddress(build.DataAddress),
+                "mutable .data must never count as immutable");
+        Require(!build.IsImmutableAddress(build.TextAddress + 1U),
+                "unaligned address must not count as immutable");
+        Require(!build.IsImmutableAddress(build.TextAddress + build.TextSize),
+                "end-of-.text boundary must not count as immutable");
+        Require(!build.IsImmutableAddress(0xFFFFFFFCU),
+                "high wraparound address must not count as immutable");
+
+        // Exact detection via direct memory and via TitleCheatMemory bridge.
+        FakeMemory mem;
+        for (const auto& [addr, word] : build.Words) {
+            mem.PutU32(addr, word);
+        }
+        const auto* detected = DetectNsmb2Build(mem);
+        Require(detected == &build, "DetectNsmb2Build must detect exact regional build");
+
+        const auto bridge = mem.AsBridge();
+        const auto* detectedBridge = DetectNsmb2Build(bridge);
+        Require(detectedBridge == &build,
+                "DetectNsmb2Build must work through TitleCheatMemory bridge");
+        Require(mem.Reads >= 10U, "signature verification should read signature words");
+
+        // Zero cross-region collisions: verify every other region mismatches on all 10 words.
+        for (size_t j = 0U; j < kNsmb2KnownBuilds.size(); ++j) {
+            if (i == j) {
+                continue;
+            }
+            const auto& other = kNsmb2KnownBuilds[j];
+            size_t mismatches = 0U;
+            for (const auto& [addr, expected] : other.Words) {
+                uint32_t actual = 0U;
+                if (!mem.Read32(addr, &actual) || actual != expected) {
+                    ++mismatches;
+                }
+            }
+            Require(mismatches == 10U,
+                    "every distinct NSMB2 regional pair must mismatch on all 10 signature words");
+        }
+
+        // Single-bit mutation on ANY of the 10 words must reject cleanly.
+        for (size_t w = 0U; w < build.Words.size(); ++w) {
+            FakeMemory mutated = mem;
+            const uint32_t addr = build.Words[w][0];
+            mutated.PutU32(addr, build.Words[w][1] ^ 0x00000001U);
+            Require(DetectNsmb2Build(mutated) == nullptr,
+                    "single-bit signature mismatch must fail NSMB2 build detection");
+        }
+
+        // Unmapped word must reject cleanly.
+        FakeMemory partial = mem;
+        partial.Words.erase(build.Words[9][0]);
+        Require(DetectNsmb2Build(partial) == nullptr,
+                "unmapped signature word must fail NSMB2 build detection");
+    }
+}
+
+void TestProfileAndLayoutBounds() {
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    const auto profile = hooks.SelectProfile(0x000400000007AF00ULL);
+
+    Require(profile.Name == "nsmb2", "profile name should be nsmb2");
+    Require(!profile.SingleScreen, "Day-1 bringup starts in dual-screen PiP mode");
+    Require(profile.WidescreenUpperScreen, "NSMB2 should run in true 16:9 widescreen");
+    Require(profile.BottomScreenPictureInPicture, "lower screen PiP should be enabled");
+    Require(profile.BottomScreenCenteredOverlay, "centered overlay mode should be configured");
+    Require(profile.BottomScreenAutoHideAfterBoot, "boot overlay should auto-hide into gameplay");
+    Require(profile.BottomScreenOverlayMinBootDraws == 14U,
+            "boot overlay min draws should skip BgGrassland(2) and WaitParts(10)");
+    Require(profile.StubUnknownServices, "unknown CTR services should auto-stub");
+    Require(profile.ZlZrAsShoulders, "Old3DS title should map ZL/ZR to L/R");
+    Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
+    Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
+    Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
+    Require(profile.LowerHudRegionCount == 6U, "profile should register 6 verified LowerHudRegions");
+    Require(profile.LowerAutoModeRuleCount == 4U,
+            "profile should register 4 verified LowerScreenAutoModeRules");
+
+    for (uint8_t i = 0U; i < profile.UpperHudRegionCount; ++i) {
+        Require(profile.UpperHudRegions[i].Valid(), "every UpperHudRegion must be valid");
+    }
+    for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
+        Require(profile.LowerHudRegions[i].Valid(), "every LowerHudRegion must be valid");
+    }
+    for (uint8_t i = 0U; i < profile.LowerAutoModeRuleCount; ++i) {
+        Require(profile.LowerAutoModeRules[i].Valid(),
+                "every LowerScreenAutoModeRule must be valid");
+    }
+
+    // Verify exact .bclyt upper-screen panes during in-course gameplay.
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F}, true) == 0,
+            "PlaySceneTop1P T_CoinSuuji_00 must match UpperHudRegion 0 (Course Coins)");
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 104.0F, 30.0F}, true) == 0,
+            "PlaySceneTop1P T_Coin4Suuji_00 must match UpperHudRegion 0 (Coin Rush 4-digit)");
+    Require(MatchUpperRegion(profile, {89.2F, 11.2F, 102.8F, 24.8F}, true) == 0,
+            "PlaySceneTop1P P_X2_00 must match UpperHudRegion 0 (x2 badge)");
+    Require(MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F}, true) == 1,
+            "PlaySceneTop1P T_TimerSuuji_00 must match UpperHudRegion 1 (Course Timer)");
+    Require(MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F}, true) == 2,
+            "PlayScenePMeterTop P_TMeterTri1_00 must match UpperHudRegion 2 (P-Meter)");
+    Require(MatchUpperRegion(profile, {98.0F, 214.0F, 130.0F, 246.0F}, true) == 2,
+            "PlayScenePMeterTop P_TMeterP_00 must match UpperHudRegion 2 (P-Meter P icon)");
+
+    // Verify exact .bclyt upper-screen panes on World Map and Title Screen (lowerHudPresent=false).
+    Require(MatchUpperRegion(profile, {9.0F, 4.4F, 133.8F, 27.6F}, false) == 3,
+            "MapSceneTop T_CourseNum_00 must match UpperHudRegion 3 (Map Course Info)");
+    Require(MatchUpperRegion(profile, {1.0F, 44.0F, 33.0F, 76.0F}, false) == 3,
+            "MapSceneTop P_StCoinAGet_00 must match UpperHudRegion 3 (Map Star Coins)");
+    Require(MatchUpperRegion(profile, {286.8F, 5.0F, 394.0F, 56.2F}, false) == 4,
+            "MapSceneTop T_Mario_00 must match UpperHudRegion 4 (Map Lives)");
+    Require(MatchUpperRegion(profile, {359.0F, 25.0F, 399.0F, 65.0F}, false) == 4,
+            "MapSceneTop P_ItemBase_00 must match UpperHudRegion 4 (Map Reserve Item)");
+    Require(MatchUpperRegion(profile, {3.0F, 205.0F, 35.0F, 237.0F}, false) == 5,
+            "MapSceneTop P_StCoinIcon_00 must match UpperHudRegion 5 (Map Total Star Coins)");
+    Require(MatchUpperRegion(profile, {6.0F, 208.0F, 134.0F, 240.0F}, false) == 9,
+            "TitleTop P_Copylight_00 must match UpperHudRegion 9 (Title Copyright)");
+    Require(MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F}, false) == 6,
+            "TitleTop P_TCoinBase_01 must match UpperHudRegion 6 (Total Coin ribbon)");
+    Require(MatchUpperRegion(profile, {243.0F, 204.0F, 275.0F, 236.0F}, false) == 6,
+            "TitleTop P_TotalCoin_00 must match UpperHudRegion 6 (Total Coin icon)");
+    Require(MatchUpperRegion(profile, {9.2F, 96.8F, 34.8F, 143.2F}, false) == 7,
+            "MapCursorTop P_YajirushiL_00 must match UpperHudRegion 7 (Map Left Arrow)");
+    Require(MatchUpperRegion(profile, {365.2F, 96.8F, 390.8F, 143.2F}, false) == 8,
+            "MapCursorTop P_YajirushiR_00 must match UpperHudRegion 8 (Map Right Arrow)");
+    // 16x16 CoinRushMiiListBGTop corner dots must NOT match map/title corner regions.
+    Require(MatchUpperRegion(profile, {26.0F, 23.7F, 42.0F, 39.7F}, false) == -1,
+            "16x16 CoinRushMiiListBGTop corner dot LT must not match UpperHudRegions");
+    Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F}, false) == -1,
+            "16x16 CoinRushMiiListBGTop corner dot RB must not match UpperHudRegions");
+
+    // Verify exact .bclyt lower-screen gameplay HUD matching.
+    Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, false) == 0,
+            "StockIcon W_Item_00 top half (116x84, 32x32) must match LowerHudRegion 0 (presence anchor)");
+    Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 32U, 32U}, false) == 0,
+            "StockIcon W_SelectItemS_00 half (111x79, 32x32) must match LowerHudRegion 0 (presence anchor)");
+    Require(MatchLowerRegion(profile, {192.0F, 107.0F, 308.0F, 191.0F, 32U, 32U}, false) == 0,
+            "StockIcon W_Item_00 Coin Rush half (116x84, 32x32) must match LowerHudRegion 0 (presence anchor)");
+    Require(MatchLowerRegion(profile, {216.0F, 97.3F, 296.0F, 177.3F, 8U, 8U}, false) == -1,
+            "Mode Select 80x80 8x8 quad must NOT trigger LowerHudRegion 0 presence");
+    Require(MatchLowerRegion(profile, {211.1F, 109.5F, 283.1F, 181.5F, 64U, 64U}, true) == 1,
+            "StockIcon P_Item_00 (72x72, 64x64) must match LowerHudRegion 1 when presence active");
+    Require(MatchLowerRegion(profile, {222.0F, 121.0F, 274.0F, 173.0F, 32U, 32U}, true) == 1,
+            "StockIcon 52x52 inner fill must match LowerHudRegion 1 when presence active");
+    Require(MatchLowerRegion(profile, {224.5F, 125.5F, 271.5F, 172.5F, 8U, 8U}, false) == -1,
+            "StockIcon 47x47 inner fill must NOT trigger presence alone");
+    Require(MatchLowerRegion(profile, {279.0F, 115.6F, 301.4F, 160.4F, 32U, 64U}, true) == -1,
+            "CommonWindowA Pause button right cap must NEVER match LowerHudRegion 1");
+    Require(MatchLowerRegion(profile, {217.0F, 5.0F, 245.0F, 35.0F, 64U, 64U}, true) == 2,
+            "PlaySceneInfoMeter P_MarioA_00_00 must match LowerHudRegion 2 (Lives)");
+    Require(MatchLowerRegion(profile, {244.2F, 4.0F, 317.8F, 42.0F, 256U, 512U}, true) == 2,
+            "PlaySceneInfoMeter T_MarioNumber_00 must match LowerHudRegion 2 (Lives digits)");
+    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 40U, 40U}, true) == 3,
+            "StarCoin_00 slot 0 (1P) must match LowerHudRegion 3 (Star Coins 1P)");
+    Require(MatchLowerRegion(profile, {17.0F, 145.0F, 57.0F, 185.0F, 40U, 40U}, true) == 4,
+            "StarCoin_00 slot 0 (Coin Rush 1P) must match LowerHudRegion 4 (Star Coins CoinRush)");
+    Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, true) == 5,
+            "PlaySceneInfoMeter T_ScoreNumber_00 must match LowerHudRegion 5 (Score digits)");
+    // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0.
+    Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false) == -1,
+            "CourseSelect_00 64x64 P_IconShadow must not match ReserveItem presence");
+
+    // Verify LowerScreenAutoModeRule classification across all major scenes.
+    // 1. Title screen (BgGrassland_00 = 2 draws) -> Rule 0 (SuppressOverlay).
+    const std::array<DrawRect, 2> titleBottom{{
+        {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U},
+        {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U},
+    }};
+    Require(ClassifyLowerAutoMode(profile, 2U, titleBottom) == 0 &&
+                profile.LowerAutoModeRules[0].Action == LowerScreenAutoAction::SuppressOverlay,
+            "Title BgGrassland_00 (2 draws) must classify as Rule 0 SuppressOverlay");
+
+    // 2. In-course Pause (CommonWindowA over PlaySceneInfoMeter+StockIcon = 58 draws) ->
+    //    Rule 1 (AutoModal) even while StockIcon presence anchor is still drawn underneath!
+    const std::array<DrawRect, 3> coursePauseBottom{{
+        {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U},  // StockIcon W_Item_00 underneath
+        {38.6F, 69.2F, 281.4F, 114.9F, 8U, 64U},    // Continue button bar
+        {41.0F, 115.6F, 279.0F, 160.4F, 8U, 64U},   // Exit Course button bar
+    }};
+    Require(ClassifyLowerAutoMode(profile, 58U, coursePauseBottom) == 1 &&
+                profile.LowerAutoModeRules[1].Action == LowerScreenAutoAction::AutoModal,
+            "In-course Pause (CommonWindowA over StockIcon) must classify as Rule 1 AutoModal");
+
+    // 3. World Map bottom screen (CourseSelect_00 = 99 draws, with P_TotalCoin_00 32x32) ->
+    //    Rule 2 (AutoCornerCard), NOT AutoModal and NOT gameplay HUD!
+    const std::array<DrawRect, 3> worldMapBottom{{
+        {40.5F, -2.0F, 279.5F, 88.0F, 4U, 90U},     // P_MapBaceC_0_00
+        {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, // P_IconShadow_05 (64x64)
+        {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, // P_TotalCoin_00 (32x32 PoT)
+    }};
+    Require(ClassifyLowerAutoMode(profile, 99U, worldMapBottom) == 2 &&
+                profile.LowerAutoModeRules[2].Action == LowerScreenAutoAction::AutoCornerCard,
+            "World Map CourseSelect_00 must classify as Rule 2 AutoCornerCard");
+
+    // 4. File Select / Mode Select (61/32 draws, no StockIcon or TotalCoin32) ->
+    //    Rule 3 (AutoModal).
+    const std::array<DrawRect, 2> fileSelectBottom{{
+        {15.5F, 36.0F, 304.5F, 94.0F, 32U, 64U},  // File 1 button
+        {59.0F, 46.0F, 269.0F, 84.0F, 512U, 256U}, // File 1 text
+    }};
+    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectBottom) == 3 &&
+                profile.LowerAutoModeRules[3].Action == LowerScreenAutoAction::AutoModal,
+            "FileSelect_00 (61 draws) must classify as Rule 3 AutoModal");
+
+    // 4. Loading spinner (WaitParts_00 = 10 draws) -> no auto-mode flash.
+    const std::array<DrawRect, 1> waitBottom{{
+        {148.0F, 108.0F, 172.0F, 132.0F, 16U, 16U},
+    }};
+    Require(ClassifyLowerAutoMode(profile, 10U, waitBottom) == -1,
+            "WaitParts_00 (10 draws) must not trigger SuppressOverlay or AutoModal");
+
+    // 5. In-course gameplay (PlaySceneInfoMeter_00 + StockIcon_00) -> no auto-mode!
+    const std::array<DrawRect, 2> courseBottom{{
+        {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, // StockIcon W_Item_00 half
+        {25.0F, 99.0F, 65.0F, 139.0F, 40U, 40U},   // StarCoin 0
+    }};
+    Require(ClassifyLowerAutoMode(profile, 30U, courseBottom) == -1,
+            "In-course gameplay with StockIcon must suppress all LowerScreenAutoModeRules");
+
+    // Verify Switch-native compact NSMBUD lifted gameplay HUD regions do not overlap.
+    // Top-left: Lives [8..52, 6..21.5], Coins [58..103, 6..22], Score [8..67, 24.5..36.2]
+    // Top-center: ReserveItem [185.5..214.5, 5..34]
+    // Top-right: Timer [346.6..392, 6..21.4], StarCoins [340.3..392, 24..41]
+    Require(profile.LowerHudRegions[2].TargetX < profile.UpperHudRegions[0].TargetX,
+            "lifted Lives counter must sit cleanly left of top-left Course Coins");
+    Require(profile.LowerHudRegions[5].TargetY > 22.0F && profile.LowerHudRegions[5].WideSide < 0.0F,
+            "lifted Score digits must sit cleanly below top-left Lives/Coins");
+    Require(profile.LowerHudRegions[3].TargetY > 22.0F && profile.LowerHudRegions[3].WideSide > 0.0F,
+            "lifted Star Coins must sit cleanly below top-right Course Timer");
+    Require(profile.UpperHudRegions[0].Scale <= 0.62F && profile.UpperHudRegions[1].Scale <= 0.62F,
+            "upper gameplay HUD must use compact Switch-native NSMBUD scale");
+    Require(profile.LowerHudRegions[0].Scale <= 0.22F && profile.CornerMinimap.HeightFraction <= 0.10F,
+            "reserve box and World Map bar must use compact Switch-native scale");
+    Require(profile.LowerAutoModeRules[1].CardSpec.HasCrop() &&
+                profile.LowerAutoModeRules[1].ModalLayout.HeightFraction <= 0.60F,
+            "Pause AutoModal should crop cleanly to CommonWindowA at compact Switch-native scale");
+    Require(Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, false) &&
+                !Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, true),
+            "boot overlay phase helper must transition cleanly on gameplay entry");
+}
+
+} // namespace
+
+int main() {
+    TestIdentityAndHooks();
+    TestBuildSignaturesAllRegions();
+    TestProfileAndLayoutBounds();
+
+    if (gFailures != 0) {
+        std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    std::printf("nsmb2_hooks_tests: PASS\n");
+    return 0;
+}

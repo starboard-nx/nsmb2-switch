@@ -1,0 +1,14 @@
+/build/
+/build-*/
+/out/
+/work/
+/release-assets/
+/deps/starboard-ctr/
+/deps/starboard-recomp/
+*.cci
+*.3ds
+*.cia
+*.cxi
+*.nro
+*.so
+.DS_Store

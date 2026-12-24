@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "slug": "nsmb2",
+  "display_name": "New Super Mario Bros. 2",
+  "sd_dir": "switch/nsmb2",
+  "nro_name": "nsmb2.nro",
+  "plugin_name": "nsmb2_title_aot.so",
+  "process_manifest_name": "nsmb2_native_process_manifest.json",
+  "updater_manifest_url": "https://github.com/starboard-nx/nsmb2-switch/releases/latest/download/nsmb2-switch-release.json",
+  "supported_versions": [
+    {
+      "name": "Europe, v0 (CTR-P-ABEP, title 000400000007AF00)",
+      "code_sha256": "596068edc3508aa8822cc389461b585d530875b02a66070fc0af25fe88e98c94",
+      "exheader_sha256": "9dde36187334e9a00119e7602f16c01407b3696613c7b3e4c79b0400420afe55"
+    },
+    {
+      "name": "North America, v0 (CTR-P-ABEE, title 000400000007AE00)",
+      "code_sha256": "7448f94e057b1709fcd5d61f7e85641981a6373464f32c19bde6c6e4b459d92a",
+      "exheader_sha256": "98751fed8d4dcb2247b1e5a9072b03e89b8acc336f6af7c515b99e2b14251dbc"
+    },
+    {
+      "name": "Japan, v0 (CTR-P-ABEJ, title 000400000007AD00)",
+      "code_sha256": "e6db6225c481d6a50e25d3671f017bab3bb8f6db6b53582100661a750534ccb2",
+      "exheader_sha256": "204f717e91294a42f4866aeb7c3a7cc1a18441d1151193c2ee500e704cefeacb"
+    },
+    {
+      "name": "Korea, v0 (CTR-P-ABEK, title 00040000000B8900)",
+      "code_sha256": "fe21233b229b0877b7c9e8702615050132fb8f95419c52fb887c84841eec155f",
+      "exheader_sha256": "fbcda8099fa41f84a21e3376d5728ab6367426d614acec6b8e37d655b7c51f78"
+    },
+    {
+      "name": "Taiwan, v0 (CTR-P-ABEW, title 00040000000B8A00)",
+      "code_sha256": "f0169427f2eed2a45b8a91016d9f72ec7eccc1a382d33c8f4053b8957d9df49c",
+      "exheader_sha256": "bbb59e0f449c21b031531f57b71593ab904eff8acbc1c5c6015dd361c93ad592"
+    }
+  ],
+  "external_access": [],
+  "excluded_literal_ranges": [],
+  "default_config": {
+    "deko3d_swapchain_images": "3\n",
+    "fps60": "0\n",
+    "gpu_raw_copies": "1\n",
+    "gx_worker": "1\n",
+    "renderer": "deko3d\n",
+    "resolution_scale": "3\n",
+    "resolution_scale_docked": "4.5\n",
+    "shader_fast": "1\n",
+    "skip_right_eye": "0\n",
+    "video_capture": ""
+  }
+}
