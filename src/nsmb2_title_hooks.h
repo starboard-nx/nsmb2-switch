@@ -29,9 +29,9 @@ namespace StarboardTitle {
 //   zero collisions between in-course gameplay, World Map, Title, File Select,
 //   Pause, and Coin Rush layouts.
 // - Game fonts live as standalone uncompressed .bcfnt files under /Font/
-//   (MarioFont32.bcfnt, MessageFont14.bcfnt, MessageFont20.bcfnt,
-//   RP_PictureFont.bcfnt) rather than a Yaz0 SARC archive, so GameFontArchive
-//   stays empty on Day-1 (uses the Switch system font cleanly).
+//   (MarioFont32.bcfnt, MessageFont20.bcfnt, MessageFont14.bcfnt,
+//   RP_PictureFont.bcfnt) rather than a Yaz0 SARC archive; GameFontArchive
+//   stays empty and Title/Text/SmallFontName point directly at RomFS paths.
 // - Shaders: 6 /Shader/*.shbin + nwgfx_DefaultShader.bcsdr +
 //   primitive_renderer_ctr.bsm + 4 embedded DVLB in code.bin (all scanned by
 //   starboard-ctr's shader precompiler).
@@ -597,9 +597,9 @@ inline void RegisterTitleHooks() noexcept {
     h.Identity.PcSetupToolName = "nsmb2-switch-setup";
     h.Identity.GameFontArchive = "";
     h.Identity.GameFontArchiveFallbacks = {};
-    h.Identity.TitleFontName = "";
-    h.Identity.TextFontName = "";
-    h.Identity.SmallFontName = "";
+    h.Identity.TitleFontName = "Font/MarioFont32.bcfnt";
+    h.Identity.TextFontName = "Font/MessageFont20.bcfnt";
+    h.Identity.SmallFontName = "Font/MessageFont14.bcfnt";
 
     // Warm Mario crimson, coin gold, and crisp parchment UI palette.
     h.MenuTheme.Dim = StarboardCtr::PackRgba32(16, 10, 6, 150);
