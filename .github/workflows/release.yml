@@ -1,0 +1,753 @@
+name: Build Dump-Free Switch Release Bundles
+
+# Manual workflow_dispatch only (never runs on push, pull_request, or schedule).
+#   1. Builds the dump-free Switch runtime NRO (SM3DL_DIRECT_AOT_PLUGIN=ON +
+#      SM3DL_ENABLE_SWITCH_UPDATER=ON), audits ELF for 0 title symbols / 0 FEAT_GCS /
+#      0 leaked host paths, and emits nsmb2-switch-release.json.
+#   2. Builds standalone nsmb2-switch-setup binaries from deps/starboard-recomp
+#      with STARBOARD_GAME_CONFIG=kit/starboard-game.json across Windows x64, macOS arm64,
+#      macOS x64, and Linux x64 (static musl).
+#   3. Builds companion starboard-shader-pack host binaries from deps/starboard-ctr
+#      across all four targets so PC setup precompiles Switch shaders in seconds.
+#   4. Packages per-OS release ZIPs containing nsmb2-switch-setup + tools/starboard-shader-pack +
+#      nsmb2.nro + LICENSES/ + SOURCE_OFFER.md (GPL-3.0 compliant, no game code or assets).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version for the release (e.g. 0.1.0)"
+        required: true
+        type: string
+      release_tag:
+        description: "GitHub release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+      notes:
+        description: "Short human-readable summary shown in the release manifest"
+        required: false
+        default: ""
+        type: string
+      create_release:
+        description: "Create or update a GitHub Release with all assets"
+        required: false
+        default: true
+        type: boolean
+      draft:
+        description: "Publish the release as a draft for review first"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Publish as a GitHub pre-release (e.g. rolling tag 'prerelease' for opt-in OTA testing)"
+        required: false
+        default: false
+        type: boolean
+      nro_only:
+        description: "Build and attach only nsmb2.nro and the manifest (fast OTA test build; skips PC zips)"
+        required: false
+        default: false
+        type: boolean
+      macos_runner:
+        description: "GitHub-hosted macOS runner label (switch to macos-15-intel if macos-latest arm64 pool is congested)"
+        required: false
+        default: "macos-latest"
+        type: choice
+        options:
+          - macos-latest
+          - macos-15-intel
+          - macos-15
+
+permissions:
+  contents: write
+
+jobs:
+  build-switch-nro:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run NSMB2 hooks unit tests
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -I src \
+            -I deps/starboard-ctr/tools/sm3dl/native_game_runtime \
+            -I deps/starboard-ctr/runtime/three_ds_recomp/include \
+            tests/nsmb2_hooks_tests.cpp \
+            src/nsmb2_hooks_runtime.cpp \
+            -o "$RUNNER_TEMP/nsmb2_hooks_tests"
+          "$RUNNER_TEMP/nsmb2_hooks_tests"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+
+      - name: Build kit container image
+        uses: docker/build-push-action@v6
+        with:
+          context: deps/starboard-ctr/kit
+          file: deps/starboard-ctr/kit/Containerfile
+          build-args: |
+            BASE_IMAGE=mirror.gcr.io/devkitpro/devkita64@sha256:82575ea78651b530b2e232bb3799cfd1fe331514e053d5f724bb4b28191fb79d
+          load: true
+          tags: starboard-kit:2
+          cache-from: type=gha,scope=starboard-kit
+          cache-to: type=gha,mode=max,scope=starboard-kit
+
+      - name: Cache prebuilt Switch UAM
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/switch-nro-out/uam
+          key: switch-uam-${{ hashFiles('deps/starboard-ctr/kit/Containerfile', 'deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh', 'deps/starboard-ctr/tools/sm3dl/uam/uam-switch-library.patch') }}
+
+      - name: Cache Switch C/C++ ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/switch-nro-out/ccache
+          key: switch-ccache-${{ hashFiles('deps/starboard-ctr/kit/Containerfile') }}-${{ github.run_id }}
+          restore-keys: |
+            switch-ccache-${{ hashFiles('deps/starboard-ctr/kit/Containerfile') }}-
+            switch-ccache-
+
+      - name: Build dump-free Switch NRO offline
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          MANIFEST_URL: https://github.com/${{ github.repository }}/releases/latest/download/nsmb2-switch-release.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/switch-nro-out/build" "$RUNNER_TEMP/switch-nro-out/home" "$RUNNER_TEMP/switch-nro-out/uam" "$RUNNER_TEMP/switch-nro-out/ccache"
+          docker run --rm --network none \
+            --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/switch-nro-out:/out" \
+            -e HOME=/out/home \
+            -e APP_VERSION="$APP_VERSION" \
+            -e MANIFEST_URL="$MANIFEST_URL" \
+            -e JOBS="$(nproc)" \
+            -e SOURCE_DATE_EPOCH="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%ct)" \
+            starboard-kit:2 \
+            bash -c '
+              set -euo pipefail
+              export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
+              export PATH="$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$DEVKITPRO/portlibs/switch/bin:$PATH"
+              DEPS=${SM3DL_DEPS_DIR:-/opt/sm3dl-deps}
+              W=/out/.work
+              mkdir -p "$W/deps" /out/uam /out/ccache
+              if [ ! -s /out/uam/lib/libuam.a ]; then
+                UAM_SOURCE_DIR="${DEPS}/uam" bash /repo/deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh "$W/uam-src"
+                bash /repo/deps/starboard-ctr/tools/sm3dl/uam/build-uam-inside.sh "$W/uam-src" "$W/uam-build" /out/uam
+              fi
+              cp -r "$DEPS/imgui" "$W/deps/imgui"
+              git -C "$W/deps/imgui" init -q
+              git -C "$W/deps/imgui" apply /repo/deps/starboard-ctr/runtime/three_ds_recomp/cmake/dependencies/patches/imgui-fixes-and-config.patch
+              rm -rf "$W/deps/imgui/.git"
+              export CCACHE_DIR=/out/ccache
+              export CCACHE_MAXSIZE=2G
+              export CCACHE_NOHASHDIR=1
+              CCACHE_ARGS=()
+              if command -v ccache >/dev/null 2>&1; then
+                CCACHE_ARGS=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+              fi
+              PREFIX_MAP="-ffile-prefix-map=/repo=src -ffile-prefix-map=$DEPS=deps -ffile-prefix-map=/out=build"
+              CFLAGS="$PREFIX_MAP" CXXFLAGS="$PREFIX_MAP" cmake -S /repo -B /out/build -G Ninja \
+                "${CCACHE_ARGS[@]}" \
+                -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSM3DL_ENABLE_VULKAN_RENDERER=OFF \
+                -DSM3DL_WHOLE_AOT_PRODUCT_MODE=ON \
+                -DSM3DL_DIRECT_AOT_PLUGIN=ON \
+                -DSM3DL_WHOLE_AOT_BLOCK_ENTRY_HOOKS=OFF \
+                -DSM3DL_WHOLE_AOT_LEAN_STATS=ON \
+                -DSM3DL_WHOLE_AOT_PROFILE_MODE=none \
+                -DSM3DL_WHOLE_AOT_THINLTO=OFF \
+                -DSM3DL_UAM_DIR=/out/uam \
+                -DSM3DL_SWITCH_HEAP_MB=0 \
+                -DSM3DL_ENABLE_SWITCH_UPDATER=ON \
+                -DSM3DL_SWITCH_NRO_VERSION="$APP_VERSION" \
+                -DSM3DL_SWITCH_UPDATE_MANIFEST_URL="$MANIFEST_URL" \
+                -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+                -DFETCHCONTENT_SOURCE_DIR_IMGUI="$W/deps/imgui" \
+                -DFETCHCONTENT_SOURCE_DIR_THREADPOOL="$DEPS/threadpool" \
+                -DFETCHCONTENT_SOURCE_DIR_PRISM="$DEPS/prism" \
+                -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$DEPS/monocypher" \
+                -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON="$DEPS/nlohmann_json" \
+                -DFETCHCONTENT_SOURCE_DIR_TINYXML2="$DEPS/tinyxml2" \
+                -DFETCHCONTENT_SOURCE_DIR_LIBZIP="$DEPS/libzip" \
+                -DFETCHCONTENT_SOURCE_DIR_SPDLOG="$DEPS/spdlog" \
+                -DFETCHCONTENT_SOURCE_DIR_ZSTD="$DEPS/zstd" \
+                -DSM3DL_STB_IMAGE_HEADER="$DEPS/stb/stb_image.h"
+              cmake --build /out/build --target sm3dl_native_game_nro -j "$JOBS"
+              if command -v ccache >/dev/null 2>&1; then
+                ccache -s || true
+              fi
+              NRO_BUILT=$(find /out/build -maxdepth 2 -name sm3dl_native_game.nro | head -n 1)
+              ELF_BUILT=$(find /out/build -maxdepth 2 -name sm3dl_native_game.elf | head -n 1)
+              cp "$NRO_BUILT" /out/nsmb2.nro
+              cp "$ELF_BUILT" /out/nsmb2.elf
+            '
+
+      - name: Cache Rust dependencies (kit tools)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deps/starboard-recomp
+          key: kit-tools
+
+      - name: Audit ELF and generate nsmb2-switch-release.json
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          NRO="$RUNNER_TEMP/switch-nro-out/nsmb2.nro"
+          ELF="$RUNNER_TEMP/switch-nro-out/nsmb2.elf"
+          OUT_JSON="$RUNNER_TEMP/switch-nro-out/nsmb2-switch-release.json"
+          NRO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/nsmb2.nro"
+          STARBOARD_GAME_CONFIG="$GITHUB_WORKSPACE/kit/starboard-game.json" \
+            cargo build --release --manifest-path deps/starboard-recomp/Cargo.toml --bin starboard-kit-tools
+          KT=deps/starboard-recomp/target/release/starboard-kit-tools
+          "$KT" pack-switch-release-manifest \
+            --nro "$NRO" \
+            --check-elf "$ELF" \
+            --out "$OUT_JSON" \
+            --version "$APP_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --commit "${GITHUB_SHA:0:12}" \
+            --nro-url "$NRO_URL" \
+            --notes "$RELEASE_NOTES" \
+            --write-sha256
+          "$KT" pack-switch-release-manifest --nro "$NRO" --verify "$OUT_JSON"
+          # The container's own folders under /out, not a bare "/out/": the console shader compiler in the
+          # NRO has the GLSL message "duplicate in/out/inout qualifier", which a bare "/out/" matches.
+          for needle in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "/repo/" "/out/build/" "/out/.work/" "/out/home/" "/out/uam/" "/out/ccache/" "/opt/sm3dl-deps"; do
+            [ -n "$needle" ] || continue
+            if grep -F -a -q -- "$needle" "$NRO" "$ELF"; then
+              echo "ERROR: leaked build path '$needle' found in nsmb2.nro or nsmb2.elf" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload NRO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsmb2-switch-nro-${{ inputs.release_tag }}
+          path: |
+            ${{ runner.temp }}/switch-nro-out/nsmb2.nro
+            ${{ runner.temp }}/switch-nro-out/nsmb2.nro.sha256
+            ${{ runner.temp }}/switch-nro-out/nsmb2-switch-release.json
+
+  build-setup-binaries:
+    if: ${{ !inputs.nro_only }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            slug: windows-x64
+            target: ""
+            ext: .exe
+          - os: ${{ inputs.macos_runner }}
+            slug: macos
+            target: "aarch64-apple-darwin x86_64-apple-darwin"
+            ext: ""
+          - os: ubuntu-latest
+            slug: linux-x64
+            target: x86_64-unknown-linux-musl
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust target when cross-compiling
+        if: ${{ matrix.target != '' }}
+        shell: bash
+        run: |
+          for target in ${{ matrix.target }}; do
+            rustup target add "$target"
+          done
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          fi
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deps/starboard-recomp
+          key: ${{ matrix.slug }}
+
+      - name: Build zero-dependency nsmb2-switch-setup (${{ matrix.slug }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          export STARBOARD_GAME_CONFIG="$GITHUB_WORKSPACE/kit/starboard-game.json"
+          export STARBOARD_DEFAULT_SHADER_GLSL="$GITHUB_WORKSPACE/deps/starboard-ctr/runtime/three_ds_recomp/src/fast/shaders/opengl/default.shader.glsl"
+          HOME_NATIVE="$HOME"
+          if [ "${{ matrix.slug }}" = "windows-x64" ] && command -v cygpath >/dev/null 2>&1; then
+            HOME_NATIVE="$(cygpath -w "$HOME")"
+          fi
+          export RUSTFLAGS="--remap-path-prefix=${HOME}/.rustup=/rustup --remap-path-prefix=${HOME_NATIVE}/.rustup=/rustup --remap-path-prefix=${GITHUB_WORKSPACE}=/src"
+          if [ "${{ matrix.slug }}" = "windows-x64" ]; then
+            export RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static"
+          fi
+          mkdir -p dist
+          build_one() {
+            local slug="$1"
+            local target="$2"
+            local ext="$3"
+            local target_args=()
+            local out_sub="release"
+            if [ -n "$target" ]; then
+              target_args=(--target "$target")
+              out_sub="${target}/release"
+            fi
+            cargo build --release "${target_args[@]}" \
+              --manifest-path deps/starboard-recomp/Cargo.toml \
+              --bin sm3dl-switch-setup
+            local bin="deps/starboard-recomp/target/${out_sub}/sm3dl-switch-setup${ext}"
+            if [ "$slug" != "windows-x64" ] && command -v strip >/dev/null 2>&1; then
+              strip "$bin" || true
+            fi
+            if [ "${{ runner.os }}" = "macOS" ]; then
+              codesign --force --sign - "$bin"
+              codesign --verify --strict "$bin"
+            fi
+            local host_arch
+            host_arch="$(uname -m)"
+            if [ "$slug" != "macos-arm64" -a "$slug" != "macos-x64" ] || \
+               ([ "$slug" = "macos-arm64" ] && [ "$host_arch" = "arm64" ]) || \
+               ([ "$slug" = "macos-x64" ] && [ "$host_arch" = "x86_64" ]); then
+              "$bin" --help < /dev/null > /dev/null 2>&1 || { echo "ERROR: $bin does not run" >&2; exit 1; }
+            fi
+            if grep -F -a -q -- "$HOME" "$bin"; then
+              echo "ERROR: leaked \$HOME path found in $bin" >&2
+              exit 1
+            fi
+            cp "$bin" "dist/nsmb2-switch-setup-${slug}${ext}"
+          }
+          if [ "${{ matrix.slug }}" = "macos" ]; then
+            build_one macos-arm64 aarch64-apple-darwin ""
+            build_one macos-x64 x86_64-apple-darwin ""
+          else
+            build_one "${{ matrix.slug }}" "${{ matrix.target }}" "${{ matrix.ext }}"
+          fi
+
+      - name: Upload setup binary artifact
+        if: ${{ matrix.slug != 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsmb2-switch-setup-${{ matrix.slug }}
+          path: dist/nsmb2-switch-setup-${{ matrix.slug }}${{ matrix.ext }}
+
+      - name: Upload macOS arm64 setup binary artifact
+        if: ${{ matrix.slug == 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsmb2-switch-setup-macos-arm64
+          path: dist/nsmb2-switch-setup-macos-arm64
+
+      - name: Upload macOS x64 setup binary artifact
+        if: ${{ matrix.slug == 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsmb2-switch-setup-macos-x64
+          path: dist/nsmb2-switch-setup-macos-x64
+
+  build-shader-pack:
+    if: ${{ !inputs.nro_only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            slug: windows-x64
+            ext: .exe
+          - os: ${{ inputs.macos_runner }}
+            slug: macos
+            ext: ""
+          - os: ubuntu-latest
+            slug: linux-x64
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache prebuilt host UAM (${{ matrix.slug }})
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/host-uam-${{ matrix.slug }}
+          key: host-uam-v2-${{ matrix.slug }}-${{ hashFiles('deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh', 'deps/starboard-ctr/tools/sm3dl/uam/uam-switch-library.patch', 'deps/starboard-ctr/tools/sm3dl/uam/build-uam-host.sh') }}
+
+      - name: Set up MSYS2 UCRT64 toolchain (Windows)
+        if: ${{ matrix.slug == 'windows-x64' }}
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-python-mako
+            mingw-w64-ucrt-x86_64-python-setuptools
+            git
+            bison
+            flex
+
+      - name: Build starboard-shader-pack (Windows x64)
+        if: ${{ matrix.slug == 'windows-x64' }}
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          UAM_OUT="$(cygpath -u "$RUNNER_TEMP")/host-uam-windows-x64"
+          WORK="$(cygpath -u "$RUNNER_TEMP")/sp-work"
+          rm -rf "$WORK"
+          mkdir -p "$WORK" "$UAM_OUT" dist
+          if [ ! -s "$UAM_OUT/lib/libuam.a" ]; then
+            bash deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh "$WORK/uam-src"
+            bash deps/starboard-ctr/tools/sm3dl/uam/build-uam-host.sh "$WORK/uam-src" "$WORK/uam-build" "$UAM_OUT"
+          fi
+          cmake -S deps/starboard-ctr/tools/sm3dl/shader_pack_cli -B "$WORK/cli" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSM3DL_HOST_UAM_DIR="$UAM_OUT"
+          cmake --build "$WORK/cli" -j "$(nproc)"
+          BIN="$WORK/cli/starboard-shader-pack.exe"
+          strip "$BIN"
+          cp "$BIN" "dist/starboard-shader-pack-windows-x64.exe"
+          for needle in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(cygpath -u "$GITHUB_WORKSPACE")" "$(cygpath -u "$RUNNER_TEMP")"; do
+            [ -n "$needle" ] || continue
+            if grep -F -a -q -- "$needle" "dist/starboard-shader-pack-windows-x64.exe"; then
+              echo "ERROR: leaked build path '$needle' found in starboard-shader-pack-windows-x64.exe" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify zero-DLL Windows starboard-shader-pack
+        if: ${{ matrix.slug == 'windows-x64' }}
+        shell: pwsh
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64|mingw|ucrt' }) -join ';'
+          $out = & .\dist\starboard-shader-pack-windows-x64.exe --info
+          if ($LASTEXITCODE -ne 0) { throw "starboard-shader-pack.exe exited with $LASTEXITCODE" }
+          $out
+          if (-not (($out -join "`n") -match 'uam_identity=')) {
+            throw "missing uam_identity in --info output"
+          }
+
+      - name: Build starboard-shader-pack (macOS arm64 and x64)
+        if: ${{ matrix.slug == 'macos' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          UAM_BASE="$RUNNER_TEMP/host-uam-macos"
+          WORK="$RUNNER_TEMP/sp-work"
+          rm -rf "$WORK"
+          mkdir -p "$WORK" "$UAM_BASE" dist
+          if [ ! -s "$UAM_BASE/arm64/lib/libuam.a" ] || [ ! -s "$UAM_BASE/x64/lib/libuam.a" ]; then
+            brew install bison
+            python3 -m venv "$WORK/venv"
+            "$WORK/venv/bin/pip" install -q meson ninja mako
+            export PATH="$WORK/venv/bin:$(brew --prefix bison)/bin:$PATH"
+            bash deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh "$WORK/uam-src"
+            if [ ! -s "$UAM_BASE/arm64/lib/libuam.a" ]; then
+              bash deps/starboard-ctr/tools/sm3dl/uam/build-uam-host.sh "$WORK/uam-src" "$WORK/uam-arm64" "$UAM_BASE/arm64" --arch arm64
+            fi
+            if [ ! -s "$UAM_BASE/x64/lib/libuam.a" ]; then
+              bash deps/starboard-ctr/tools/sm3dl/uam/build-uam-host.sh "$WORK/uam-src" "$WORK/uam-x64" "$UAM_BASE/x64" --arch x86_64
+            fi
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+          for pair in "macos-arm64:arm64:arm64" "macos-x64:x86_64:x64"; do
+            IFS=: read -r slug arch uam_sub <<< "$pair"
+            cmake -S deps/starboard-ctr/tools/sm3dl/shader_pack_cli -B "$WORK/cli-$slug" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="$arch" \
+              -DSM3DL_HOST_UAM_DIR="$UAM_BASE/$uam_sub"
+            cmake --build "$WORK/cli-$slug" -j "$(sysctl -n hw.ncpu)"
+            BIN="$WORK/cli-$slug/starboard-shader-pack"
+            strip "$BIN"
+            codesign --force --sign - "$BIN"
+            codesign --verify --strict "$BIN"
+            if otool -L "$BIN" | grep -E '/opt/homebrew|/usr/local' >/dev/null; then
+              echo "ERROR: non-system dylib dependency in $BIN" >&2
+              otool -L "$BIN" >&2
+              exit 1
+            fi
+            if [ "$arch" = "$(uname -m)" ]; then
+              "$BIN" --info | tee /dev/stderr | grep -q 'uam_identity='
+            fi
+            for needle in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"; do
+              [ -n "$needle" ] || continue
+              if grep -F -a -q -- "$needle" "$BIN"; then
+                echo "ERROR: leaked build path '$needle' found in $BIN" >&2
+                exit 1
+              fi
+            done
+            cp "$BIN" "dist/starboard-shader-pack-$slug"
+          done
+
+      - name: Build starboard-shader-pack (Linux x64, glibc 2.36)
+        if: ${{ matrix.slug == 'linux-x64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          UAM_OUT="$RUNNER_TEMP/host-uam-linux-x64"
+          mkdir -p "$UAM_OUT" dist
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$UAM_OUT:/uam" \
+            -v "$GITHUB_WORKSPACE/dist:/dist" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            debian:bookworm \
+            bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              PKGS=(g++ cmake ninja-build ca-certificates)
+              if [ ! -s /uam/lib/libuam.a ]; then
+                PKGS+=(meson bison flex python3-mako git)
+              fi
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
+              if [ ! -s /uam/lib/libuam.a ]; then
+                bash /repo/deps/starboard-ctr/tools/sm3dl/uam/fetch-uam.sh /tmp/uam-src
+                bash /repo/deps/starboard-ctr/tools/sm3dl/uam/build-uam-host.sh /tmp/uam-src /tmp/uam-build /uam
+              fi
+              cmake -S /repo/deps/starboard-ctr/tools/sm3dl/shader_pack_cli -B /tmp/cli -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSM3DL_HOST_UAM_DIR=/uam
+              cmake --build /tmp/cli -j "$(nproc)"
+              strip /tmp/cli/starboard-shader-pack
+              cp /tmp/cli/starboard-shader-pack /dist/starboard-shader-pack-linux-x64
+              chown -R "$HOST_UID:$HOST_GID" /uam /dist/starboard-shader-pack-linux-x64
+            '
+          BIN="dist/starboard-shader-pack-linux-x64"
+          chmod +x "$BIN"
+          "$BIN" --info | tee /dev/stderr | grep -q 'uam_identity='
+          if ldd "$BIN" | grep -E 'libstdc\+\+|libgcc_s' >/dev/null; then
+            echo "ERROR: dynamic libstdc++/libgcc_s dependency in $BIN" >&2
+            ldd "$BIN" >&2
+            exit 1
+          fi
+          for needle in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "/repo/" "/tmp/cli" "/tmp/uam-"; do
+            [ -n "$needle" ] || continue
+            if grep -F -a -q -- "$needle" "$BIN"; then
+              echo "ERROR: leaked build path '$needle' found in $BIN" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload shader-pack artifact
+        if: ${{ matrix.slug != 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: starboard-shader-pack-${{ matrix.slug }}
+          path: dist/starboard-shader-pack-${{ matrix.slug }}${{ matrix.ext }}
+
+      - name: Upload macOS arm64 shader-pack artifact
+        if: ${{ matrix.slug == 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: starboard-shader-pack-macos-arm64
+          path: dist/starboard-shader-pack-macos-arm64
+
+      - name: Upload macOS x64 shader-pack artifact
+        if: ${{ matrix.slug == 'macos' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: starboard-shader-pack-macos-x64
+          path: dist/starboard-shader-pack-macos-x64
+
+  publish-release:
+    needs: [build-switch-nro, build-setup-binaries, build-shader-pack]
+    if: ${{ !cancelled() && inputs.create_release && needs.build-switch-nro.result == 'success' && (inputs.nro_only || (needs.build-setup-binaries.result == 'success' && needs.build-shader-pack.result == 'success')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Download NRO and setup artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: nsmb2-switch-*
+
+      - name: Download shader-pack artifacts
+        if: ${{ !inputs.nro_only }}
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: starboard-shader-pack-*
+
+      - name: Package GPL-compliant per-OS release bundles and attach to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          APP_VERSION: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          IS_DRAFT: ${{ inputs.draft }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+          NRO_ONLY: ${{ inputs.nro_only }}
+        run: |
+          set -euo pipefail
+          NRO_DIR="release-artifacts/nsmb2-switch-nro-${RELEASE_TAG}"
+          NRO="$NRO_DIR/nsmb2.nro"
+          JSON="$NRO_DIR/nsmb2-switch-release.json"
+          ASSETS=("$NRO" "$JSON")
+          if [ "$NRO_ONLY" != "true" ]; then
+            for slug in windows-x64 macos-arm64 macos-x64 linux-x64; do
+              ext=""
+              [ "$slug" = "windows-x64" ] && ext=".exe"
+              stage="release-artifacts/stage-$slug"
+              mkdir -p "$stage/LICENSES" "$stage/tools"
+              cp "$NRO" "$stage/nsmb2.nro"
+              cp "release-artifacts/nsmb2-switch-setup-$slug/nsmb2-switch-setup-$slug$ext" "$stage/nsmb2-switch-setup$ext"
+              chmod +x "$stage/nsmb2-switch-setup$ext" || true
+              cp "release-artifacts/starboard-shader-pack-$slug/starboard-shader-pack-$slug$ext" "$stage/tools/starboard-shader-pack$ext"
+              chmod +x "$stage/tools/starboard-shader-pack$ext" || true
+              cp -a LICENSES/* "$stage/LICENSES/"
+              mkdir -p "$stage/LICENSES/starboard-ctr/third_party" "$stage/LICENSES/starboard-recomp"
+              cp -a deps/starboard-ctr/LICENSES/. "$stage/LICENSES/starboard-ctr/"
+              cp deps/starboard-ctr/runtime/three_ds_recomp/LICENSE \
+                "$stage/LICENSES/starboard-ctr/third_party/libultraship-LICENSE.txt"
+              cp deps/starboard-ctr/tools/sm3dl/third_party/azahar_audio/LICENSE.txt \
+                "$stage/LICENSES/starboard-ctr/third_party/azahar-LICENSE.txt"
+              cp deps/starboard-ctr/tools/sm3dl/third_party/azahar_pica/NIHSTRO_LICENSE.txt \
+                "$stage/LICENSES/starboard-ctr/third_party/nihstro-LICENSE.txt"
+              cp -a deps/starboard-recomp/LICENSES/. "$stage/LICENSES/starboard-recomp/"
+              cp SOURCE_OFFER.md "$stage/SOURCE_OFFER.md"
+              cat > "$stage/QUICKSTART.txt" <<'EOF'
+          STARBOARD - New Super Mario Bros. 2 (Nintendo Switch)
+          -----------------------------------------------------
+          1. Extract this archive to a folder.
+          2. Put your decrypted 3DS dump (.3ds, .cci, .cia, or .cxi) in that
+             folder and run nsmb2-switch-setup (or drag your dump onto it).
+             This also precompiles Switch shaders so first launch is instant.
+          3. Copy the generated sd/switch folder to the root of your Switch
+             SD card and merge it with your existing switch folder.
+          4. Launch from the Homebrew Menu using title override (hold R while
+             starting any installed Switch game). Do not use Album/applet mode.
+          5. Controls: A/B jump, X/Y run and fire, L/R/ZL/ZR spin/ground-pound
+             and shoulders, Plus pauses, Minus opens the Course / World Map
+             overlay, L3 + L / L3 + R quick-save and quick-load (when enabled),
+             and hold L3 + R3 for Starboard Settings.
+
+          First run may warn that nsmb2-switch-setup is unsigned:
+          - Windows: click "More info", then "Run anyway".
+          - macOS: open System Settings > Privacy & Security > "Open Anyway".
+
+          No game files, assets, or keys are included. Licensed under GPL-3.0.
+          EOF
+              zip_out="release-artifacts/nsmb2-switch-${APP_VERSION}-${slug}.zip"
+              (cd "$stage" && zip -q -r "../$(basename "$zip_out")" .)
+              ASSETS+=("$zip_out")
+            done
+          fi
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          DL_BASE="${REPO_URL}/releases/download/${RELEASE_TAG}"
+          write_prerelease_notes() {
+            local out="$1"
+            {
+              printf '%s\n' "> [!WARNING]"
+              if [ "$NRO_ONLY" = "true" ]; then
+                printf '%s\n\n' "> **Test build for the in-game updater only** (commit \`${GITHUB_SHA:0:12}\`). Most users should download the [latest stable release](${REPO_URL}/releases/latest) instead."
+              else
+                printf '%s\n\n' "> **Test build** (commit \`${GITHUB_SHA:0:12}\`). Most users should download the [latest stable release](${REPO_URL}/releases/latest) instead."
+              fi
+              if [ -n "$RELEASE_NOTES" ]; then
+                printf '%s\n\n' "$RELEASE_NOTES"
+              fi
+              if [ "$NRO_ONLY" != "true" ]; then
+                printf '%s\n' "| Windows (x64) | macOS (Apple Silicon) | macOS (Intel) | Linux (x64) |"
+                printf '%s\n' "| :---: | :---: | :---: | :---: |"
+                printf '%s\n\n' "| [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-windows-x64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-macos-arm64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-macos-x64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-linux-x64.zip) |"
+              fi
+              printf '%s\n' "> [!IMPORTANT]"
+              printf '%s\n' "> No game files, assets, firmware, or keys are included. Licensed under [GPL-3.0-or-later](${REPO_URL}/blob/main/LICENSE)."
+            } > "$out"
+          }
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              # Refuse to force-move a stable release tag if someone passes prerelease=true by mistake.
+              case "$RELEASE_TAG" in
+                prerelease|*-rc*|*-pre*|*-alpha*|*-beta*|*-test*) ;;
+                *)
+                  echo "::error::Refusing to force-push stable tag '$RELEASE_TAG' as a pre-release." >&2
+                  exit 1
+                  ;;
+              esac
+              git push --force origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
+              gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+              NOTES_FILE="$(mktemp)"
+              write_prerelease_notes "$NOTES_FILE"
+              gh release edit "$RELEASE_TAG" \
+                --prerelease \
+                --draft="$IS_DRAFT" \
+                --title "v${APP_VERSION} (Test Build)" \
+                --notes-file "$NOTES_FILE"
+              rm -f "$NOTES_FILE"
+            else
+              gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+            fi
+          else
+            CREATE_FLAGS=()
+            if [ "$IS_DRAFT" = "true" ]; then
+              CREATE_FLAGS+=(--draft)
+            fi
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_FLAGS+=(--prerelease)
+            fi
+            NOTES_FILE="$(mktemp)"
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              TITLE="v${APP_VERSION} (Test Build)"
+              write_prerelease_notes "$NOTES_FILE"
+            else
+              TITLE="nsmb2-switch ${RELEASE_TAG}"
+              PREV_TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName // empty' 2>/dev/null || true)"
+              {
+                printf '%s\n' "<!-- Replace with a one-sentence summary of this release. -->"
+                printf '\n'
+                printf '%s\n' "> [!TIP]"
+                printf '%s\n' "> **Already installed?** Hold **L3 + R3** in-game and select **Update game**.<br>"
+                printf '%s\n' "> **First time?** Grab your OS bundle below and follow the [Installation guide](${REPO_URL}#installation)."
+                printf '\n'
+                if [ "$NRO_ONLY" != "true" ]; then
+                  printf '%s\n' "| Windows (x64) | macOS (Apple Silicon) | macOS (Intel) | Linux (x64) |"
+                  printf '%s\n' "| :---: | :---: | :---: | :---: |"
+                  printf '%s\n' "| [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-windows-x64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-macos-arm64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-macos-x64.zip) | [Download \`.zip\`](${DL_BASE}/nsmb2-switch-${APP_VERSION}-linux-x64.zip) |"
+                  printf '\n'
+                fi
+                printf '%s\n' "### Added"
+                printf '%s\n' "- <!-- **Feature name:** Description. -->"
+                printf '\n'
+                printf '%s\n' "### Changed"
+                printf '%s\n' "- <!-- **Change name:** Description. -->"
+                printf '\n'
+                printf '%s\n' "### Fixed"
+                printf '%s\n' "- <!-- **Fix name:** Description. -->"
+                printf '\n'
+                if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$RELEASE_TAG" ]; then
+                  printf '%s\n\n' "**Full Changelog:** [\`${PREV_TAG}...${RELEASE_TAG}\`](${REPO_URL}/compare/${PREV_TAG}...${RELEASE_TAG})"
+                fi
+                printf '%s\n' "> [!IMPORTANT]"
+                printf '%s\n' "> No game files, assets, firmware, or keys are included. Licensed under [GPL-3.0-or-later](${REPO_URL}/blob/main/LICENSE)."
+              } > "$NOTES_FILE"
+            fi
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              "${CREATE_FLAGS[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE"
+            rm -f "$NOTES_FILE"
+          fi

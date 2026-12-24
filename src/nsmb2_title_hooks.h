@@ -46,6 +46,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.Name = "nsmb2";
     p.SingleScreen = false;
     p.WidescreenUpperScreen = true;
+    p.WidenDepthTestedOrthoDraws = true;
     p.BottomScreenPictureInPicture = true;
     p.BottomScreenCornerTopRight = false;
     p.FpsCounterTopLeft = false;
