@@ -62,7 +62,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.OverlayBaseLayout = p.OverlayBootLayout;
     p.OverlayStartOpensModal = false;
     p.OverlayStyledModalChrome = true;
-    p.OverlayModalDarkRim = true;
+    p.OverlayModalDarkRim = false;
     p.OverlayHideTouchCursorHint = true;
     p.OverlayDisableVirtualCursor = true;
     p.ZlZrAsShoulders = true;
@@ -76,18 +76,20 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // -------------------------------------------------------------------------
     // Upper-screen HUD regions (native 400x240, verified from /Layout/*.arc)
     // -------------------------------------------------------------------------
-    // 0. Course top-left Coins + Coin Rush 4-digit + x2 Gold Flower badge
-    //    (PlaySceneTop1P_00: N_EffectPos [3..23, 3..33], T_CoinSuuji [4..74, 6..31],
-    //    T_Coin4Suuji / T_Coin2P [4..104, 6..32], P_X2 [89.2..102.8, 11.2..25.3]).
-    //    NSMBUD single-screen layout: sits directly to the right of lifted Lives.
+    // 0. Course top-left Coins + Coin Rush 4-digit + x2 Gold Flower badge +
+    //    coin-collect starburst (PlaySceneTop1P_00: N_EffectPos [3..23, 3..33],
+    //    T_CoinSuuji [4..74, 6..31], T_Coin4Suuji / T_Coin2P [4..104, 6..32],
+    //    P_X2 [89.2..102.8, 11.2..25.3]). Expanded bounds capture the coin
+    //    collect starburst effect so it sparkles on the relocated Coin icon
+    //    rather than overlapping lifted Lives/Score and triggering YieldToUpperUi.
     {
         CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = 0.0F;
-        r.SrcTop = 0.0F;
-        r.SrcRight = 110.0F;
-        r.SrcBottom = 36.0F;
-        r.MaxDrawWidth = 108.0F;
-        r.MaxDrawHeight = 36.0F;
+        r.SrcLeft = -24.0F;
+        r.SrcTop = -24.0F;
+        r.SrcRight = 116.0F;
+        r.SrcBottom = 64.0F;
+        r.MaxDrawWidth = 116.0F;
+        r.MaxDrawHeight = 72.0F;
         r.AnchorX = 3.0F;
         r.AnchorY = 6.0F;
         r.TargetX = 52.0F;
@@ -502,12 +504,39 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         // so the dark-gray PlaySceneInfoMeter border, Mario life icon cap, and
         // bottom coin counters do not bleed around the yellow NSMBUD pause dialog.
         pauseModal.ModalLayout = {UiOverlayAnchor::Center, 0.50F, 0.025F, 0.020F, 0.55F, true, 0.50F, 0.0F};
-        pauseModal.CardSpec = {10U, 10U, 310U, 224U, 0.0F, false, false, 0U, false};
+        pauseModal.CardSpec = {9U, 9U, 311U, 225U, 0.0F, false, false, 0U, false};
         pauseModal.EnterStreak = 3U;
         pauseModal.ExitStreak = 3U;
         p.AddLowerAutoModeRule(pauseModal);
     }
-    // Rule 2: World Map bottom screen (CourseSelect_00, 99 draws) -> compact
+    // Rule 2: CommonWindowA_00 confirmation / wait dialogs (Quick Save Yes/No,
+    // Quit Yes/No, "Please wait...", "Saving...", errors) and SaveConfirmWindow_00
+    // share the exact same metallic riveted bezel ([9.3..310.7, 8.9..225.1]) and
+    // are uniquely identified across all 46 bottom layouts by the NW4C-batched
+    // bottom corner rivet pair P_CircleLD_00+P_CircleRD_00 ([16.1..303.9, 202..218],
+    // 287.9x16.0, 16x16 ft_WaitCircle_00.bclim). ProbeBottom=219.5 excludes 224.0
+    // FileSelect/PlayerSelect/MarioSelect cursor widgets cleanly.
+    {
+        CtrTitleProfile::LowerScreenAutoModeRule commonDialog{};
+        commonDialog.Action = LowerScreenAutoAction::AutoModal;
+        commonDialog.MinTexturedDraws = 14U;
+        commonDialog.MaxTexturedDraws = 0xFFFFFFFFU;
+        commonDialog.RequireNoLowerHudMatch = false;
+        commonDialog.ProbeLeft = 12.0F;
+        commonDialog.ProbeTop = 200.0F;
+        commonDialog.ProbeRight = 308.0F;
+        commonDialog.ProbeBottom = 219.5F;
+        commonDialog.MaxProbeDrawWidth = 294.0F;
+        commonDialog.MaxProbeDrawHeight = 20.0F;
+        commonDialog.RequiredTextureWidth = 16U;
+        commonDialog.RequiredTextureHeight = 16U;
+        commonDialog.ModalLayout = {UiOverlayAnchor::Center, 0.50F, 0.025F, 0.020F, 0.55F, true, 0.50F, 0.0F};
+        commonDialog.CardSpec = {9U, 9U, 311U, 225U, 0.0F, false, false, 0U, false};
+        commonDialog.EnterStreak = 3U;
+        commonDialog.ExitStreak = 3U;
+        p.AddLowerAutoModeRule(commonDialog);
+    }
+    // Rule 3: World Map bottom screen (CourseSelect_00, 99 draws) -> compact
     // corner overview card instead of a blocking centered modal, uniquely
     // probed by P_TotalCoin_00 ([186.6..213.8, 210.0..237.2], 27.2x27.2,
     // os_TotalCoin32_00.bclim 32x32 PoT). Minus (-) expands full World Select.
@@ -530,7 +559,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         worldMap.ExitStreak = 5U;
         p.AddLowerAutoModeRule(worldMap);
     }
-    // Rule 3: Interactive bottom-screen menus (FileSelect=61, MarioSelect=32,
+    // Rule 4: Interactive bottom-screen menus (FileSelect=61, MarioSelect=32,
     // PlayerSelect=29, Option=39, SaveConfirmWindow=34, PackSelect=21,
     // ShopInfo=40, CoinRushMiiList=49, CoinRushCourseIn=16, NumberSelect=43,
     // Surechigai=45) -> centered modal that auto-closes on entering a course
@@ -574,7 +603,7 @@ inline void RegisterTitleHooks() noexcept {
 
     // Warm Mario crimson, coin gold, and crisp parchment UI palette.
     h.MenuTheme.Dim = StarboardCtr::PackRgba32(16, 10, 6, 150);
-    h.MenuTheme.Shadow = StarboardCtr::PackRgba32(28, 14, 6, 168);
+    h.MenuTheme.Shadow = StarboardCtr::PackRgba32(10, 8, 6, 168);
     h.MenuTheme.Rim = StarboardCtr::PackRgba32(246, 198, 48, 248);
     h.MenuTheme.Panel = StarboardCtr::PackRgba32(254, 249, 236, 253);
     h.MenuTheme.PanelLight = StarboardCtr::PackRgba32(255, 252, 244, 255);

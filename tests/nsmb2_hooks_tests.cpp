@@ -311,8 +311,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
     Require(profile.LowerHudRegionCount == 6U, "profile should register 6 verified LowerHudRegions");
-    Require(profile.LowerAutoModeRuleCount == 4U,
-            "profile should register 4 verified LowerScreenAutoModeRules");
+    Require(profile.LowerAutoModeRuleCount == 5U,
+            "profile should register 5 verified LowerScreenAutoModeRules");
 
     for (uint8_t i = 0U; i < profile.UpperHudRegionCount; ++i) {
         Require(profile.UpperHudRegions[i].Valid(), "every UpperHudRegion must be valid");
@@ -332,6 +332,8 @@ void TestProfileAndLayoutBounds() {
             "PlaySceneTop1P T_Coin4Suuji_00 must match UpperHudRegion 0 (Coin Rush 4-digit)");
     Require(MatchUpperRegion(profile, {89.2F, 11.2F, 102.8F, 24.8F}, true) == 0,
             "PlaySceneTop1P P_X2_00 must match UpperHudRegion 0 (x2 badge)");
+    Require(MatchUpperRegion(profile, {-14.0F, -10.0F, 42.0F, 46.0F}, true) == 0,
+            "PlaySceneTop1P coin-collect starburst N_EffectPos must relocate with Course Coins");
     Require(MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F}, true) == 1,
             "PlaySceneTop1P T_TimerSuuji_00 must match UpperHudRegion 1 (Course Timer)");
     Require(MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F}, true) == 2,
@@ -418,26 +420,50 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerAutoModeRules[1].Action == LowerScreenAutoAction::AutoModal,
             "In-course Pause (CommonWindowA over StockIcon) must classify as Rule 1 AutoModal");
 
-    // 3. World Map bottom screen (CourseSelect_00 = 99 draws, with P_TotalCoin_00 32x32) ->
-    //    Rule 2 (AutoCornerCard), NOT AutoModal and NOT gameplay HUD!
+    // 3. CommonWindowA Yes/No confirmation & wait dialogs (Quick Save Yes/No,
+    //    "Please wait...", "Saving...") and SaveConfirmWindow (probed by the
+    //    NW4C-batched bottom corner rivet pair P_CircleLD_00+P_CircleRD_00,
+    //    [16.1..303.9, 202..218], 287.9x16, 16x16) -> Rule 2 cropped AutoModal,
+    //    even while CourseSelect P_TotalCoin_00 sits underneath!
+    const std::array<DrawRect, 3> saveDialogBottom{{
+        {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U},  // CourseSelect P_TotalCoin_00 underneath
+        {16.0F, 15.5F, 304.0F, 218.5F, 8U, 8U},      // P_YellowBase_00
+        {16.1F, 202.0F, 303.9F, 218.0F, 16U, 16U},   // Batched P_CircleLD_00 + P_CircleRD_00
+    }};
+    Require(ClassifyLowerAutoMode(profile, 80U, saveDialogBottom) == 2 &&
+                profile.LowerAutoModeRules[2].Action == LowerScreenAutoAction::AutoModal &&
+                profile.LowerAutoModeRules[2].CardSpec.HasCrop() &&
+                profile.LowerAutoModeRules[2].ModalLayout.HideFooterLegend,
+            "CommonWindowA confirmation/wait dialogs must classify as Rule 2 cropped AutoModal");
+
+    // Verify FileSelect 16x16 cursor at y=224 does NOT false-match Rule 2!
+    const std::array<DrawRect, 2> fileSelectCursorBottom{{
+        {41.0F, 224.0F, 41.0F, 224.0F, 16U, 16U},    // W_SelectW_09 at y=224
+        {15.5F, 36.0F, 304.5F, 94.0F, 32U, 64U},     // File 1 button
+    }};
+    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectCursorBottom) == 4,
+            "FileSelect 16x16 cursor at y=224 must NOT false-match Rule 2 commonDialog");
+
+    // 4. World Map bottom screen (CourseSelect_00 = 99 draws, with P_TotalCoin_00 32x32) ->
+    //    Rule 3 (AutoCornerCard), NOT AutoModal and NOT gameplay HUD!
     const std::array<DrawRect, 3> worldMapBottom{{
         {40.5F, -2.0F, 279.5F, 88.0F, 4U, 90U},     // P_MapBaceC_0_00
         {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, // P_IconShadow_05 (64x64)
         {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, // P_TotalCoin_00 (32x32 PoT)
     }};
-    Require(ClassifyLowerAutoMode(profile, 99U, worldMapBottom) == 2 &&
-                profile.LowerAutoModeRules[2].Action == LowerScreenAutoAction::AutoCornerCard,
-            "World Map CourseSelect_00 must classify as Rule 2 AutoCornerCard");
+    Require(ClassifyLowerAutoMode(profile, 99U, worldMapBottom) == 3 &&
+                profile.LowerAutoModeRules[3].Action == LowerScreenAutoAction::AutoCornerCard,
+            "World Map CourseSelect_00 must classify as Rule 3 AutoCornerCard");
 
-    // 4. File Select / Mode Select (61/32 draws, no StockIcon or TotalCoin32) ->
-    //    Rule 3 (AutoModal).
+    // 5. File Select / Mode Select (61/32 draws, no StockIcon, rivet, or TotalCoin32) ->
+    //    Rule 4 (AutoModal).
     const std::array<DrawRect, 2> fileSelectBottom{{
         {15.5F, 36.0F, 304.5F, 94.0F, 32U, 64U},  // File 1 button
         {59.0F, 46.0F, 269.0F, 84.0F, 512U, 256U}, // File 1 text
     }};
-    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectBottom) == 3 &&
-                profile.LowerAutoModeRules[3].Action == LowerScreenAutoAction::AutoModal,
-            "FileSelect_00 (61 draws) must classify as Rule 3 AutoModal");
+    Require(ClassifyLowerAutoMode(profile, 61U, fileSelectBottom) == 4 &&
+                profile.LowerAutoModeRules[4].Action == LowerScreenAutoAction::AutoModal,
+            "FileSelect_00 (61 draws) must classify as Rule 4 AutoModal");
 
     // 4. Loading spinner (WaitParts_00 = 10 draws) -> no auto-mode flash.
     const std::array<DrawRect, 1> waitBottom{{
