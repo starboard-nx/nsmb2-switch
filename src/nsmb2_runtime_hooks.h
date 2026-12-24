@@ -16,9 +16,11 @@
 //       side; BgRenderer::buildLayerMesh clamps colStart >= 0 and bounds-checks
 //       the vertex buffer at 1000 tiles/layer).
 //     - Post-hook (kBgDrawPostHookPc): immediately restores the exact original
-//       left/right IEEE-754 bits before returning to the caller, so gameplay
-//       physics, camera scroll clamps, and actor spawn/despawn logic see the
-//       unmodified native 3DS view rect.
+//       left/right IEEE-754 bits before returning using compare-before-write
+//       (never clobbering an in-call view-rect update or reused pointer).
+//   Nested calls (sp < EntrySp) pass through untouched, Update()/ResetIdleState()
+//   never drop an in-flight sentinel LR, and SaveStateBlob persists active hook
+//   state across mid-call savestates.
 
 #include "nsmb2_build_signatures.h"
 
@@ -39,6 +41,9 @@ public:
     static constexpr float kTileCullExtraHalfWidth = 24.0F;
     static constexpr float kMinValidViewWidth = 160.0F;
     static constexpr float kMaxValidViewWidth = 1200.0F;
+    static constexpr uint32_t kSaveBlobMagic = 0x4E534D32U; // "NSM2"
+    static constexpr uint32_t kSaveBlobVersion = 1U;
+    static constexpr size_t kSaveBlobSize = 40U;
 
     struct Stats {
         bool SignatureChecked = false;
@@ -50,10 +55,12 @@ public:
         uint32_t TileCullRestoredCalls = 0U;
         uint32_t TileCullPassthroughCalls = 0U;
         uint32_t TileCullStaleRestores = 0U;
+        uint32_t TileCullSkippedWrites = 0U;
     };
 
     [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
     [[nodiscard]] const Nsmb2BuildInfo* Build() const noexcept { return mBuild; }
+    [[nodiscard]] bool HasActiveSavedCall() const noexcept { return mSaved.Active; }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
         return pc == kBgDrawPreHookPc || pc == kBgDrawPostHookPc;
@@ -65,23 +72,61 @@ public:
 
     void NoteStateRestored() noexcept {
         mSaved = {};
-        mBuild = nullptr;
-        mStats.SignatureChecked = false;
-        mStats.SignatureMatches = false;
-        mStats.VtableHookPatched = false;
-        mStats.Region = Nsmb2BuildRegion::Unknown;
+        ResetCachedBuild();
     }
 
     void ResetIdleState() noexcept {
-        NoteStateRestored();
+        // Never discard an active in-flight sentinel LR in mSaved; let the
+        // post-hook restore guest memory and return to OrigLr cleanly.
+        ResetCachedBuild();
+    }
+
+    [[nodiscard]] size_t SaveStateBlob(uint8_t* out, size_t capacity) const noexcept {
+        if (!mSaved.Active || out == nullptr || capacity < kSaveBlobSize) {
+            return 0U;
+        }
+        const std::array<uint32_t, 10U> words{
+            kSaveBlobMagic,
+            kSaveBlobVersion,
+            1U,
+            mSaved.CamPtr,
+            mSaved.OrigLeftBits,
+            mSaved.OrigRightBits,
+            mSaved.WidenedLeftBits,
+            mSaved.WidenedRightBits,
+            mSaved.OrigLr,
+            mSaved.EntrySp,
+        };
+        for (size_t i = 0U; i < words.size(); ++i) {
+            WriteLe32(out + i * 4U, words[i]);
+        }
+        return kSaveBlobSize;
+    }
+
+    void NoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
+        mSaved = {};
+        ResetCachedBuild();
+        if (data == nullptr || size != kSaveBlobSize) {
+            return;
+        }
+        const uint32_t magic = ReadLe32(data + 0U);
+        const uint32_t version = ReadLe32(data + 4U);
+        const uint32_t active = ReadLe32(data + 8U);
+        if (magic != kSaveBlobMagic || version != kSaveBlobVersion || active != 1U) {
+            return;
+        }
+        mSaved.Active = true;
+        mSaved.CamPtr = ReadLe32(data + 12U);
+        mSaved.OrigLeftBits = ReadLe32(data + 16U);
+        mSaved.OrigRightBits = ReadLe32(data + 20U);
+        mSaved.WidenedLeftBits = ReadLe32(data + 24U);
+        mSaved.WidenedRightBits = ReadLe32(data + 28U);
+        mSaved.OrigLr = ReadLe32(data + 32U);
+        mSaved.EntrySp = ReadLe32(data + 36U);
     }
 
     template <typename Memory>
     bool Update(const Memory& memory) noexcept {
-        if (mSaved.Active) {
-            RestoreSavedViewRect(memory, true);
-        }
-
         const bool wasChecked = mStats.SignatureChecked;
         if (!EnsureSignatureChecked(memory)) {
             return !wasChecked && mStats.SignatureChecked;
@@ -96,21 +141,19 @@ public:
     template <typename GuestState, typename Memory>
     bool ExecuteHook(uint32_t pc, GuestState& state,
                      const Memory& memory, uint32_t* nextPc) noexcept {
-        if (!HandlesPc(pc)) {
+        if (!HandlesPc(pc) || state.r == nullptr) {
             return false;
         }
-        if (state.r == nullptr) {
-            return false;
+        // Handle post-hook before build lookup so a mid-call savestate restored
+        // via NoteStateRestoredWithBlob unwinds cleanly even before Update() runs.
+        if (pc == kBgDrawPostHookPc) {
+            return ExecuteBgDrawPostHook(state, memory, nextPc);
         }
         if (mBuild == nullptr && !mStats.SignatureChecked) {
             (void)EnsureSignatureChecked(memory);
         }
         if (mBuild == nullptr) {
             return false;
-        }
-
-        if (pc == kBgDrawPostHookPc) {
-            return ExecuteBgDrawPostHook(state, memory, nextPc);
         }
         return ExecuteBgDrawPreHook(state, memory, nextPc);
     }
@@ -138,17 +181,54 @@ private:
         uint32_t CamPtr = 0U;
         uint32_t OrigLeftBits = 0U;
         uint32_t OrigRightBits = 0U;
+        uint32_t WidenedLeftBits = 0U;
+        uint32_t WidenedRightBits = 0U;
         uint32_t OrigLr = 0U;
+        uint32_t EntrySp = 0U;
     };
+
+    void ResetCachedBuild() noexcept {
+        mBuild = nullptr;
+        mStats.SignatureChecked = false;
+        mStats.SignatureMatches = false;
+        mStats.VtableHookPatched = false;
+        mStats.Region = Nsmb2BuildRegion::Unknown;
+    }
+
+    static void WriteLe32(uint8_t* dst, uint32_t val) noexcept {
+        dst[0] = static_cast<uint8_t>(val & 0xFFU);
+        dst[1] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+        dst[2] = static_cast<uint8_t>((val >> 16U) & 0xFFU);
+        dst[3] = static_cast<uint8_t>((val >> 24U) & 0xFFU);
+    }
+
+    [[nodiscard]] static uint32_t ReadLe32(const uint8_t* src) noexcept {
+        return static_cast<uint32_t>(src[0]) |
+               (static_cast<uint32_t>(src[1]) << 8U) |
+               (static_cast<uint32_t>(src[2]) << 16U) |
+               (static_cast<uint32_t>(src[3]) << 24U);
+    }
 
     template <typename Memory>
     bool EnsureSignatureChecked(const Memory& memory) noexcept {
         if (mStats.SignatureChecked) {
             return mStats.SignatureMatches && mBuild != nullptr;
         }
-        // Wait until immutable .text/.rodata pages are mapped before locking in.
-        uint32_t probe = 0U;
-        if (!memory.Read32(kNsmb2KnownBuilds[0].Words[0][0], &probe)) {
+        // Three-way probe (Unreadable vs Mismatch vs Match): require every
+        // signature word to be readable and at least one word non-zero before
+        // latching SignatureChecked so early unmapped/zeroed pages retry cleanly.
+        bool anyNonZero = false;
+        for (const auto& [addr, _expected] : kNsmb2KnownBuilds[0].Words) {
+            uint32_t word = 0U;
+            if (!memory.Read32(addr, &word)) {
+                ++mStats.UnreadableChecks;
+                return false;
+            }
+            if (word != 0U) {
+                anyNonZero = true;
+            }
+        }
+        if (!anyNonZero) {
             ++mStats.UnreadableChecks;
             return false;
         }
@@ -161,12 +241,8 @@ private:
 
     template <typename Memory>
     static bool WriteHostU32(const Memory& memory, uint32_t addr, uint32_t val) noexcept {
-        const std::array<uint8_t, 4U> bytes{
-            static_cast<uint8_t>(val & 0xFFU),
-            static_cast<uint8_t>((val >> 8U) & 0xFFU),
-            static_cast<uint8_t>((val >> 16U) & 0xFFU),
-            static_cast<uint8_t>((val >> 24U) & 0xFFU),
-        };
+        std::array<uint8_t, 4U> bytes{};
+        WriteLe32(bytes.data(), val);
         return memory.WriteHostBytes(addr, bytes);
     }
 
@@ -191,13 +267,27 @@ private:
     }
 
     template <typename Memory>
+    void RestoreIfUnchanged(const Memory& memory, uint32_t addr,
+                            uint32_t expectedWidenedBits, uint32_t origBits) noexcept {
+        uint32_t current = 0U;
+        if (memory.IsMapped(addr, 4U) && memory.Read32(addr, &current) &&
+            current == expectedWidenedBits) {
+            (void)memory.Write32(addr, origBits);
+        } else {
+            ++mStats.TileCullSkippedWrites;
+        }
+    }
+
+    template <typename Memory>
     void RestoreSavedViewRect(const Memory& memory, bool isStale) noexcept {
         if (!mSaved.Active) {
             return;
         }
-        if (mSaved.CamPtr != 0U) {
-            (void)memory.Write32(mSaved.CamPtr + 0x10U, mSaved.OrigLeftBits);
-            (void)memory.Write32(mSaved.CamPtr + 0x18U, mSaved.OrigRightBits);
+        if (mSaved.CamPtr >= 0x00100000U && (mSaved.CamPtr & 3U) == 0U) {
+            RestoreIfUnchanged(memory, mSaved.CamPtr + 0x10U,
+                               mSaved.WidenedLeftBits, mSaved.OrigLeftBits);
+            RestoreIfUnchanged(memory, mSaved.CamPtr + 0x18U,
+                               mSaved.WidenedRightBits, mSaved.OrigRightBits);
         }
         mSaved = {};
         if (isStale) {
@@ -219,7 +309,14 @@ private:
             return true;
         };
 
+        const uint32_t entrySp = state.r[13];
         if (mSaved.Active) {
+            if (entrySp < mSaved.EntrySp) {
+                // Nested call while outer frame is still on stack: passthrough
+                // without disturbing mSaved, LR, or guest memory.
+                ++mStats.TileCullPassthroughCalls;
+                return branchOrig();
+            }
             RestoreSavedViewRect(memory, true);
         }
 
@@ -268,7 +365,10 @@ private:
         mSaved.CamPtr = camPtr;
         mSaved.OrigLeftBits = leftBits;
         mSaved.OrigRightBits = rightBits;
+        mSaved.WidenedLeftBits = wideLeftBits;
+        mSaved.WidenedRightBits = wideRightBits;
         mSaved.OrigLr = callerLr;
+        mSaved.EntrySp = entrySp;
 
         state.r[14] = kBgDrawPostHookPc;
         ++mStats.TileCullWidenedCalls;

@@ -48,6 +48,14 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
 }
 
+size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
+    return RuntimeHooks().SaveStateBlob(out, capacity);
+}
+
+void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
+    RuntimeHooks().NoteStateRestoredWithBlob(data, size);
+}
+
 bool Nsmb2CheatsHandlesPc(uint32_t pc) noexcept {
     return RuntimeHooks().HandlesPc(pc);
 }
@@ -78,6 +86,8 @@ StarboardCtr::TitleCheatsProvider MakeNsmb2CheatsProvider() noexcept {
     provider.Update = &Nsmb2CheatsUpdate;
     provider.ResetIdleState = &Nsmb2CheatsResetIdleState;
     provider.NoteStateRestored = &Nsmb2CheatsNoteStateRestored;
+    provider.SaveStateBlob = &Nsmb2CheatsSaveStateBlob;
+    provider.NoteStateRestoredWithBlob = &Nsmb2CheatsNoteStateRestoredWithBlob;
     provider.HandlesPc = &Nsmb2CheatsHandlesPc;
     provider.ExecuteHook = &Nsmb2CheatsExecuteHook;
     provider.FormatPerfMetrics = &Nsmb2CheatsFormatPerfMetrics;

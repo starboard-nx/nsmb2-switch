@@ -565,6 +565,8 @@ void TestRuntimeTileCullHook() {
     Require(hooks.Cheats.ShouldUpdate != nullptr && hooks.Cheats.Update != nullptr &&
                 hooks.Cheats.HandlesPc != nullptr && hooks.Cheats.ExecuteHook != nullptr &&
                 hooks.Cheats.NoteStateRestored != nullptr &&
+                hooks.Cheats.SaveStateBlob != nullptr &&
+                hooks.Cheats.NoteStateRestoredWithBlob != nullptr &&
                 hooks.Cheats.FormatPerfMetrics != nullptr,
             "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks via Cheats provider");
     Require(hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPreHookPc) &&
@@ -597,6 +599,7 @@ void TestRuntimeTileCullHook() {
                 "CourseScene::draw vtable slot must point to pre-hook sentinel");
 
         uint32_t regs[16]{};
+        regs[13] = 0x0FF00000U;
         regs[14] = 0x003CE900U;
         StarboardCtr::TitleCheatGuestState st{regs};
         uint32_t nextPc = 0U;
@@ -612,27 +615,74 @@ void TestRuntimeTileCullHook() {
                     500.0F + Nsmb2RuntimeHooks::kTileCullExtraHalfWidth,
                 "pre-hook must widen left/right view rect by kTileCullExtraHalfWidth");
 
+        // Update() and ResetIdleState() mid-call must NOT discard active mSaved/OrigLr.
+        (void)runtime.Update(mem);
+        runtime.ResetIdleState();
+        Require(runtime.HasActiveSavedCall(),
+                "Update/ResetIdleState must preserve active in-flight sentinel LR");
+
+        // Nested call (sp < EntrySp) must passthrough without disturbing mSaved or LR.
+        uint32_t nestedRegs[16]{};
+        nestedRegs[13] = 0x0FEFFF80U;
+        nestedRegs[14] = 0x003CE944U;
+        StarboardCtr::TitleCheatGuestState nestedSt{nestedRegs};
+        (void)runtime.Update(mem);
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, nestedSt, mem, &nextPc),
+                "nested pre-hook must safely passthrough");
+        Require(nextPc == build.CourseSceneDrawOrigPc && nestedRegs[14] == 0x003CE944U,
+                "nested pre-hook must not overwrite LR or drop outer mSaved");
+
+        // Mid-call SaveStateBlob + NoteStateRestoredWithBlob must preserve OrigLr
+        // and let post-hook unwind cleanly even before Update() runs again.
+        std::array<uint8_t, Nsmb2RuntimeHooks::kSaveBlobSize> blob{};
+        Require(runtime.SaveStateBlob(blob.data(), blob.size()) == Nsmb2RuntimeHooks::kSaveBlobSize,
+                "SaveStateBlob must serialize active in-flight hook state");
+        Nsmb2RuntimeHooks restoredRuntime;
+        restoredRuntime.NoteStateRestoredWithBlob(blob.data(), blob.size());
         nextPc = 0U;
-        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPostHookPc, st, mem, &nextPc),
-                "post-hook must execute cleanly");
+        Require(restoredRuntime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPostHookPc, st, mem, &nextPc),
+                "post-hook after NoteStateRestoredWithBlob must restore and return to OrigLr");
         Require(nextPc == 0x003CE900U && regs[15] == 0x003CE900U,
-                "post-hook must return to caller LR");
+                "post-hook must return to caller OrigLr");
         Require(mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F) &&
                 mem.Words[kCamObjAddr + 0x18U] == std::bit_cast<uint32_t>(500.0F),
                 "post-hook must restore exact original IEEE-754 left/right bits");
 
-        // Stale-save recovery in Update() if post-hook was skipped.
+        // Compare-before-write: if guest updates right edge mid-call, post-hook must not clobber it.
+        runtime.NoteStateRestored();
+        (void)runtime.Update(mem);
+        regs[13] = 0x0FF00000U;
         regs[14] = 0x003CE904U;
         Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
                 "second pre-hook should succeed");
-        (void)runtime.Update(mem);
-        Require(mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F) &&
-                mem.Words[kCamObjAddr + 0x18U] == std::bit_cast<uint32_t>(500.0F) &&
-                runtime.GetStats().TileCullStaleRestores == 1U,
-                "Update must restore any orphaned widened view rect");
+        const uint32_t newRightBits = std::bit_cast<uint32_t>(560.0F);
+        mem.Words[kCamObjAddr + 0x18U] = newRightBits;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPostHookPc, st, mem, &nextPc),
+                "post-hook after guest view-rect update should succeed");
+        Require(mem.Words[kCamObjAddr + 0x18U] == newRightBits &&
+                    mem.Words[kCamObjAddr + 0x10U] == std::bit_cast<uint32_t>(100.0F) &&
+                    runtime.GetStats().TileCullSkippedWrites == 1U,
+                "compare-before-write must preserve guest view-rect updates while restoring unchanged fields");
+        mem.Words[kCamObjAddr + 0x18U] = std::bit_cast<uint32_t>(500.0F);
+
+        // Stale recovery on pre-hook when sp >= EntrySp (aborted previous frame).
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x003CE910U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
+                "orphaned pre-hook setup should succeed");
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x003CE920U;
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
+                "re-entry at same/higher SP must recover stale saved state");
+        Require(runtime.GetStats().TileCullStaleRestores == 1U,
+                "re-entry at same/higher SP must record stale restore");
+        Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPostHookPc, st, mem, &nextPc) &&
+                    nextPc == 0x003CE920U,
+                "post-hook after stale recovery must return cleanly to new OrigLr");
 
         // Invalid width / null camPtr must passthrough without modifying RAM or LR.
         mem.Words[kCamObjAddr + 0x18U] = std::bit_cast<uint32_t>(120.0F);
+        regs[13] = 0x0FF00000U;
         regs[14] = 0x003CE908U;
         Require(runtime.ExecuteHook(Nsmb2RuntimeHooks::kBgDrawPreHookPc, st, mem, &nextPc),
                 "invalid width must safely passthrough");
@@ -650,7 +700,28 @@ void TestRuntimeTileCullHook() {
                 "NoteStateRestored must reset signature and vtable hook state");
     }
 
-    // 3. Unknown build must never patch the vtable.
+    // 3. Three-way probe: partial or all-zero signature pages must retry (not latch mismatch).
+    {
+        FakeHookMemory partialMem;
+        for (size_t i = 0U; i < 9U; ++i) {
+            const auto& [addr, word] = StarboardTitle::kNsmb2KnownBuilds[0].Words[i];
+            partialMem.Words[addr] = word;
+        }
+        Nsmb2RuntimeHooks runtime;
+        Require(!runtime.Update(partialMem) && !runtime.GetStats().SignatureChecked &&
+                    runtime.GetStats().UnreadableChecks == 1U && runtime.ShouldUpdate(),
+                "partially mapped signature must stay Unreadable and retry");
+
+        FakeHookMemory zeroMem;
+        for (const auto& [addr, _word] : StarboardTitle::kNsmb2KnownBuilds[0].Words) {
+            zeroMem.Words[addr] = 0U;
+        }
+        Require(!runtime.Update(zeroMem) && !runtime.GetStats().SignatureChecked &&
+                    runtime.GetStats().UnreadableChecks == 2U && runtime.ShouldUpdate(),
+                "all-zero signature pages must stay Unreadable and retry");
+    }
+
+    // 4. Unknown build must never patch the vtable.
     {
         FakeHookMemory badMem;
         for (const auto& [addr, word] : StarboardTitle::kNsmb2KnownBuilds[0].Words) {
