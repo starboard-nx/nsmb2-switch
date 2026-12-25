@@ -94,12 +94,20 @@ constexpr float kFilterTol = 2.5F;
 }
 
 [[nodiscard]] int MatchLowerRegion(const CtrTitleProfile& p, const DrawRect& d,
-                                   bool hudPresenceActive) noexcept {
+                                   bool hudPresenceActive,
+                                   uint8_t matchedMask = 0xFFU) noexcept {
     const float w = d.Width();
     const float h = d.Height();
+    const uint8_t effMask = (matchedMask == 0xFFU)
+                                ? (hudPresenceActive ? uint8_t{1U} : uint8_t{0U})
+                                : matchedMask;
     for (uint8_t i = 0U; i < p.LowerHudRegionCount; ++i) {
         const auto& r = p.LowerHudRegions[i];
         if (r.RequireHudPresence && !hudPresenceActive) {
+            continue;
+        }
+        if (r.RequireMatchedRegionMask != 0U &&
+            (effMask & r.RequireMatchedRegionMask) != r.RequireMatchedRegionMask) {
             continue;
         }
         if (r.RequiredTextureWidth != 0U && d.TexW != r.RequiredTextureWidth) {
@@ -121,10 +129,14 @@ constexpr float kFilterTol = 2.5F;
 [[nodiscard]] int ClassifyLowerAutoMode(const CtrTitleProfile& p, uint32_t totalDraws,
                                         std::span<const DrawRect> draws) noexcept {
     bool hudMatched = false;
+    uint8_t matchedMask = 0U;
     for (const auto& d : draws) {
-        const int idx = MatchLowerRegion(p, d, hudMatched);
-        if (idx >= 0 && p.LowerHudRegions[static_cast<size_t>(idx)].CountsForHudPresence) {
-            hudMatched = true;
+        const int idx = MatchLowerRegion(p, d, hudMatched, matchedMask);
+        if (idx >= 0) {
+            matchedMask = static_cast<uint8_t>(matchedMask | (1U << static_cast<uint8_t>(idx)));
+            if (p.LowerHudRegions[static_cast<size_t>(idx)].CountsForHudPresence) {
+                hudMatched = true;
+            }
         }
     }
     for (uint8_t i = 0U; i < p.LowerAutoModeRuleCount; ++i) {
@@ -319,8 +331,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
     Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
             "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
-    Require(profile.LowerHudRegionCount == 6U,
-            "profile should register 6 verified LowerHudRegions (transparent Star Coin slots use NativeOverlay)");
+    Require(profile.LowerHudRegionCount == 8U,
+            "profile should register 8 verified LowerHudRegions (1P + 2P co-op HUD parity)");
     Require(profile.LowerDrawProbeCount == 2U,
             "profile should register 2 LowerDrawProbes (collected Star Coins + 1P Score gate)");
     Require(profile.LowerAutoModeRuleCount == 6U,
@@ -413,11 +425,21 @@ void TestProfileAndLayoutBounds() {
     // (empty Star Coin slots are drawn transparently by Nsmb2StarCoinSlotsOverlay).
     Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true) == -1,
             "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
-    Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false) == -1,
-            "2P 0.70x Reserve Item frame must not satisfy the Region 0 presence anchor");
-    // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0.
-    Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false) == -1,
-            "CourseSelect_00 64x64 P_IconShadow must not match ReserveItem presence");
+    Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false, 0U) == 6,
+            "2P 0.70x Reserve Item W_Item_00 frame must match Region 6 (2P presence anchor)");
+    Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 6U)) == 7,
+            "2P 0.70x Reserve Item P_Item_00 icon must match Region 7 when Region 6 active");
+    Require(MatchLowerRegion(profile, {190.0F, 98.0F, 230.0F, 138.0F, 40U, 40U}, true, (1U << 6U)) == 3,
+            "2P StarCoin #3 ([190..230]) must match Region 3 without clipping");
+    Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, true, (1U << 6U)) == 5,
+            "2P T_ScoreNumber_00 ([98..222]) must match Region 5");
+    Require(MatchLowerRegion(profile, {192.0F, 5.0F, 220.0F, 35.0F, 64U, 64U}, true, (1U << 6U)) == 2 &&
+                MatchLowerRegion(profile, {216.0F, 3.0F, 248.0F, 35.0F, 64U, 64U}, true, (1U << 6U)) == 2,
+            "2P Mario + Luigi life icons must both match Region 2");
+    // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0 or Region 6.
+    Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false, 0U) == -1 &&
+                MatchLowerRegion(profile, {254.6F, 120.4F, 318.6F, 184.4F, 32U, 64U}, false, 0U) == -1,
+            "CourseSelect_00 64x64 P_IconShadow must not match 1P or 2P ReserveItem presence");
 
     // Verify LowerScreenAutoModeRule classification across all major scenes.
     // 1. Title screen (BgGrassland_00 = 2 draws) -> Rule 0 (SuppressOverlay).
@@ -549,16 +571,21 @@ void TestProfileAndLayoutBounds() {
     Require(ClassifyLowerAutoMode(profile, 30U, courseBottom) == -1,
             "In-course gameplay with StockIcon must suppress all LowerScreenAutoModeRules");
 
-    // Verify Switch-native compact NSMBUD lifted gameplay HUD regions do not overlap.
-    // Top-left: Lives [8..52, 6..21.5], Coins [58..103, 6..22], Score [8..67, 24.5..36.2]
-    // Top-center: ReserveItem [185.5..214.5, 5..34]
-    // Top-right: Timer [346.6..392, 6..21.4], StarCoins [340.3..392, 24..41]
-    Require(profile.LowerHudRegions[2].TargetX < profile.UpperHudRegions[0].TargetX,
-            "lifted Lives counter must sit cleanly left of top-left Course Coins");
-    Require(profile.LowerHudRegions[5].TargetY > 22.0F && profile.LowerHudRegions[5].WideSide < 0.0F,
-            "lifted Score digits must sit cleanly below top-left Lives/Coins");
-    Require(profile.LowerHudRegions[3].TargetY > 22.0F && profile.LowerHudRegions[3].WideSide > 0.0F,
-            "lifted Star Coins must sit cleanly below top-right Course Timer");
+    // Verify exact NSMBUD Switch-native lifted gameplay HUD layout (USER-013):
+    //   Top-left stack: Row 1 Lives (Y=6..20), Row 2 Star Coins (Y=23..35),
+    //                   Row 3 Coins (Y=39.5..53.4)
+    //   Top-center:     Reserve Item (X=200, Y=5)
+    //   Top-right row:  Score (X=285..341, Y=7.5) left of Timer (X=351..392, Y=6)
+    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[3].TargetY &&
+                profile.LowerHudRegions[3].TargetY < profile.UpperHudRegions[0].TargetY &&
+                profile.LowerHudRegions[2].WideSide < 0.0F &&
+                profile.LowerHudRegions[3].WideSide < 0.0F &&
+                profile.UpperHudRegions[0].WideSide < 0.0F,
+            "NSMBUD top-left stack must order Lives -> Star Coins -> Coins vertically");
+    Require(profile.LowerHudRegions[5].WideSide > 0.0F &&
+                profile.LowerHudRegions[5].TargetX < 345.0F &&
+                profile.LowerHudRegions[5].TargetY < 16.0F,
+            "NSMBUD Score digits must sit cleanly in top-right row to the left of Timer");
     Require(profile.UpperHudRegions[0].Scale <= 0.62F && profile.UpperHudRegions[1].Scale <= 0.62F,
             "upper gameplay HUD must use compact Switch-native NSMBUD scale");
     Require(profile.LowerHudRegions[0].Scale <= 0.22F && profile.CornerMinimap.HeightFraction <= 0.10F,
@@ -840,17 +867,19 @@ void TestStarCoinSlotsOverlayAndDecoders() {
             "NSMB2 must wire transparent Star Coin slot NativeOverlay without needing lower screen");
 
     // Verify 1080p and 720p slot alignment matches LowerHudRegion 3 (collected Star Coins)
-    // directly beneath the Timer at top-right without overlap.
+    // in NSMBUD top-left Row 2 directly beneath Lives and above Coins.
     const auto s0 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(0U, 1920.0F, 1080.0F);
     const auto s1 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(1U, 1920.0F, 1080.0F);
     const auto s2 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(2U, 1920.0F, 1080.0F);
     Require(s0.Diameter > 53.0F && s0.Diameter < 55.0F,
             "1080p Star Coin slot diameter must match 40*0.30*4.5 = 54 px");
-    Require(s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX &&
-                s2.CenterX + s2.Diameter * 0.5F < 1900.0F,
-            "Star Coin slots must order left-to-right cleanly inside top-right edge");
-    Require(s0.CenterY - s0.Diameter * 0.5F >= 106.0F,
-            "Star Coin slots must sit cleanly below top-right Timer (bottom ~90 px at 1080p)");
+    Require(s0.CenterX - s0.Diameter * 0.5F >= 38.0F &&
+                s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX &&
+                s2.CenterX + s2.Diameter * 0.5F < 280.0F,
+            "Star Coin slots must order left-to-right cleanly in NSMBUD top-left Row 2");
+    Require(s0.CenterY - s0.Diameter * 0.5F >= 100.0F &&
+                s0.CenterY + s0.Diameter * 0.5F <= 165.0F,
+            "Star Coin slots must sit cleanly between Lives (~88px) and Coins (~178px) at 1080p");
     const auto s0h = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(0U, 1280.0F, 720.0F);
     Require(s0h.Diameter > 35.0F && s0h.Diameter < 37.0F,
             "720p Star Coin slot diameter must match 40*0.30*3.0 = 36 px");

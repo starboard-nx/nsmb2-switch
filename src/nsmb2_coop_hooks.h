@@ -1,0 +1,859 @@
+#pragma once
+
+// Native NSMBUD-style 2-player Mario + Luigi couch co-op hook engine for
+// New Super Mario Bros. 2 (BIGRED, Nintendo EAD).
+//
+// Uses two verified .rodata vtable hooks (zero .text patches, zero nwm::UDS /
+// nn::pia calls, zero timed synthetic button presses):
+//   - Hook 1 (RootTask::calc @ 0x005980FC -> 0xFFFF0240):
+//       Keeps dNetGameMgr in Host mode (mIsClient=0, save-compatible), disables
+//       HidSync (mHidSyncActive=0), zeroes dNetGameErrMgr error fields, clears
+//       mHidSyncState=0 so PadMgr::updateSyncedPads runs its local solo P1 path,
+//       advances scene transition & disconnect states in 1 frame (32->37,
+//       39->50, 51/53/54->0), and cleanly toggles 0 <-> 50 on safe scenes
+//       (ScTitleMenu=5, ScCourseSelect=18) when P2 joins/leaves.
+//   - Hook 2 (WipeMgr::calc @ 0x005C9C90 -> 0xFFFF0244):
+//       Fires once per frame on WipeMgr::sTop right after PadMgr::updateSyncedPads
+//       and TouchGesture::update. Restores mHidSyncState=5 (isSyncReady() == 1),
+//       translates Switch P2 input (StarboardCtr::ReadCoopPort(1U)) into NSMB2's
+//       20-byte SyncedPad[1] (0x0069C7C4), invokes dNetGameData::packLocalPacket
+//       via GuestCallChain (returning to 0xFFFF0248), mirrors the 64-byte packet
+//       into P1 (+0x118) and P2 (+0x158), and injects independent per-player
+//       Reserve Item (packet[4]) and Co-op Bubble (packet[5]) triggers.
+//
+// Safely disabled (no-op, zero patches) on unverified builds.
+
+#include "nsmb2_coop_signatures.h"
+#include "starboard_coop.h"
+#include "starboard_coop_input.h"
+#include "starboard_title_hooks.h"
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+
+namespace StarboardTitle {
+
+inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 1U> kNsmb2CoopSettingsRows{{
+    {"coop_enabled",
+     "coop_enabled",
+     "NSMB2_COOP",
+     "Two-player co-op",
+     "Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
+     {},
+     "Controls",
+     false},
+}};
+
+class Nsmb2CoopHooks {
+  public:
+    enum class BuildSupport : uint8_t {
+        NotChecked  = 0,
+        Supported   = 1,
+        Unsupported = 2,
+    };
+
+    struct Stats {
+        bool Enabled = false;
+        BuildSupport Support = BuildSupport::NotChecked;
+        bool RootTaskPatched = false;
+        bool WipeMgrPatched = false;
+        bool TitleMatchPatched = false;
+        uint32_t UnreadableChecks = 0U;
+        uint32_t LastNetState = 0U;
+        uint16_t LastSceneId = 0U;
+        uint16_t LastActiveMask = 0U;
+        uint32_t LastBubbleMask = 0U;
+        uint32_t LastP1Ptr = 0U;
+        uint32_t LastP2Ptr = 0U;
+        uint64_t MainLoopHooks = 0U;
+        uint64_t MidFrameSyncs = 0U;
+        uint64_t PacketsPacked = 0U;
+        uint64_t P2JoinedFrames = 0U;
+        uint64_t P1Bubbles = 0U;
+        uint64_t P2Bubbles = 0U;
+        uint64_t P1ReserveItems = 0U;
+        uint64_t P2ReserveItems = 0U;
+        uint64_t P2Pauses = 0U;
+        uint64_t TitleCoopRedirects = 0U;
+        uint64_t ChainFaults = 0U;
+    };
+
+    using Port1SourceFn = StarboardCtr::CoopPortInput (*)(void* context) noexcept;
+
+    [[nodiscard]] static StarboardCtr::CoopPortInput DefaultPort1Source(void* /*context*/) noexcept {
+        return StarboardCtr::ReadCoopPort(1U);
+    }
+
+    Nsmb2CoopHooks() noexcept = default;
+
+    void SetEnabled(bool enabled) noexcept {
+        mEnabled = enabled;
+        mStats.Enabled = enabled;
+    }
+
+    [[nodiscard]] bool Enabled() const noexcept { return mEnabled; }
+    [[nodiscard]] BuildSupport Support() const noexcept { return mSupport; }
+    [[nodiscard]] bool HooksPatched() const noexcept {
+        return mStats.RootTaskPatched && mStats.WipeMgrPatched;
+    }
+    [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
+
+    // Number of extra Switch controller ports requested (1 -> CoopSupportedNpadPlayers(1) == 2).
+    [[nodiscard]] uint32_t WantExtraPorts() const noexcept {
+        return (mEnabled && mSupport != BuildSupport::Unsupported) ? 1U : 0U;
+    }
+
+    void SetPort1Source(Port1SourceFn fn, void* context) noexcept {
+        mPort1Source = (fn != nullptr) ? fn : &DefaultPort1Source;
+        mPort1Context = context;
+    }
+
+    [[nodiscard]] bool ShouldUpdate() const noexcept {
+        if (mSupport == BuildSupport::Unsupported) {
+            return false;
+        }
+        return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
+               !mStats.WipeMgrPatched || mEnabled || mStats.RootTaskPatched || mGuestCoopActive;
+    }
+
+    [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
+        return pc == nsmb2_coop::kCoopMainLoopPreHookPc ||
+               pc == nsmb2_coop::kCoopMidFramePreHookPc ||
+               pc == nsmb2_coop::kCoopPackPacketPostPc ||
+               pc == nsmb2_coop::kCoopTitleMatchBeginPc ||
+               pc == nsmb2_coop::kCoopTitleMatchExecPc ||
+               pc == nsmb2_coop::kCoopTitleMatchCheckPc ||
+               pc == nsmb2_coop::kCoopTitleMatchFinishPc;
+    }
+
+    [[nodiscard]] const char* CurrentModeMarker() const noexcept {
+        if (!mEnabled || mSupport == BuildSupport::Unsupported) {
+            return "solo";
+        }
+        if (mStats.LastNetState == nsmb2_coop::kNetStateCoopActive) {
+            return "coop_active";
+        }
+        return "coop_enabled";
+    }
+
+    void ResetIdleState() noexcept {
+        if (mPackChain.Active() || mTitleMatchChain.Active()) {
+            return;
+        }
+        mPendingMidFrameSync = false;
+        mPendingNetData = 0U;
+    }
+
+    void NoteStateRestored() noexcept {
+        mPackChain = {};
+        mTitleMatchChain = {};
+        mPendingTitleLayout = 0U;
+        mPendingMidFrameSync = false;
+        mPendingNetData = 0U;
+        mPendingP1Reserve = false;
+        mPendingP1Bubble = false;
+        mPendingP2Reserve = false;
+        mPendingP2Bubble = false;
+        mP2State = {};
+        mPrevP2PauseHeld = false;
+        mP1ChordLatched = false;
+        mP2ChordLatched = false;
+        mGuestCoopActive = false;
+        mSupport = BuildSupport::NotChecked;
+        mStats.Support = BuildSupport::NotChecked;
+        mStats.RootTaskPatched = false;
+        mStats.WipeMgrPatched = false;
+        mStats.TitleMatchPatched = false;
+    }
+
+    // Returns true whenever build support or hook patch state changes (for concise logging).
+    template <typename Memory>
+    bool Update(Memory& memory) noexcept {
+        const BuildSupport prevSupport = mSupport;
+        const bool prevPatched = HooksPatched();
+        const bool prevTitlePatched = mStats.TitleMatchPatched;
+
+        if (mSupport == BuildSupport::NotChecked) {
+            const auto probe = nsmb2_coop::ProbeEurV0CoopSignatures(memory);
+            if (probe == nsmb2_coop::CoopSigProbe::Unreadable) {
+                ++mStats.UnreadableChecks;
+                return false;
+            }
+            mSupport = (probe == nsmb2_coop::CoopSigProbe::Matched) ? BuildSupport::Supported
+                                                                    : BuildSupport::Unsupported;
+            mStats.Support = mSupport;
+        }
+
+        if (mSupport != BuildSupport::Supported) {
+            return mSupport != prevSupport;
+        }
+
+        // Always intercept Title Menu "Co-op Play" (ScTitleMenu::State_EnterMatching)
+        // on verified EUR v0 so clicking it never enters ScMatching / nwm::UDS thread 16,
+        // and instead enables local 2P Couch Co-op and routes cleanly into File Select.
+        const auto tmBeginSpec = TitleMatchBeginSlotSpec();
+        const auto tmExecSpec = TitleMatchExecSlotSpec();
+        const auto tm1 = starboard::coop::ApplySlotPatch(memory, tmBeginSpec);
+        const auto tm2 = starboard::coop::ApplySlotPatch(memory, tmExecSpec);
+        mStats.TitleMatchPatched = (tm1 == starboard::coop::SlotState::Patched &&
+                                    tm2 == starboard::coop::SlotState::Patched);
+        if (!mStats.TitleMatchPatched) {
+            if (tm1 == starboard::coop::SlotState::Patched) {
+                (void)starboard::coop::RevertSlotPatch(memory, tmBeginSpec);
+            }
+            if (tm2 == starboard::coop::SlotState::Patched) {
+                (void)starboard::coop::RevertSlotPatch(memory, tmExecSpec);
+            }
+        }
+
+        const auto rootSpec = RootTaskSlotSpec();
+        const auto wipeSpec = WipeMgrSlotSpec();
+
+        // Keep WipeMgr::calc patched on verified EUR v0 so 1P solo mode also gets
+        // zero-touch in-course NSMBUD shoulder Reserve Item drops (L/R/ZL/ZR).
+        const auto wipeState = starboard::coop::ApplySlotPatch(memory, wipeSpec);
+        mStats.WipeMgrPatched = (wipeState == starboard::coop::SlotState::Patched);
+
+        if (mEnabled || mGuestCoopActive) {
+            if (mStats.WipeMgrPatched) {
+                const auto s1 = starboard::coop::ApplySlotPatch(memory, rootSpec);
+                mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+            } else {
+                mStats.RootTaskPatched = false;
+            }
+        } else if (!mPackChain.Active() && mStats.RootTaskPatched) {
+            const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
+            mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+        }
+
+        return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
+               (mStats.TitleMatchPatched != prevTitlePatched);
+    }
+
+    template <typename GuestState, typename Memory>
+    bool ExecuteHook(uint32_t pc, GuestState& state, Memory& memory, uint32_t* nextPc) noexcept {
+        if (!HandlesPc(pc) || state.r == nullptr) {
+            return false;
+        }
+        uint32_t target = 0U;
+        if (pc == nsmb2_coop::kCoopMainLoopPreHookPc) {
+            target = OnMainLoopPre(memory);
+        } else if (pc == nsmb2_coop::kCoopMidFramePreHookPc) {
+            target = OnMidFramePre(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopPackPacketPostPc) {
+            target = OnPackPacketPost(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopTitleMatchBeginPc) {
+            target = OnTitleMatchBegin(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopTitleMatchExecPc) {
+            target = OnTitleMatchExec(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopTitleMatchCheckPc) {
+            target = OnTitleMatchCheck(state.r);
+        } else if (pc == nsmb2_coop::kCoopTitleMatchFinishPc) {
+            target = OnTitleMatchFinish(state.r, memory);
+        }
+        if (target == 0U) {
+            return false;
+        }
+        state.r[15] = target;
+        if (nextPc != nullptr) {
+            *nextPc = target;
+        }
+        return true;
+    }
+
+    [[nodiscard]] size_t FormatPerfMetrics(char* out, size_t size) const noexcept {
+        if (out == nullptr || size == 0U) {
+            return 0U;
+        }
+        if (!mEnabled && mSupport == BuildSupport::NotChecked && mStats.MainLoopHooks == 0U) {
+            return 0U;
+        }
+        if (mSupport == BuildSupport::Unsupported) {
+            const int n = std::snprintf(out, size, "nsmb2_coop=0 coop_build=unsupported");
+            return n > 0 ? (static_cast<size_t>(n) < size ? static_cast<size_t>(n) : (size - 1U))
+                         : 0U;
+        }
+        const int n = std::snprintf(
+            out, size,
+            "nsmb2_coop=%d coop_state=%u scene=%u p2_frames=%llu packs=%llu "
+            "p_mask=0x%X p1=0x%08X p2=0x%08X bub=%llu/%llu res=%llu/%llu redir=%llu",
+            (mEnabled && HooksPatched()) ? 1 : 0,
+            mStats.LastNetState,
+            static_cast<unsigned>(mStats.LastSceneId),
+            static_cast<unsigned long long>(mStats.P2JoinedFrames),
+            static_cast<unsigned long long>(mStats.PacketsPacked),
+            static_cast<unsigned>(mStats.LastActiveMask),
+            mStats.LastP1Ptr,
+            mStats.LastP2Ptr,
+            static_cast<unsigned long long>(mStats.P1Bubbles),
+            static_cast<unsigned long long>(mStats.P2Bubbles),
+            static_cast<unsigned long long>(mStats.P1ReserveItems),
+            static_cast<unsigned long long>(mStats.P2ReserveItems),
+            static_cast<unsigned long long>(mStats.TitleCoopRedirects));
+        if (n <= 0) {
+            return 0U;
+        }
+        return static_cast<size_t>(n) < size ? static_cast<size_t>(n) : (size - 1U);
+    }
+
+  private:
+    static constexpr starboard::coop::SlotPatchSpec RootTaskSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.RootTaskCalcVtableSlot,
+            nsmb2_coop::kEurV0CoopAddresses.RootTaskCalcOrigPc,
+            nsmb2_coop::kCoopMainLoopPreHookPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec WipeMgrSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.WipeMgrCalcVtableSlot,
+            nsmb2_coop::kEurV0CoopAddresses.WipeMgrCalcOrigPc,
+            nsmb2_coop::kCoopMidFramePreHookPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec TitleMatchBeginSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.TitleMatchBeginSlot,
+            nsmb2_coop::kEurV0CoopAddresses.TitleMatchBeginOrigPc,
+            nsmb2_coop::kCoopTitleMatchBeginPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec TitleMatchExecSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecSlot,
+            nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecOrigPc,
+            nsmb2_coop::kCoopTitleMatchExecPc,
+        };
+    }
+
+    // Title Menu "Co-op Play" begin: skip wireless flag/fade and start NSMB2's
+    // native TitleModeSelectLayout (*0x005EE008) slide-out animation via
+    // vtable[+0x5C] (identical to Solo Play's PlayerSelect::State_OutAnim::begin)
+    // so Solo/Co-op/Options buttons cleanly animate out before File Select opens.
+    template <typename Memory>
+    uint32_t OnTitleMatchBegin(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        uint32_t layout = 0U;
+        uint32_t vtable = 0U;
+        uint32_t closeFn = 0U;
+        if (ReadGuestPtr(mem, kAddr.TitleModeLayoutPtr, &layout) &&
+            mem.Read32(layout, &vtable) && ValidGuestPtr(vtable) &&
+            mem.Read32(vtable + 0x5CU, &closeFn) && ValidGuestPtr(closeFn)) {
+            r[0] = layout;
+            return closeFn;
+        }
+        return r[14];
+    }
+
+    // Title Menu "Co-op Play" exec: tick TitleModeSelectLayout's out-animation
+    // via 0x00362FF8 and check StateMgr::getCurrentStateId(layout + 0x18) against
+    // BaseLayout::State_Closed (0x00628BB4); once closed, enable Couch Co-op and
+    // transition cleanly to State_FileSelect (0x0061BB58).
+    template <typename Memory>
+    uint32_t OnTitleMatchExec(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        uint32_t layout = 0U;
+        if (ReadGuestPtr(mem, kAddr.TitleModeLayoutPtr, &layout) &&
+            mTitleMatchChain.Begin(r, r[14], 0U)) {
+            mPendingTitleLayout = layout;
+            const uint32_t args[1] = {layout};
+            const uint32_t next = mTitleMatchChain.Call(
+                r, kAddr.TitleLayoutTickPc, nsmb2_coop::kCoopTitleMatchCheckPc, args);
+            if (next != 0U) {
+                return next;
+            }
+            mPendingTitleLayout = 0U;
+            (void)mTitleMatchChain.Finish(r, true);
+            ++mStats.ChainFaults;
+        }
+        return FinishTitleCoopRedirect(r, mem);
+    }
+
+    uint32_t OnTitleMatchCheck(uint32_t* r) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (!mTitleMatchChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mTitleMatchChain.Returned(r);
+        const uint32_t args[1] = {mPendingTitleLayout + 0x18U};
+        const uint32_t next = mTitleMatchChain.Call(
+            r, kAddr.TitleLayoutStateIdFnPc, nsmb2_coop::kCoopTitleMatchFinishPc, args);
+        if (next != 0U) {
+            return next;
+        }
+        mPendingTitleLayout = 0U;
+        ++mStats.ChainFaults;
+        return mTitleMatchChain.Finish(r, true);
+    }
+
+    template <typename Memory>
+    uint32_t OnTitleMatchFinish(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (!mTitleMatchChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        const uint32_t curStateId = mTitleMatchChain.Returned(r);
+        mPendingTitleLayout = 0U;
+        const uint32_t origLr = mTitleMatchChain.Finish(r, true);
+        bool closed = (curStateId == kAddr.TitleLayoutClosedStateId);
+        if (!closed && ValidGuestPtr(curStateId)) {
+            uint32_t curNum = 0U;
+            uint32_t closedNum = 0U;
+            if (mem.Read32(curStateId + 4U, &curNum) &&
+                mem.Read32(kAddr.TitleLayoutClosedStateId + 4U, &closedNum) &&
+                curNum != 0U && curNum == closedNum) {
+                closed = true;
+            }
+        }
+        if (!closed) {
+            return origLr;
+        }
+        return FinishTitleCoopRedirect(r, mem);
+    }
+
+    template <typename Memory>
+    uint32_t FinishTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        ++mStats.TitleCoopRedirects;
+        SetEnabled(true);
+        StarboardCtr::SetCoopExtraPorts(WantExtraPorts());
+
+        const uint32_t titleScene = r[0];
+        uint32_t vtable = 0U;
+        uint32_t changeStateFn = 0U;
+        if (ValidGuestPtr(titleScene) && mem.Read32(titleScene, &vtable) &&
+            ValidGuestPtr(vtable) && mem.Read32(vtable + 0x48U, &changeStateFn) &&
+            ValidGuestPtr(changeStateFn)) {
+            r[1] = kAddr.TitleFileSelectStateAddr;
+            return changeStateFn;
+        }
+        return r[14];
+    }
+
+    [[nodiscard]] static constexpr bool ValidGuestPtr(uint32_t ptr) noexcept {
+        return ptr >= 0x00100000U && (ptr & 3U) == 0U;
+    }
+
+    template <typename Memory>
+    static bool ReadGuestPtr(const Memory& mem, uint32_t staticPtrAddr, uint32_t* out) noexcept {
+        uint32_t ptr = 0U;
+        if (!mem.Read32(staticPtrAddr, &ptr) || !ValidGuestPtr(ptr)) {
+            return false;
+        }
+        *out = ptr;
+        return true;
+    }
+
+    template <typename Memory>
+    static void ClearErrMgr(Memory& mem, uint32_t errMgr) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        if (!ValidGuestPtr(errMgr)) {
+            return;
+        }
+        (void)mem.Write32(errMgr + Off::kErrMgrRes0, 0U);
+        (void)mem.Write32(errMgr + Off::kErrMgrRes1, 0U);
+        (void)mem.Write32(errMgr + Off::kErrMgrState, 0U);
+        (void)mem.Write32(errMgr + Off::kErrMgrRes2, 0U);
+        (void)mem.Write8(errMgr + Off::kErrMgrFlag0, 0U);
+        (void)mem.Write32(errMgr + Off::kErrMgrRes3, 0U);
+        (void)mem.Write8(errMgr + Off::kErrMgrFlag1, 0U);
+        (void)mem.Write8(errMgr + Off::kErrMgrFlag2, 0U);
+        (void)mem.Write8(errMgr + Off::kErrMgrFlag3, 0U);
+    }
+
+    template <typename Memory>
+    static void WriteSyncedPad(Memory& mem, uint32_t addr,
+                               const nsmb2_coop::Nsmb2SyncedPad& pad) noexcept {
+        (void)mem.Write32(addr + 0x00U, std::bit_cast<uint32_t>(pad.StickX));
+        (void)mem.Write32(addr + 0x04U, std::bit_cast<uint32_t>(pad.StickY));
+        (void)mem.Write32(addr + 0x08U, pad.Hold);
+        (void)mem.Write32(addr + 0x0CU, pad.Trig);
+        (void)mem.Write32(addr + 0x10U, pad.Release);
+    }
+
+    template <typename Memory>
+    static bool ReadSyncedPad(const Memory& mem, uint32_t addr,
+                              nsmb2_coop::Nsmb2SyncedPad* out) noexcept {
+        uint32_t sx = 0U, sy = 0U, hold = 0U, trig = 0U, rel = 0U;
+        if (!mem.Read32(addr + 0x00U, &sx) || !mem.Read32(addr + 0x04U, &sy) ||
+            !mem.Read32(addr + 0x08U, &hold) || !mem.Read32(addr + 0x0CU, &trig) ||
+            !mem.Read32(addr + 0x10U, &rel)) {
+            return false;
+        }
+        out->StickX = std::bit_cast<float>(sx);
+        out->StickY = std::bit_cast<float>(sy);
+        out->Hold = hold;
+        out->Trig = trig;
+        out->Release = rel;
+        return true;
+    }
+
+    // Hook 1: RootTask::calc pre-hook (fires once at start of each main loop frame).
+    template <typename Memory>
+    uint32_t OnMainLoopPre(Memory& mem) noexcept {
+        using Addr = nsmb2_coop::Nsmb2CoopAddresses;
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        constexpr Addr kAddr = nsmb2_coop::kEurV0CoopAddresses;
+
+        ++mStats.MainLoopHooks;
+        mPendingMidFrameSync = false;
+        mPendingNetData = 0U;
+
+        uint32_t netMgr = 0U;
+        if (!ReadGuestPtr(mem, kAddr.NetGameMgrPtr, &netMgr)) {
+            return kAddr.RootTaskCalcOrigPc;
+        }
+
+        uint16_t rawSceneId = 0U;
+        (void)mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId);
+        const auto sceneId = static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId);
+        mStats.LastSceneId = rawSceneId;
+
+        uint32_t currentState = 0U;
+        if (!mem.Read32(netMgr + Off::kNetMgrState, &currentState)) {
+            return kAddr.RootTaskCalcOrigPc;
+        }
+
+        mLastPort1 = (mPort1Source != nullptr) ? mPort1Source(mPort1Context)
+                                               : StarboardCtr::CoopPortInput{};
+        const bool wantCoopActive = mEnabled && mLastPort1.Joined;
+        if (wantCoopActive) {
+            ++mStats.P2JoinedFrames;
+        }
+
+        // Fast-path passthrough when completely solo and not requesting co-op.
+        if (currentState == nsmb2_coop::kNetStateSolo && !wantCoopActive) {
+            mGuestCoopActive = false;
+            mStats.LastNetState = currentState;
+            return kAddr.RootTaskCalcOrigPc;
+        }
+
+        const uint32_t nextState =
+            nsmb2_coop::AdvanceBypassedNetState(currentState, wantCoopActive, sceneId);
+
+        uint32_t errMgr = 0U;
+        if (ReadGuestPtr(mem, kAddr.NetGameErrMgrPtr, &errMgr)) {
+            ClearErrMgr(mem, errMgr);
+        }
+
+        uint32_t flagMgr = 0U;
+        const bool hasFlagMgr = ReadGuestPtr(mem, kAddr.NetGameFlagMgrPtr, &flagMgr);
+        if (hasFlagMgr) {
+            (void)mem.Write32(flagMgr + Off::kFlagMgrNetPaused, 0U);
+        }
+
+        if (nextState == nsmb2_coop::kNetStateSolo) {
+            (void)mem.Write32(netMgr + Off::kNetMgrState, nsmb2_coop::kNetStateSolo);
+            (void)mem.Write8(netMgr + Off::kNetMgrIsClient, 0U);
+            (void)mem.Write8(netMgr + Off::kNetMgrHidSyncActive, 0U);
+            (void)mem.Write8(netMgr + Off::kNetMgrHidSyncState, nsmb2_coop::kHidSyncStateIdle);
+            (void)mem.Write8(netMgr + Off::kNetMgrDisconnecting, 0U);
+            (void)mem.Write8(netMgr + Off::kNetMgrStarted, 0U);
+            if (hasFlagMgr) {
+                (void)mem.Write8(flagMgr + Off::kFlagMgrDisconnectFlag, 0U);
+            }
+            mGuestCoopActive = false;
+            mStats.LastNetState = nsmb2_coop::kNetStateSolo;
+            return kAddr.RootTaskCalcOrigPc;
+        }
+
+        // Active or transitioning co-op session: keep Host mode (mIsClient=0),
+        // skip HidSync (mHidSyncActive=0), and temporarily clear mHidSyncState=0
+        // so PadMgr::updateSyncedPads takes the solo P1 copy path.
+        (void)mem.Write32(netMgr + Off::kNetMgrState, nextState);
+        (void)mem.Write8(netMgr + Off::kNetMgrIsClient, 0U);
+        (void)mem.Write8(netMgr + Off::kNetMgrLocalNodeId, 0U);
+        (void)mem.Write8(netMgr + Off::kNetMgrRemoteNodeId, 1U);
+        (void)mem.Write8(netMgr + Off::kNetMgrHidSyncActive, 0U);
+        (void)mem.Write8(netMgr + Off::kNetMgrHidSyncState, nsmb2_coop::kHidSyncStateIdle);
+        (void)mem.Write8(netMgr + Off::kNetMgrDisconnecting, 0U);
+        (void)mem.Write8(netMgr + Off::kNetMgrStarted, 1U);
+
+        mGuestCoopActive = true;
+        mStats.LastNetState = nextState;
+        mPendingMidFrameSync = (nextState == nsmb2_coop::kNetStateCoopActive);
+
+        // Snapshot PlayerMgr telemetry when in-course for live verification logs.
+        uint32_t playerMgr = 0U;
+        if (sceneId == nsmb2_coop::Nsmb2SceneId::Course &&
+            ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr)) {
+            uint16_t activeMask = 0U;
+            uint32_t bubbleMask = 0U;
+            uint32_t p1Ptr = 0U;
+            uint32_t p2Ptr = 0U;
+            (void)mem.Read16(playerMgr + Off::kPlayerMgrActiveMask, &activeMask);
+            (void)mem.Read32(playerMgr + Off::kPlayerMgrBubbleMask, &bubbleMask);
+            (void)mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 0U, &p1Ptr);
+            (void)mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 4U, &p2Ptr);
+            mStats.LastActiveMask = activeMask;
+            mStats.LastBubbleMask = bubbleMask;
+            mStats.LastP1Ptr = p1Ptr;
+            mStats.LastP2Ptr = p2Ptr;
+        } else if (sceneId != nsmb2_coop::Nsmb2SceneId::Course) {
+            mStats.LastActiveMask = 0U;
+            mStats.LastBubbleMask = 0U;
+            mStats.LastP1Ptr = 0U;
+            mStats.LastP2Ptr = 0U;
+        }
+
+        return kAddr.RootTaskCalcOrigPc;
+    }
+
+    // Hook 2: WipeMgr::calc pre-hook (fires once on WipeMgr::sTop after PadMgr::updateSyncedPads).
+    template <typename Memory>
+    uint32_t OnMidFramePre(uint32_t* r, Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+
+        if (mPackChain.Active()) {
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+
+        // Fire strictly once per frame when r0 == WipeMgr::sTop.
+        uint32_t wipeTop = 0U;
+        if (!ReadGuestPtr(mem, kAddr.WipeMgrTopPtr, &wipeTop) || r[0] != wipeTop) {
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+
+        // 1P Solo fast-path: enable zero-touch NSMBUD shoulder Reserve Item drop
+        // (L/R/ZL/ZR rising edge during ScCourse writes PlayerInputMgr+0x319=1;
+        // World Map L/R world-switching stays 100% untouched).
+        if (!mPendingMidFrameSync) {
+            uint16_t rawSceneId = 0U;
+            if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId) &&
+                static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId) ==
+                    nsmb2_coop::Nsmb2SceneId::Course) {
+                nsmb2_coop::Nsmb2SyncedPad p1Pad{};
+                uint32_t inputMgr = 0U;
+                if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad) &&
+                    (p1Pad.Trig & nsmb2_coop::kSeadBubbleChord) != 0U &&
+                    ReadGuestPtr(mem, kAddr.PlayerInputMgrPtr, &inputMgr)) {
+                    (void)mem.Write8(inputMgr + 0x319U, 1U);
+                    ++mStats.P1ReserveItems;
+                }
+            }
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+        mPendingMidFrameSync = false;
+
+        uint32_t netMgr = 0U;
+        uint32_t state = 0U;
+        if (!ReadGuestPtr(mem, kAddr.NetGameMgrPtr, &netMgr) ||
+            !mem.Read32(netMgr + Off::kNetMgrState, &state) ||
+            state != nsmb2_coop::kNetStateCoopActive) {
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+
+        // 1. Restore mHidSyncState = 5 so isSyncReady() == 1 for all actors/scenes/HUD.
+        (void)mem.Write8(netMgr + Off::kNetMgrHidSyncState, nsmb2_coop::kHidSyncStateReady);
+        ++mStats.MidFrameSyncs;
+
+        const bool inCourse =
+            (static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
+             nsmb2_coop::Nsmb2SceneId::Course);
+
+        // 2. Inspect P1 SyncedPad[0] for L+R Bubble chord and single-shoulder Reserve Item.
+        bool p1Bubble = false;
+        bool p1Reserve = false;
+        nsmb2_coop::Nsmb2SyncedPad p1Pad{};
+        const bool haveP1Pad = ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad);
+        if (haveP1Pad && inCourse) {
+            if (nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
+                                                  nsmb2_coop::kSeadBubbleChord)) {
+                p1Bubble = true;
+                mP1ChordLatched = true;
+                ++mStats.P1Bubbles;
+                // Suppress L/R spin/camera wobble on the exact bubble-trigger frame.
+                p1Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
+                p1Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
+                WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+            } else if ((p1Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
+                if ((p1Pad.Release & nsmb2_coop::kSeadBubbleChord) != 0U && !mP1ChordLatched) {
+                    p1Reserve = true;
+                    ++mStats.P1ReserveItems;
+                }
+                mP1ChordLatched = false;
+            }
+        } else {
+            mP1ChordLatched = false;
+        }
+
+        // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1].
+        const uint32_t p2RawHid = mLastPort1.GuestButtons | mLastPort1.TapLatchedButtons;
+        nsmb2_coop::UpdateControllerStateFromHid(
+            mP2State,
+            mLastPort1.Joined,
+            mLastPort1.Connected,
+            p2RawHid,
+            mLastPort1.CirclePadX,
+            mLastPort1.CirclePadY,
+            false,
+            false);
+
+        bool p2Bubble = false;
+        bool p2Reserve = false;
+        if (inCourse) {
+            if (mP2State.Joined && mP2State.Connected) {
+                if (nsmb2_coop::DetectChordRisingEdge(mP2State.Pad.Hold, mP2State.Pad.Trig,
+                                                      nsmb2_coop::kSeadBubbleChord)) {
+                    p2Bubble = true;
+                    mP2ChordLatched = true;
+                    ++mStats.P2Bubbles;
+                    mP2State.Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
+                    mP2State.Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
+                } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
+                    if ((mP2State.Pad.Release & nsmb2_coop::kSeadBubbleChord) != 0U &&
+                        !mP2ChordLatched) {
+                        p2Reserve = true;
+                        ++mStats.P2ReserveItems;
+                    }
+                    mP2ChordLatched = false;
+                }
+                // Rising edge of Select (Minus) also triggers P2's Reserve Item without
+                // conflicting with D-Pad Up (doors/vines).
+                if ((mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U) {
+                    p2Reserve = true;
+                    ++mStats.P2ReserveItems;
+                }
+                // Allow P2 to open Pause cleanly during active courses.
+                const bool p2PauseHeld = StarboardCtr::CoopPortTriggersPause(mLastPort1);
+                if (p2PauseHeld && !mPrevP2PauseHeld && haveP1Pad) {
+                    p1Pad.Hold |= nsmb2_coop::kSeadBtnStart;
+                    p1Pad.Trig |= nsmb2_coop::kSeadBtnStart;
+                    WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                    ++mStats.P2Pauses;
+                }
+                mPrevP2PauseHeld = p2PauseHeld;
+            } else {
+                mPrevP2PauseHeld = false;
+                mP2ChordLatched = false;
+                // Mid-course P2 leave or temporary controller disconnect: PlayerMgr +0x50
+                // (mActiveMask) bit 1 is 1 while Luigi is alive & unbubbled and cleared by
+                // PlayerObject::onEnterBubble (0x002724DC), so pulsing P2 Bubble while bit 1
+                // is set cleanly tucks Luigi into a native Co-op Bubble and stops immediately.
+                if ((mStats.LastActiveMask & 0x0002U) != 0U) {
+                    p2Bubble = true;
+                    ++mStats.P2Bubbles;
+                }
+            }
+        } else {
+            mPrevP2PauseHeld = false;
+            mP2ChordLatched = false;
+        }
+
+        mP2State.TriggerReserveItem = p2Reserve ? 1U : 0U;
+        mP2State.TriggerBubble = p2Bubble ? 1U : 0U;
+        WriteSyncedPad(mem, kAddr.SyncedPadP2Addr, mP2State.Pad);
+
+        // 4. Invoke dNetGameData::packLocalPacket(netData) via GuestCallChain so
+        //    lockstep barrier bytes, frame counters, and desync checksums stay 100%
+        //    native, then mirror into P1 (+0x118) and P2 (+0x158) in OnPackPacketPost.
+        uint32_t netData = 0U;
+        if (!ReadGuestPtr(mem, kAddr.NetGameDataPtr, &netData)) {
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+        if (!mPackChain.Begin(r, kAddr.WipeMgrCalcOrigPc, 0U)) {
+            ++mStats.ChainFaults;
+            return kAddr.WipeMgrCalcOrigPc;
+        }
+        mPendingNetData = netData;
+        mPendingP1Reserve = p1Reserve;
+        mPendingP1Bubble = p1Bubble;
+        mPendingP2Reserve = p2Reserve;
+        mPendingP2Bubble = p2Bubble;
+
+        const std::array<uint32_t, 1U> args{netData};
+        const uint32_t callPc = mPackChain.Call(
+            r, kAddr.NetGameDataPackLocalPc, nsmb2_coop::kCoopPackPacketPostPc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            mPendingNetData = 0U;
+            return mPackChain.Finish(r, true);
+        }
+        return callPc;
+    }
+
+    // Hook 2 post-call: mirrors packed 64B local packet into P1 & P2 recv slots
+    // with independent per-player Reserve Item (byte 4) and Bubble (byte 5).
+    template <typename Memory>
+    uint32_t OnPackPacketPost(uint32_t* r, Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        if (!mPackChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mPackChain.Returned(r);
+        const uint32_t netData = mPendingNetData;
+        mPendingNetData = 0U;
+
+        if (ValidGuestPtr(netData)) {
+            constexpr uint32_t kWords = Off::kNetPacketSize / 4U;
+            std::array<uint32_t, kWords> pkt{};
+            bool ok = true;
+            for (uint32_t i = 0U; i < kWords; ++i) {
+                if (!mem.Read32(netData + Off::kNetDataLocalPacket + i * 4U, &pkt[i])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                for (uint32_t i = 0U; i < kWords; ++i) {
+                    (void)mem.Write32(netData + Off::kNetDataP1Packet + i * 4U, pkt[i]);
+                    (void)mem.Write32(netData + Off::kNetDataP2Packet + i * 4U, pkt[i]);
+                }
+                // Preserve P1 touchscreen StockIcon/BubbleIcon taps packed into localPkt[4..5]
+                // while injecting P1 & P2 Switch controller triggers independently (never
+                // leaking P1 touchscreen taps onto P2).
+                const uint8_t localReserve = static_cast<uint8_t>((pkt[1] >> 0U) & 0xFFU);
+                const uint8_t localBubble = static_cast<uint8_t>((pkt[1] >> 8U) & 0xFFU);
+                const uint8_t p1Res = (localReserve != 0U || mPendingP1Reserve) ? 1U : 0U;
+                const uint8_t p1Bub = (localBubble != 0U || mPendingP1Bubble) ? 1U : 0U;
+                const uint8_t p2Res = mPendingP2Reserve ? 1U : 0U;
+                const uint8_t p2Bub = mPendingP2Bubble ? 1U : 0U;
+                (void)mem.Write8(netData + Off::kNetDataP1Packet + Off::kPktOffReserveItem, p1Res);
+                (void)mem.Write8(netData + Off::kNetDataP1Packet + Off::kPktOffBubble, p1Bub);
+                (void)mem.Write8(netData + Off::kNetDataP2Packet + Off::kPktOffReserveItem, p2Res);
+                (void)mem.Write8(netData + Off::kNetDataP2Packet + Off::kPktOffBubble, p2Bub);
+                ++mStats.PacketsPacked;
+            }
+        }
+
+        mPendingP1Reserve = false;
+        mPendingP1Bubble = false;
+        mPendingP2Reserve = false;
+        mPendingP2Bubble = false;
+        return mPackChain.Finish(r, true);
+    }
+
+    bool mEnabled = false;
+    BuildSupport mSupport = BuildSupport::NotChecked;
+    bool mGuestCoopActive = false;
+    bool mPendingMidFrameSync = false;
+    uint32_t mPendingNetData = 0U;
+    uint32_t mPendingTitleLayout = 0U;
+    bool mPendingP1Reserve = false;
+    bool mPendingP1Bubble = false;
+    bool mPendingP2Reserve = false;
+    bool mPendingP2Bubble = false;
+    bool mPrevP2PauseHeld = false;
+    bool mP1ChordLatched = false;
+    bool mP2ChordLatched = false;
+    Port1SourceFn mPort1Source = &DefaultPort1Source;
+    void* mPort1Context = nullptr;
+    StarboardCtr::CoopPortInput mLastPort1{};
+    nsmb2_coop::Nsmb2CoopControllerState mP2State{};
+    starboard::coop::GuestCallChain mPackChain{};
+    starboard::coop::GuestCallChain mTitleMatchChain{};
+    Stats mStats{};
+};
+
+} // namespace StarboardTitle

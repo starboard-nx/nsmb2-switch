@@ -47,4 +47,13 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
         "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
     target_compile_features(nsmb2_hooks_tests PRIVATE cxx_std_20)
     add_test(NAME nsmb2_hooks_tests COMMAND nsmb2_hooks_tests)
+
+    add_executable(nsmb2_coop_tests EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/nsmb2_coop_tests.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp")
+    target_include_directories(nsmb2_coop_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+    target_compile_features(nsmb2_coop_tests PRIVATE cxx_std_20)
+    add_test(NAME nsmb2_coop_tests COMMAND nsmb2_coop_tests)
 endif()

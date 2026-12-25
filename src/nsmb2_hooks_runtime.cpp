@@ -1,8 +1,10 @@
 #include "nsmb2_hooks_entry.h"
 
+#include "nsmb2_coop_hooks.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
 
+#include <atomic>
 #include <cstdio>
 
 namespace StarboardTitle {
@@ -12,6 +14,23 @@ namespace {
 Nsmb2RuntimeHooks& RuntimeHooks() noexcept {
     static Nsmb2RuntimeHooks hooks;
     return hooks;
+}
+
+Nsmb2CoopHooks& CoopHooks() noexcept {
+    static Nsmb2CoopHooks hooks;
+    return hooks;
+}
+
+std::atomic<uint32_t>& LastCoopExtraPorts() noexcept {
+    static std::atomic<uint32_t> ports{0xFFFFFFFFU};
+    return ports;
+}
+
+void SyncNsmb2CoopExtraPorts() noexcept {
+    const uint32_t want = CoopHooks().WantExtraPorts();
+    if (LastCoopExtraPorts().exchange(want, std::memory_order_relaxed) != want) {
+        StarboardCtr::SetCoopExtraPorts(want);
+    }
 }
 
 Nsmb2StarCoinSlotsOverlay& StarCoinSlotsOverlay() noexcept {
@@ -52,8 +71,22 @@ void LogBuildSignature(const Nsmb2RuntimeHooks& hooks) noexcept {
                  stats.UnreadableChecks);
 }
 
+void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
+    const Nsmb2CoopHooks::Stats& s = coop.GetStats();
+    std::fprintf(stderr,
+                 "NSMB2_COOP_HOOKS enabled=%d support=%u root_hook=%d wipe_hook=%d "
+                 "title_match_hook=%d npad_players=%u unreadable_checks=%u\n",
+                 s.Enabled ? 1 : 0,
+                 static_cast<unsigned>(s.Support),
+                 s.RootTaskPatched ? 1 : 0,
+                 s.WipeMgrPatched ? 1 : 0,
+                 s.TitleMatchPatched ? 1 : 0,
+                 StarboardCtr::CoopSupportedNpadPlayers(coop.WantExtraPorts()),
+                 s.UnreadableChecks);
+}
+
 bool Nsmb2CheatsShouldUpdate() noexcept {
-    return RuntimeHooks().ShouldUpdate();
+    return RuntimeHooks().ShouldUpdate() || CoopHooks().ShouldUpdate();
 }
 
 void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
@@ -61,14 +94,23 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     if (hooks.Update(memory)) {
         LogBuildSignature(hooks);
     }
+    Nsmb2CoopHooks& coop = CoopHooks();
+    auto mem = memory;
+    if (coop.Update(mem)) {
+        LogCoopStatus(coop);
+    }
+    SyncNsmb2CoopExtraPorts();
 }
 
 void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
+    CoopHooks().ResetIdleState();
 }
 
 void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
+    CoopHooks().NoteStateRestored();
+    SyncNsmb2CoopExtraPorts();
 }
 
 size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
@@ -77,28 +119,63 @@ size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
 
 void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
+    CoopHooks().NoteStateRestored();
+    SyncNsmb2CoopExtraPorts();
 }
 
 bool Nsmb2CheatsHandlesPc(uint32_t pc) noexcept {
-    return RuntimeHooks().HandlesPc(pc);
+    return CoopHooks().HandlesPc(pc) || RuntimeHooks().HandlesPc(pc);
 }
 
 bool Nsmb2CheatsExecuteHook(uint32_t pc, StarboardCtr::TitleCheatGuestState& state,
                             const StarboardCtr::TitleCheatMemory& memory,
                             uint32_t* nextPc) noexcept {
+    if (CoopHooks().HandlesPc(pc)) {
+        auto mem = memory;
+        return CoopHooks().ExecuteHook(pc, state, mem, nextPc);
+    }
     return RuntimeHooks().ExecuteHook(pc, state, memory, nextPc);
 }
 
+const char* Nsmb2CheatsCurrentModeMarker() noexcept {
+    return CoopHooks().CurrentModeMarker();
+}
+
 size_t Nsmb2CheatsFormatPerfMetrics(char* out, size_t size) noexcept {
-    return RuntimeHooks().FormatPerfMetrics(out, size);
+    if (out == nullptr || size == 0U) {
+        return 0U;
+    }
+    size_t len = RuntimeHooks().FormatPerfMetrics(out, size);
+    if (len + 2U < size) {
+        char coopBuf[256]{};
+        const size_t coopLen = CoopHooks().FormatPerfMetrics(coopBuf, sizeof(coopBuf));
+        if (coopLen > 0U) {
+            if (len > 0U) {
+                out[len++] = ' ';
+                out[len] = '\0';
+            }
+            const int appended = std::snprintf(out + len, size - len, "%s", coopBuf);
+            if (appended > 0) {
+                const size_t add = static_cast<size_t>(appended);
+                len += (add < (size - len)) ? add : (size - len - 1U);
+            }
+        }
+    }
+    return len;
 }
 
 } // namespace
 
-void OnNsmb2SettingChanged(std::string_view /*key*/, int /*valueIndex*/) noexcept {}
+void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
+    if (key == "coop_enabled") {
+        CoopHooks().SetEnabled(valueIndex == 1);
+        SyncNsmb2CoopExtraPorts();
+    }
+}
 
 StarboardCtr::TitleSettingsProvider MakeNsmb2SettingsProvider() noexcept {
     StarboardCtr::TitleSettingsProvider provider{};
+    provider.Rows = kNsmb2CoopSettingsRows;
     provider.OnSettingChanged = &OnNsmb2SettingChanged;
     return provider;
 }
@@ -113,6 +190,7 @@ StarboardCtr::TitleCheatsProvider MakeNsmb2CheatsProvider() noexcept {
     provider.NoteStateRestoredWithBlob = &Nsmb2CheatsNoteStateRestoredWithBlob;
     provider.HandlesPc = &Nsmb2CheatsHandlesPc;
     provider.ExecuteHook = &Nsmb2CheatsExecuteHook;
+    provider.CurrentModeMarker = &Nsmb2CheatsCurrentModeMarker;
     provider.FormatPerfMetrics = &Nsmb2CheatsFormatPerfMetrics;
     return provider;
 }

@@ -1,0 +1,777 @@
+// Comprehensive host unit tests for New Super Mario Bros. 2 native 2P couch co-op:
+//   - All 35 EUR v0 4-word ARM32 opcode & .rodata vtable signatures
+//   - Three-way signature probing (Unreadable, Mismatch, Matched, savestate-patched)
+//   - HID -> sead::Controller bit translation, circle pad calibration, Hold/Trig/Release
+//   - UDS-bypass state machine transitions (Join, Scene Exit/Enter, Disconnect)
+//   - End-to-end Hook 1 (RootTask::calc), Hook 2 (WipeMgr::calc + GuestCallChain
+//     packLocalPacket), independent P1/P2 Reserve Item & Bubble triggers, P2 Pause
+//     forwarding, mid-course disconnect auto-bubble, and Title Menu "Co-op Play"
+//     redirect (USER-010 fix bypassing ScMatching / nwm::UDS thread 16)
+//   - 2P HUD layout parity (Lives, Coins, Star Coins, Score, Reserve Item, Bubble)
+//   - 2P Star Coin slot overlay alignment and CLIM RGBA8 (format 9) decoding
+
+#include "nsmb2_coop_hooks.h"
+#include "nsmb2_coop_signatures.h"
+#include "nsmb2_star_coin_slots.h"
+#include "nsmb2_title_hooks.h"
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using namespace StarboardTitle;
+using namespace StarboardTitle::nsmb2_coop;
+
+int gFailures = 0;
+
+void Require(bool cond, const char* msg) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        ++gFailures;
+    }
+}
+
+// Byte-addressable guest memory mock respecting .text/.rodata write protection.
+struct FakeGuestMemory {
+    std::unordered_map<uint32_t, uint8_t> Bytes;
+
+    void MapRange(uint32_t base, size_t size, uint8_t fill = 0U) {
+        for (size_t i = 0U; i < size; ++i) {
+            Bytes[base + static_cast<uint32_t>(i)] = fill;
+        }
+    }
+
+    void PutU32(uint32_t addr, uint32_t val) {
+        Bytes[addr + 0U] = static_cast<uint8_t>(val & 0xFFU);
+        Bytes[addr + 1U] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+        Bytes[addr + 2U] = static_cast<uint8_t>((val >> 16U) & 0xFFU);
+        Bytes[addr + 3U] = static_cast<uint8_t>((val >> 24U) & 0xFFU);
+    }
+
+    void PutU16(uint32_t addr, uint16_t val) {
+        Bytes[addr + 0U] = static_cast<uint8_t>(val & 0xFFU);
+        Bytes[addr + 1U] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+    }
+
+    void PutU8(uint32_t addr, uint8_t val) {
+        Bytes[addr] = val;
+    }
+
+    [[nodiscard]] bool IsMapped(uint32_t addr, size_t size) const noexcept {
+        for (size_t i = 0U; i < size; ++i) {
+            if (Bytes.find(addr + static_cast<uint32_t>(i)) == Bytes.end()) {
+                return false;
+            }
+        }
+        return size > 0U;
+    }
+
+    [[nodiscard]] bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+        const auto it = Bytes.find(addr);
+        if (it == Bytes.end()) {
+            return false;
+        }
+        if (out != nullptr) {
+            *out = it->second;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool Read16(uint32_t addr, uint16_t* out) const noexcept {
+        uint8_t b0 = 0U, b1 = 0U;
+        if (!Read8(addr, &b0) || !Read8(addr + 1U, &b1)) {
+            return false;
+        }
+        if (out != nullptr) {
+            *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+        uint8_t b0 = 0U, b1 = 0U, b2 = 0U, b3 = 0U;
+        if (!Read8(addr + 0U, &b0) || !Read8(addr + 1U, &b1) ||
+            !Read8(addr + 2U, &b2) || !Read8(addr + 3U, &b3)) {
+            return false;
+        }
+        if (out != nullptr) {
+            *out = static_cast<uint32_t>(b0) |
+                   (static_cast<uint32_t>(b1) << 8U) |
+                   (static_cast<uint32_t>(b2) << 16U) |
+                   (static_cast<uint32_t>(b3) << 24U);
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool Write8(uint32_t addr, uint8_t val) noexcept {
+        if (addr < kEurDataStart || Bytes.find(addr) == Bytes.end()) {
+            return false;
+        }
+        Bytes[addr] = val;
+        return true;
+    }
+
+    [[nodiscard]] bool Write16(uint32_t addr, uint16_t val) noexcept {
+        return Write8(addr, static_cast<uint8_t>(val & 0xFFU)) &&
+               Write8(addr + 1U, static_cast<uint8_t>((val >> 8U) & 0xFFU));
+    }
+
+    [[nodiscard]] bool Write32(uint32_t addr, uint32_t val) noexcept {
+        if (addr < kEurDataStart || !IsMapped(addr, 4U)) {
+            return false;
+        }
+        PutU32(addr, val);
+        return true;
+    }
+
+    [[nodiscard]] bool WriteHostBytes(uint32_t addr, std::span<const uint8_t> data) noexcept {
+        if (!IsMapped(addr, data.size())) {
+            return false;
+        }
+        for (size_t i = 0U; i < data.size(); ++i) {
+            Bytes[addr + static_cast<uint32_t>(i)] = data[i];
+        }
+        return true;
+    }
+
+    [[nodiscard]] uint32_t GetU32(uint32_t addr) const noexcept {
+        uint32_t v = 0U;
+        (void)Read32(addr, &v);
+        return v;
+    }
+
+    [[nodiscard]] uint8_t GetU8(uint32_t addr) const noexcept {
+        uint8_t v = 0U;
+        (void)Read8(addr, &v);
+        return v;
+    }
+};
+
+void PopulateEurV0Signatures(FakeGuestMemory& mem) {
+    for (const auto& sig : kEurV0CoopSignatures) {
+        for (size_t i = 0U; i < sig.Words.size(); ++i) {
+            mem.PutU32(sig.Addr + static_cast<uint32_t>(i * 4U), sig.Words[i]);
+        }
+    }
+    for (const auto& sig : kEurV0CoopExtraSignatures) {
+        for (size_t i = 0U; i < sig.Words.size(); ++i) {
+            mem.PutU32(sig.Addr + static_cast<uint32_t>(i * 4U), sig.Words[i]);
+        }
+    }
+}
+
+void TestSignaturesAndProbing() {
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 37U,
+            "EUR v0 co-op signature table should hold 37 verified 4-word signatures");
+
+    // Empty memory -> Unreadable.
+    FakeGuestMemory emptyMem;
+    Require(ProbeEurV0CoopSignatures(emptyMem) == CoopSigProbe::Unreadable,
+            "unmapped memory must report Unreadable");
+
+    // All-zero mapped signature words -> Unreadable (early boot retry).
+    FakeGuestMemory zeroMem;
+    for (const auto& sig : kEurV0CoopSignatures) {
+        zeroMem.MapRange(sig.Addr, 16U, 0U);
+    }
+    for (const auto& sig : kEurV0CoopExtraSignatures) {
+        zeroMem.MapRange(sig.Addr, 16U, 0U);
+    }
+    Require(ProbeEurV0CoopSignatures(zeroMem) == CoopSigProbe::Unreadable,
+            "all-zero signature pages must report Unreadable");
+
+    // Exact EUR v0 match.
+    FakeGuestMemory eurMem;
+    PopulateEurV0Signatures(eurMem);
+    Require(VerifyAllEurV0CoopSignatures(eurMem),
+            "VerifyAllEurV0CoopSignatures must match complete EUR v0 table");
+    Require(ProbeEurV0CoopSignatures(eurMem) == CoopSigProbe::Matched,
+            "ProbeEurV0CoopSignatures must match complete EUR v0 table");
+
+    // Single-bit mutation on any signature must report Mismatch.
+    FakeGuestMemory mutated = eurMem;
+    mutated.PutU32(kEurV0CoopSignatures[10].Addr + 4U,
+                   kEurV0CoopSignatures[10].Words[1] ^ 1U);
+    Require(ProbeEurV0CoopSignatures(mutated) == CoopSigProbe::Mismatch,
+            "1-bit signature mutation must report Mismatch");
+
+    // Patched hook slots (e.g. after savestate load) must still probe Matched!
+    FakeGuestMemory patched = eurMem;
+    patched.PutU32(kEurV0CoopAddresses.RootTaskCalcVtableSlot, kCoopMainLoopPreHookPc);
+    patched.PutU32(kEurV0CoopAddresses.WipeMgrCalcVtableSlot, kCoopMidFramePreHookPc);
+    patched.PutU32(kEurV0CoopAddresses.TitleMatchBeginSlot, kCoopTitleMatchBeginPc);
+    patched.PutU32(kEurV0CoopAddresses.TitleMatchExecSlot, kCoopTitleMatchExecPc);
+    Require(ProbeEurV0CoopSignatures(patched) == CoopSigProbe::Matched,
+            "ProbeEurV0CoopSignatures must accept already-patched hook slots after savestate restore");
+}
+
+void TestHidTranslationAndStateMachine() {
+    Require(HidToSeadControllerBits(1U << 0U) == kSeadBtnA, "A mapping");
+    Require(HidToSeadControllerBits(1U << 1U) == kSeadBtnB, "B mapping");
+    Require(HidToSeadControllerBits(1U << 2U) == kSeadBtnSelect, "Select mapping");
+    Require(HidToSeadControllerBits(1U << 3U) == kSeadBtnStart, "Start mapping");
+    Require(HidToSeadControllerBits(1U << 10U) == kSeadBtnX, "X mapping");
+    Require(HidToSeadControllerBits(1U << 11U) == kSeadBtnY, "Y mapping");
+    Require(HidToSeadControllerBits(1U << 9U) == kSeadBtnL, "L mapping");
+    Require(HidToSeadControllerBits(1U << 8U) == kSeadBtnR, "R mapping");
+    Require(HidToSeadControllerBits(1U << 14U) == kSeadBtnL, "ZL->L mapping");
+    Require(HidToSeadControllerBits(1U << 15U) == kSeadBtnR, "ZR->R mapping");
+    Require(HidToSeadControllerBits(1U << 4U) == 0x00080000U, "D-Pad Right mapping");
+    Require(HidToSeadControllerBits(1U << 28U) == 0x00800000U, "C-Pad Right mapping");
+
+    // Edge detection + deadzone + saturation + disconnect.
+    Nsmb2CoopControllerState st{};
+    UpdateControllerStateFromHid(st, true, true, (1U << 0U) | (1U << 9U), 20, -20, false, false);
+    Require(st.Pad.Hold == (kSeadBtnA | kSeadBtnL) &&
+                st.Pad.Trig == (kSeadBtnA | kSeadBtnL) &&
+                st.Pad.Release == 0U,
+            "Frame 1 hold/trig/release");
+    Require(st.Pad.StickX == 0.0F && st.Pad.StickY == 0.0F,
+            "Inner deadzone must clamp stick to 0");
+    Require(!DetectChordRisingEdge(st.Pad.Hold, st.Pad.Trig, kSeadBubbleChord),
+            "Single L must not trigger L+R bubble chord");
+
+    // Frame 2: keep L, press R (completes L+R chord!), release A, full stick right.
+    UpdateControllerStateFromHid(st, true, true, (1U << 9U) | (1U << 8U), 154, 0, false, false);
+    Require(DetectChordRisingEdge(st.Pad.Hold, st.Pad.Trig, kSeadBubbleChord),
+            "Pressing R while holding L must fire L+R chord rising edge");
+    Require(st.Pad.Release == kSeadBtnA, "Releasing A must set Release bit");
+    Require(std::fabs(st.Pad.StickX - 1.0F) < 1e-5F && std::fabs(st.Pad.StickY) < 1e-5F,
+            "Full deflection stick must normalize to +1.0");
+
+    // Frame 3: still holding L+R -> no second rising edge!
+    UpdateControllerStateFromHid(st, true, true, (1U << 9U) | (1U << 8U), 0, 0, false, false);
+    Require(!DetectChordRisingEdge(st.Pad.Hold, st.Pad.Trig, kSeadBubbleChord),
+            "Held L+R must not repeat bubble chord rising edge");
+
+    // Frame 4: disconnect -> neutral + clean release.
+    UpdateControllerStateFromHid(st, true, false, 0xFFFFFFFFU, 154, 154, true, true);
+    Require(st.Pad.Hold == 0U && st.Pad.Trig == 0U && st.Pad.Release == kSeadBubbleChord,
+            "Disconnect must clear hold and emit release edge");
+
+    // State machine transitions.
+    Require(AdvanceBypassedNetState(kNetStateSolo, true, Nsmb2SceneId::TitleMenu) ==
+                kNetStateCoopActive,
+            "TitleMenu join -> 50");
+    Require(AdvanceBypassedNetState(kNetStateSolo, true, Nsmb2SceneId::CourseSelect) ==
+                kNetStateCoopActive,
+            "CourseSelect join -> 50");
+    Require(AdvanceBypassedNetState(kNetStatePauseSyncReq, true, Nsmb2SceneId::CourseSelect) ==
+                kNetStateSyncPaused,
+            "preDelete 32 -> 37");
+    Require(AdvanceBypassedNetState(kNetStateResumeSyncReq, true, Nsmb2SceneId::Course) ==
+                kNetStateCoopActive,
+            "preCreate 39 -> 50");
+    Require(AdvanceBypassedNetState(kNetStateCoopActive, false, Nsmb2SceneId::Course) ==
+                kNetStateCoopActive &&
+                AdvanceBypassedNetState(kNetStateCoopActive, false, Nsmb2SceneId::CourseIn) ==
+                    kNetStateCoopActive,
+            "Course / CourseIn must never drop mState mid-course");
+    Require(AdvanceBypassedNetState(kNetStateCoopActive, false, Nsmb2SceneId::CourseSelect) ==
+                kNetStateSolo,
+            "CourseSelect with P2 gone -> 0");
+    Require(AdvanceBypassedNetState(kNetStateDisconnectHost, true, Nsmb2SceneId::CourseSelect) ==
+                kNetStateSolo &&
+                AdvanceBypassedNetState(kNetStateDisconnectClient, true, Nsmb2SceneId::GameOver) ==
+                    kNetStateSolo &&
+                AdvanceBypassedNetState(kNetStateDisconnectForce, true, Nsmb2SceneId::TitleMenu) ==
+                    kNetStateSolo,
+            "Disconnect states 51/53/54 must reset to 0 in 1 frame");
+}
+
+void TestEndToEndCoopHooks() {
+    using Off = Nsmb2CoopOffsets;
+    constexpr auto kAddr = kEurV0CoopAddresses;
+
+    // 1. Settings row + Switch 2P Npad player cap verification.
+    StarboardTitle::RegisterTitleHooks();
+    const auto& titleHooks = StarboardCtr::GetTitleHooks();
+    Require(titleHooks.Settings.Rows.size() == 1U &&
+                titleHooks.Settings.Rows[0].Key == "coop_enabled" &&
+                titleHooks.Settings.Rows[0].Category == "Controls",
+            "NSMB2 Settings provider must expose coop_enabled under Controls");
+    Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 8U &&
+                StarboardCtr::CoopSupportedNpadPlayers(1U) == 2U,
+            "CoopSupportedNpadPlayers(1) must cap Switch pairing to 2 players");
+
+    // 2. Unsupported build must never patch any vtable slot.
+    {
+        FakeGuestMemory badMem;
+        PopulateEurV0Signatures(badMem);
+        badMem.PutU32(kEurV0CoopSignatures[4].Addr, 0xDEADBEEFU);
+        Nsmb2CoopHooks coop;
+        coop.SetEnabled(true);
+        Require(coop.Update(badMem), "Unsupported detection should report state change");
+        Require(coop.Support() == Nsmb2CoopHooks::BuildSupport::Unsupported &&
+                    !coop.HooksPatched() && !coop.GetStats().TitleMatchPatched &&
+                    coop.WantExtraPorts() == 0U && !coop.ShouldUpdate(),
+                "Unsupported build must safely disable co-op and request 0 extra ports");
+        Require(badMem.GetU32(kAddr.RootTaskCalcVtableSlot) == kAddr.RootTaskCalcOrigPc &&
+                    badMem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kAddr.WipeMgrCalcOrigPc &&
+                    badMem.GetU32(kAddr.TitleMatchBeginSlot) == kAddr.TitleMatchBeginOrigPc,
+                "Unsupported build must leave all .rodata slots unmodified");
+    }
+
+    // 3. Full verified EUR v0 guest RAM layout.
+    FakeGuestMemory mem;
+    PopulateEurV0Signatures(mem);
+
+    constexpr uint32_t kNetMgrAddr    = 0x14001000U;
+    constexpr uint32_t kErrMgrAddr    = 0x14001200U;
+    constexpr uint32_t kFlagMgrAddr   = 0x14001400U;
+    constexpr uint32_t kNetDataAddr   = 0x14001600U;
+    constexpr uint32_t kPlayerMgrAddr = 0x14001A00U;
+    constexpr uint32_t kInputMgrAddr  = 0x14001B00U;
+    constexpr uint32_t kWipeTopAddr   = 0x14001C00U;
+    constexpr uint32_t kWipeBotAddr   = 0x14001D00U;
+    constexpr uint32_t kTitleScene    = 0x14002000U;
+    constexpr uint32_t kTitleVtable   = 0x14002200U;
+    constexpr uint32_t kChangeStateFn = 0x0024B000U;
+
+    mem.MapRange(kNetMgrAddr, 0x80U, 0U);
+    mem.MapRange(kErrMgrAddr, 0x80U, 0U);
+    mem.MapRange(kFlagMgrAddr, 0x40U, 0U);
+    mem.MapRange(kNetDataAddr, 0x200U, 0U);
+    mem.MapRange(kPlayerMgrAddr, 0x80U, 0U);
+    mem.MapRange(kInputMgrAddr, 0x340U, 0U);
+    mem.MapRange(kWipeTopAddr, 0x40U, 0U);
+    mem.MapRange(kWipeBotAddr, 0x40U, 0U);
+    mem.MapRange(kTitleScene, 0x40U, 0U);
+    mem.MapRange(kTitleVtable, 0x80U, 0U);
+    mem.MapRange(kAddr.SceneMgrStateAddr, 0x20U, 0U);
+    mem.MapRange(kAddr.SyncedPadP1Addr, 40U, 0U);
+
+    mem.PutU32(kAddr.NetGameMgrPtr, kNetMgrAddr);
+    mem.PutU32(kAddr.NetGameErrMgrPtr, kErrMgrAddr);
+    mem.PutU32(kAddr.NetGameFlagMgrPtr, kFlagMgrAddr);
+    mem.PutU32(kAddr.NetGameDataPtr, kNetDataAddr);
+    mem.PutU32(kAddr.PlayerMgrPtr, kPlayerMgrAddr);
+    mem.PutU32(kAddr.PlayerInputMgrPtr, kInputMgrAddr);
+    mem.PutU32(kAddr.WipeMgrTopPtr, kWipeTopAddr);
+    mem.PutU32(kAddr.WipeMgrBottomPtr, kWipeBotAddr);
+    mem.PutU32(kTitleScene, kTitleVtable);
+    mem.PutU32(kTitleVtable + 0x48U, kChangeStateFn);
+
+    // Seed dirty error flags on dNetGameErrMgr & paused flag on dNetGameFlagMgr.
+    mem.PutU32(kErrMgrAddr + Off::kErrMgrRes0, 0xC8A01234U);
+    mem.PutU32(kErrMgrAddr + Off::kErrMgrState, 3U);
+    mem.PutU8(kErrMgrAddr + Off::kErrMgrFlag1, 1U);
+    mem.PutU8(kErrMgrAddr + Off::kErrMgrFlag3, 1U);
+    mem.PutU32(kFlagMgrAddr + Off::kFlagMgrNetPaused, 1U);
+
+    StarboardCtr::CoopPortInput mockP2{};
+    Nsmb2CoopHooks coop;
+    coop.SetPort1Source(
+        [](void* ctx) noexcept { return *static_cast<StarboardCtr::CoopPortInput*>(ctx); },
+        &mockP2);
+
+    // 3a. With Co-op OFF: Title Menu "Co-op Play" redirect & WipeMgr (1P shoulder
+    //     Reserve Item shortcut) ARE patched, while RootTask stays UNPATCHED.
+    Require(coop.Update(mem), "EUR v0 probe should succeed");
+    Require(coop.Support() == Nsmb2CoopHooks::BuildSupport::Supported &&
+                coop.GetStats().TitleMatchPatched && coop.GetStats().WipeMgrPatched &&
+                !coop.GetStats().RootTaskPatched && !coop.HooksPatched() &&
+                coop.WantExtraPorts() == 0U,
+            "Co-op OFF must patch TitleMenu + WipeMgr while leaving RootTask untouched");
+    Require(mem.GetU32(kAddr.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc &&
+                mem.GetU32(kAddr.TitleMatchExecSlot) == kCoopTitleMatchExecPc &&
+                mem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
+                mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kAddr.RootTaskCalcOrigPc,
+            "Vtable slot words must match Co-op OFF policy");
+
+    // 3a-bis. 1P Solo in-course L/R/ZL/ZR triggers native Reserve Item drop (PlayerInputMgr+0x319=1),
+    //         while World Map leaves L/R untouched for World Switch!
+    uint32_t regs[16]{};
+    regs[13] = 0x0FF00000U;
+    StarboardCtr::TitleCheatGuestState st{regs};
+    uint32_t nextPc = 0U;
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnR);
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U,
+            "World Map R press must not fire 1P Reserve Item drop");
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::Course));
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 1U,
+            "1P in-course R/ZR press must trigger native Reserve Item drop (+0x319=1)");
+    mem.PutU8(kInputMgrAddr + 0x319U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+
+    // 3b. Clicking "Co-op Play" on Title Menu fires TitleMatchBegin + TitleMatchExec:
+    //     starts native TitleModeSelectLayout close animation (vtable+0x5C), ticks
+    //     0x00362FF8 + polls 0x00371CC4 until closed, then enables Couch Co-op and
+    //     tail-calls changeState(State_FileSelect = 0x0061BB58)!
+    constexpr uint32_t kTitleLayout       = 0x14002400U;
+    constexpr uint32_t kTitleLayoutVtable = 0x14002500U;
+    constexpr uint32_t kTitleLayoutClose  = 0x00363100U;
+    mem.MapRange(kTitleLayout, 0x40U, 0U);
+    mem.MapRange(kTitleLayoutVtable, 0x80U, 0U);
+    mem.PutU32(kAddr.TitleModeLayoutPtr, kTitleLayout);
+    mem.PutU32(kTitleLayout, kTitleLayoutVtable);
+    mem.PutU32(kTitleLayoutVtable + 0x5CU, kTitleLayoutClose);
+
+    regs[0] = kTitleScene;
+    regs[13] = 0x0FFFF000U;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchBeginPc, st, mem, &nextPc) &&
+                nextPc == kTitleLayoutClose && regs[0] == kTitleLayout &&
+                regs[14] == 0x0024AA00U,
+            "TitleMatchBegin must tail-call TitleModeSelectLayout->vtable[+0x5C] close");
+
+    // Frame 1: ModeSelect still animating out (curState != State_Closed) -> stay in state!
+    regs[0] = kTitleScene;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc) &&
+                nextPc == kAddr.TitleLayoutTickPc && regs[0] == kTitleLayout &&
+                regs[14] == kCoopTitleMatchCheckPc,
+            "TitleMatchExec must call TitleLayoutTick(layout)");
+    Require(coop.ExecuteHook(kCoopTitleMatchCheckPc, st, mem, &nextPc) &&
+                nextPc == kAddr.TitleLayoutStateIdFnPc && regs[0] == kTitleLayout + 0x18U &&
+                regs[14] == kCoopTitleMatchFinishPc,
+            "TitleMatchCheck must call StateMgr::getCurrentStateId(layout + 0x18)");
+    regs[0] = 0x00628BFCU; // State_Open / still closing
+    Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
+                nextPc == 0x0024AA00U && !coop.Enabled() &&
+                coop.GetStats().TitleCoopRedirects == 0U,
+            "TitleMatchFinish must wait while ModeSelect out-animation is still playing");
+
+    // Frame 2: ModeSelect reached State_Closed (0x00628BB4) -> File Select!
+    regs[0] = kTitleScene;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc) &&
+                nextPc == kAddr.TitleLayoutTickPc,
+            "Second TitleMatchExec must tick layout");
+    Require(coop.ExecuteHook(kCoopTitleMatchCheckPc, st, mem, &nextPc) &&
+                nextPc == kAddr.TitleLayoutStateIdFnPc,
+            "Second TitleMatchCheck must query StateMgr::getCurrentStateId");
+    regs[0] = kAddr.TitleLayoutClosedStateId; // State_Closed!
+    Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
+                nextPc == kChangeStateFn && regs[0] == kTitleScene &&
+                regs[1] == kAddr.TitleFileSelectStateAddr && regs[14] == 0x0024AA00U,
+            "TitleMatchFinish must transition cleanly to State_FileSelect once ModeSelect closes");
+    Require(coop.Enabled() && coop.WantExtraPorts() == 1U &&
+                coop.GetStats().TitleCoopRedirects == 1U,
+            "TitleMatchFinish must auto-enable Couch Co-op and request 2P Npad slots");
+
+    // Next Update() patches RootTask::calc and WipeMgr::calc.
+    Require(coop.Update(mem) && coop.HooksPatched(),
+            "Enabling Co-op must patch RootTask::calc and WipeMgr::calc");
+    Require(mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
+                mem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc,
+            "RootTask & WipeMgr vtable slots must hold synthetic hook PCs");
+
+    // 3c. World Map (CourseSelect=18) + P2 joined -> Hook 1 enters state 50, Host mode,
+    //     clears ErrMgr & FlagMgr, temporarily clears mHidSyncState=0 for solo P1 update.
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mockP2.Joined = true;
+    mockP2.Connected = true;
+    mockP2.GuestButtons = (1U << 0U) | (1U << 4U); // A + D-Pad Right
+    mockP2.CirclePadX = 154;
+    mockP2.CirclePadY = 0;
+
+    regs[0] = 0x14009000U;
+    regs[14] = 0x00130000U;
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.RootTaskCalcOrigPc,
+            "Hook 1 must execute and branch to RootTask::calc");
+    Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive &&
+                mem.GetU8(kNetMgrAddr + Off::kNetMgrIsClient) == 0U &&
+                mem.GetU8(kNetMgrAddr + Off::kNetMgrHidSyncActive) == 0U &&
+                mem.GetU8(kNetMgrAddr + Off::kNetMgrHidSyncState) == kHidSyncStateIdle &&
+                mem.GetU8(kNetMgrAddr + Off::kNetMgrStarted) == 1U,
+            "Hook 1 must set Host state 50 with HidSync disabled and mHidSyncState=0");
+    Require(mem.GetU32(kErrMgrAddr + Off::kErrMgrRes0) == 0U &&
+                mem.GetU32(kErrMgrAddr + Off::kErrMgrState) == 0U &&
+                mem.GetU8(kErrMgrAddr + Off::kErrMgrFlag1) == 0U &&
+                mem.GetU8(kErrMgrAddr + Off::kErrMgrFlag3) == 0U &&
+                mem.GetU32(kFlagMgrAddr + Off::kFlagMgrNetPaused) == 0U,
+            "Hook 1 must zero all dNetGameErrMgr error fields and dNetGameFlagMgr pause flag");
+
+    // 3d. Hook 2 on WipeMgr::sBottom must pass through untouched!
+    regs[0] = kWipeBotAddr;
+    regs[1] = 0x11111111U;
+    regs[14] = 0x001376D0U;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.WipeMgrCalcOrigPc,
+            "Hook 2 on WipeMgr::sBottom must passthrough directly to WipeMgr::calc");
+    Require(mem.GetU8(kNetMgrAddr + Off::kNetMgrHidSyncState) == kHidSyncStateIdle,
+            "WipeMgr::sBottom passthrough must not consume pending mid-frame sync");
+
+    // 3e. Hook 2 on WipeMgr::sTop restores mHidSyncState=5, writes SyncedPad[1],
+    //     and calls dNetGameData::packLocalPacket(netData) via GuestCallChain!
+    regs[0] = kWipeTopAddr;
+    regs[1] = 0x22222222U;
+    regs[2] = 0x33333333U;
+    regs[13] = 0x0FF00000U;
+    regs[14] = 0x001376BCU;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.NetGameDataPackLocalPc &&
+                regs[0] == kNetDataAddr && regs[14] == kCoopPackPacketPostPc,
+            "Hook 2 on WipeMgr::sTop must invoke packLocalPacket(netData) via GuestCallChain");
+    Require(mem.GetU8(kNetMgrAddr + Off::kNetMgrHidSyncState) == kHidSyncStateReady,
+            "Hook 2 must restore mHidSyncState=5 (isSyncReady == 1)");
+    Require(mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) == (kSeadBtnA | 0x00080000U) &&
+                mem.GetU32(kAddr.SyncedPadP2Addr + 0x0CU) == (kSeadBtnA | 0x00080000U) &&
+                std::fabs(std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP2Addr + 0x00U)) - 1.0F) <
+                    1e-5F,
+            "Hook 2 must inject calibrated P2 SyncedPad[1] at 0x0069C7C4");
+
+    // Simulate dNetGameData::packLocalPacket writing 64B into localPacket (+0xD8),
+    // including P1 touchscreen Reserve Item (byte 4 = 1) and barrier byte (byte 6 = 21).
+    for (uint32_t b = 0U; b < Off::kNetPacketSize; ++b) {
+        mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + b, static_cast<uint8_t>(0xA0U + b));
+    }
+    mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffReserveItem, 1U);
+    mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffBubble, 0U);
+    mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffBarrier, 21U);
+
+    // Return to kCoopPackPacketPostPc -> mirrors packet + restores WipeMgr::calc args!
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc) &&
+                nextPc == kAddr.WipeMgrCalcOrigPc &&
+                regs[0] == kWipeTopAddr && regs[1] == 0x22222222U &&
+                regs[2] == 0x33333333U && regs[13] == 0x0FF00000U && regs[14] == 0x001376BCU,
+            "PackPacketPost must restore exact WipeMgr::calc registers and resume WipeMgr::calc");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffBarrier) == 21U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffBarrier) == 21U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + 0x3FU) ==
+                    mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + 0x3FU),
+            "PackPacketPost must mirror lockstep barrier & checksum bytes identically to P1 and P2");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 1U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U,
+            "P1 touchscreen Reserve Item tap must stay on P1 and never leak onto P2");
+
+    // 3f. In-course (ScCourse=16): P1 L+R Bubble, P2 Select Reserve Item, P2 L+R Bubble,
+    //     and P2 Pause forwarding into P1 Start!
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::Course));
+    mem.PutU16(kPlayerMgrAddr + Off::kPlayerMgrActiveMask, 0x0003U);
+    mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrBubbleMask, 0x0000U);
+    mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, 0x14100000U);
+    mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 4U, 0x14102000U);
+    // P1 presses L+R; P2 presses Select (Reserve Item) + Start (Pause) + L+R (Bubble).
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBubbleChord);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBubbleChord);
+    mockP2.GuestButtons = (1U << 2U) | (1U << 3U) | (1U << 8U) | (1U << 9U);
+
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Course Hook 1");
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.NetGameDataPackLocalPc,
+            "Course Hook 2");
+    mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffReserveItem, 0U);
+    mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffBubble, 0U);
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "Course PackPacketPost");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffBubble) == 1U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffBubble) == 1U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 0U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U,
+            "Independent P1/P2 Bubble and P2 Reserve Item triggers must write exact packet bytes");
+    Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBubbleChord) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBubbleChord) == 0U,
+            "L+R bubble trigger frame must strip shoulder bits to avoid spin/camera wobble");
+    Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnStart) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
+            "P2 Start in-course must forward Pause cleanly into SyncedPad[0]");
+
+    // 3g. Mid-course P2 disconnect: keeps mState == 50 and auto-bubbles Luigi when unbubbled,
+    //     stopping cleanly as soon as PlayerMgr::mBubbleMask bit 1 sets!
+    mockP2.Connected = false;
+    mockP2.GuestButtons = 0U;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Disconnect Hook 1");
+    Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+            "Mid-course disconnect must preserve mState=50");
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "Disconnect Hook 2");
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "Disconnect PackPost");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffBubble) == 1U,
+            "Mid-course disconnect must auto-trigger P2 Bubble while Luigi is unbubbled");
+
+    // Once Luigi enters bubble (PlayerObject::onEnterBubble clears mActiveMask bit 1),
+    // auto-bubble stops pulsing immediately!
+    mem.PutU16(kPlayerMgrAddr + Off::kPlayerMgrActiveMask, 0x0001U);
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Bubbled Hook 1");
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "Bubbled Hook 2");
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "Bubbled PackPost");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffBubble) == 0U,
+            "Auto-bubble must stop once PlayerMgr::mActiveMask bit 1 is cleared");
+
+    // 3h. Return to World Map with Co-op disabled -> tears down mState=0 & unpatches RootTask!
+    coop.SetEnabled(false);
+    mockP2.Joined = false;
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Teardown Hook 1");
+    Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo &&
+                mem.GetU8(kNetMgrAddr + Off::kNetMgrStarted) == 0U,
+            "Returning to World Map with Co-op off must tear down dNetGameMgr to Solo (0)");
+    Require(coop.Update(mem) && !coop.HooksPatched(),
+            "After teardown to Solo with Co-op off, RootTask slot must revert cleanly");
+    Require(mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kAddr.RootTaskCalcOrigPc &&
+                mem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
+                mem.GetU32(kAddr.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc,
+            "Reverted RootTask slot must match original while TitleMatch & WipeMgr stay active");
+}
+
+class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
+  public:
+    float W = 1920.0F;
+    float H = 1080.0F;
+    int Rects = 0;
+    int Circles = 0;
+    int Texts = 0;
+
+    float Width() const noexcept override { return W; }
+    float Height() const noexcept override { return H; }
+    void FillRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float) override { ++Rects; }
+    void StrokeRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float, float) override {}
+    void FillCircle(float, float, float, uint32_t) override { ++Circles; }
+    void StrokeCircle(float, float, float, uint32_t, float) override {}
+    void FillTriangle(float, float, float, float, float, float, uint32_t) override {}
+    StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float sz,
+                                               std::string_view text) override {
+        return {sz * 0.6F * static_cast<float>(text.size()), sz};
+    }
+    void Text(StarboardCtr::TitleOverlayFont, float, float, float, uint32_t, std::string_view,
+              float) override {
+        ++Texts;
+    }
+    void Image(uint32_t, const StarboardCtr::TitleOverlayRect&, float, float, float, float,
+               uint32_t) override {}
+    void ButtonGlyph(uint32_t, float, float, float, float) override {}
+    void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion&) override {}
+};
+
+void Test2pOverlayAndRgba8Decoder() {
+    // 1. Verify 2P Star Coin slot geometry matches LowerHudRegion 3 (NSMBUD top-left Row 2) at 1080p!
+    const auto g0 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(0U, 1920.0F, 1080.0F, true);
+    const auto g1 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(1U, 1920.0F, 1080.0F, true);
+    const auto g2 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(2U, 1920.0F, 1080.0F, true);
+    Require(g0.CenterX - g0.Diameter * 0.5F >= 38.0F &&
+                g0.CenterX < g1.CenterX && g1.CenterX < g2.CenterX &&
+                g2.CenterX + g2.Diameter * 0.5F < 280.0F,
+            "2P Star Coin slots must align cleanly in NSMBUD top-left Row 2");
+    // Region 3 maps 2P lower X=210 (slot 2 center) to: 9.0 + (210 - 90)*0.30 = 45.0.
+    // 1080p WideSide=-1 -> 45.0 * 4.5 = 202.5 px.
+    Require(std::fabs(g2.CenterX - 202.5F) < 0.1F,
+            "2P Star Coin slot 2 must match LowerHudRegion 3 lifted coin center sub-pixel accurately");
+
+    // 2. Verify 2P detection from Probe 1 (BOTH merged quad and 9 individual
+    //    per-digit quads as emitted by RecordLowerDrawProbes), per-slot
+    //    collection at 2P centers (110/160/210), and 2P Bubble L+R pill drawing!
+    Nsmb2StarCoinSlotsOverlay overlay;
+    {
+        // Real PICA200 2P Score: 9 individual digit quads spanning [100.6..221.0].
+        StarboardCtr::TitleOverlayInput in9{};
+        in9.LowerHudPresent = true;
+        for (uint8_t d = 0U; d < 9U; ++d) {
+            const float x0 = 100.6F + static_cast<float>(d) * 13.38F;
+            in9.LowerMarks[d] = {Nsmb2StarCoinSlotsOverlay::kProbeScore1P, x0, 171.0F, x0 + 13.38F, 194.9F};
+        }
+        in9.LowerMarks[9] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 190.0F, 98.0F, 230.0F, 138.0F};
+        in9.LowerMarkCount = 10U;
+        (void)overlay.HandleInput(in9);
+        Require(overlay.Visible() && overlay.Is2PMode() &&
+                    !overlay.Collected()[0] && !overlay.Collected()[1] && overlay.Collected()[2],
+                "9 per-digit 2P Score quads ([100.6..221.0]) must activate 2P mode and collect Star Coin #3");
+
+        // Real PICA200 1P Score: 9 individual digit quads spanning [31.7..165.4].
+        StarboardCtr::TitleOverlayInput in1p{};
+        in1p.LowerHudPresent = true;
+        for (uint8_t d = 0U; d < 9U; ++d) {
+            const float x0 = 31.7F + static_cast<float>(d) * 14.85F;
+            in1p.LowerMarks[d] = {Nsmb2StarCoinSlotsOverlay::kProbeScore1P, x0, 169.0F, x0 + 14.85F, 195.6F};
+        }
+        in1p.LowerMarkCount = 9U;
+        (void)overlay.HandleInput(in1p);
+        Require(overlay.Visible() && !overlay.Is2PMode(),
+                "9 per-digit 1P Score quads ([31.7..165.4]) must stay in 1P mode (no 2P Bubble pill)");
+    }
+
+    StarboardCtr::TitleOverlayInput in{};
+    in.LowerHudPresent = true;
+    in.LowerMarks[0] = {Nsmb2StarCoinSlotsOverlay::kProbeScore1P, 98.0F, 171.2F, 222.0F, 194.8F};
+    in.LowerMarks[1] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 190.0F, 98.0F, 230.0F, 138.0F};
+    in.LowerMarkCount = 2U;
+    (void)overlay.HandleInput(in);
+    Require(overlay.Visible() && overlay.Is2PMode() &&
+                !overlay.Collected()[0] && !overlay.Collected()[1] && overlay.Collected()[2],
+            "2P Score probe must activate 2P mode and mark 2P Star Coin #3 (cx=210) collected");
+    {
+        RecordingCanvas canvas;
+        overlay.Draw(canvas, 0.0);
+        Require(canvas.Rects >= 2 && canvas.Texts >= 1 && canvas.Circles >= 3,
+                "2P overlay must draw 2 uncollected Star Coin slots plus L+R Bubble pill");
+    }
+
+    // Even when all 3 Star Coins are collected in 2P, Bubble L+R pill stays visible.
+    in.LowerMarks[2] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 90.0F, 98.0F, 130.0F, 138.0F};
+    in.LowerMarks[3] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 140.0F, 98.0F, 180.0F, 138.0F};
+    in.LowerMarkCount = 4U;
+    (void)overlay.HandleInput(in);
+    Require(overlay.Visible() && overlay.Is2PMode(),
+            "2P overlay must remain visible for the L+R Bubble pill after all 3 Star Coins");
+
+    // 3. Verify CLIM RGBA8 (format 9, A/B/G/R Morton) decoder for BubbleIcon.arc.
+    std::vector<uint8_t> clim(64U * 4U + 0x28U, 0U);
+    // Morton pixel (0,0) -> outY = 7, outX = 0: A=220, B=255, G=240, R=180.
+    clim[0] = 220U;
+    clim[1] = 255U;
+    clim[2] = 240U;
+    clim[3] = 180U;
+    const size_t f = 64U * 4U;
+    std::memcpy(clim.data() + f, "CLIM", 4U);
+    clim[f + 4U] = 0xFFU;
+    clim[f + 5U] = 0xFEU;
+    std::memcpy(clim.data() + f + 0x14U, "imag", 4U);
+    clim[f + 0x1CU] = 8U;
+    clim[f + 0x1EU] = 8U;
+    clim[f + 0x20U] = 9U; // RGBA8
+    const auto decoded = DecodeNsmb2ClimRgba8(clim);
+    Require(decoded.has_value() && decoded->Width == 8U && decoded->Height == 8U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 0U] == 180U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 1U] == 240U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 2U] == 255U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 3U] == 220U,
+            "DecodeNsmb2ClimRgba8 must decode Morton A/B/G/R to top-down R/G/B/A");
+    overlay.Shutdown();
+}
+
+} // namespace
+
+namespace StarboardCtr {
+uint32_t RegisterTitleOverlayTexture(uint32_t, std::span<const uint8_t>, uint32_t, uint32_t) { return 0U; }
+uint32_t RegisterTitleOverlayTextureMove(uint32_t, std::vector<uint8_t>&&, uint32_t, uint32_t) { return 0U; }
+void UnregisterTitleOverlayTexture(uint32_t) {}
+std::optional<std::vector<uint8_t>> ReadTitleGameFile(std::string_view) { return std::nullopt; }
+} // namespace StarboardCtr
+
+int main() {
+    TestSignaturesAndProbing();
+    TestHidTranslationAndStateMachine();
+    TestEndToEndCoopHooks();
+    Test2pOverlayAndRgba8Decoder();
+
+    if (gFailures != 0) {
+        std::fprintf(stderr, "nsmb2_coop_tests: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    std::printf("nsmb2_coop_tests: PASS\n");
+    return 0;
+}

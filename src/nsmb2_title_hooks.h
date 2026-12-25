@@ -104,8 +104,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 72.0F;
         r.AnchorX = 3.0F;
         r.AnchorY = 6.0F;
-        r.TargetX = 52.0F;
-        r.TargetY = 6.0F;
+        r.TargetX = 9.0F;
+        r.TargetY = 39.5F;
         r.Scale = 0.58F;
         r.WideSide = -1.0F;
         r.RequireLowerHudPresent = true;
@@ -315,11 +315,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // -------------------------------------------------------------------------
     // Lower-screen gameplay HUD regions (native 320x240, PlaySceneInfoMeter_00
-    // + StockIcon_00 + StarCoin_00/01) lifted cleanly onto the upper screen in
-    // NSMBUD single-screen style:
-    //   Top-left:   Lives + Coins (row 1), Score digits (row 2)
+    // / _2P_00 + StockIcon_00 + StarCoin_00/01) lifted cleanly onto the upper
+    // screen in exact NSMBUD single-screen style:
+    //   Top-left:   Lives (row 1), 3 Star/Moon Coin slots + coins (row 2),
+    //               Coins (row 3)
     //   Top-center: Reserve Item box
-    //   Top-right:  Timer (row 1), 3 Star/Moon Coin slots + coins (row 2)
+    //   Top-right:  Score digits (left of Timer) + Timer
     // Courses render with an orthographic 2.5D camera, so LowerHudRequiresUpper3dScene
     // must be false; Region 0's exact 32x32 StockIcon W_Item_00 / W_SelectItemS_00
     // presence anchor prevents false positives on all menu/map screens.
@@ -355,11 +356,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.CountsForHudPresence = true;
         p.AddLowerHudRegion(r);
     }
-    // Region 1: Reserve Item center fill (47x47 8x8, 52x52 32x32) and item icon
-    // (P_Item_00 72x72 64x64 at [211.1..283.1, 109.5..181.5]; Coin Rush
-    // [213.1..285.1, 127.5..199.5]), gated on Region 0 presence. Tight interior
-    // bounds + >=36x36 size exclude CommonWindowA Pause button caps ([279..301],
-    // 22.4x44.8) during the 3-frame AutoModal enter streak.
+    // Region 1: 1P / Coin Rush Reserve Item center fill (47x47 8x8, 52x52 32x32)
+    // and item icon (P_Item_00 72x72 64x64 at [211.1..283.1, 109.5..181.5]; Coin Rush
+    // [213.1..285.1, 127.5..199.5]), gated strictly on Region 0 (1P) so 2P icons
+    // fall through cleanly to Region 7. Tight interior bounds + >=36x36 size exclude
+    // CommonWindowA Pause button caps ([279..301], 22.4x44.8).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 205.0F;
@@ -379,11 +380,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.YieldToUpperUi = true;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
+        r.RequireMatchedRegionMask = (1U << 0U);
         p.AddLowerHudRegion(r);
     }
-    // Region 2: In-course Lives Counter (PlaySceneInfoMeter_00 / _2P_00:
-    // P_MarioA [217..245, 5..35], P_LuijiA [215..247, 3..35], T_MarioNumber
-    // [244.2..317.8, 4..42]) -> NSMBUD top-left directly left of Coins.
+    // Region 2: In-course Lives Counter (1P PlaySceneInfoMeter_00: P_MarioA [217..245],
+    // T_MarioNumber [244.2..317.8]; 2P PlaySceneInfoMeter_2P_00: P_MarioA [192..220],
+    // P_LuijiA [216..248], T_MarioNumber [245.0..318.5]) -> NSMBUD top-left directly
+    // left of Coins. AlignXWhenRegionMask shifts 2P right by +11.5 so P_MarioA at 192
+    // lands flush at X=8.25 while 1P stays pixel-identical at AbsentTargetX=8.0.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 190.0F;
@@ -396,8 +400,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 42.0F;
         r.AnchorX = 217.0F;
         r.AnchorY = 5.0F;
-        r.TargetX = 8.0F;
+        r.TargetX = 19.5F;
         r.TargetY = 6.0F;
+        r.AlignXWhenRegionMask = (1U << 6U);
+        r.AbsentTargetX = 8.0F;
         r.Scale = 0.45F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
@@ -405,32 +411,37 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequireHudPresence = true;
         p.AddLowerHudRegion(r);
     }
-    // Region 3: In-course 3 Star/Moon Coins (1P PlaySceneInfoMeter_00: centers
-    // (45,119)/(96,119)/(147,119), 40x40..50x50 -> [20..172, 94..144];
-    // StreetPass Coin Rush: [12..183, 102..152]) -> NSMBUD top-right below Timer.
+    // Region 3: In-course 3 Star/Moon Coins for BOTH 1P and 2P -> NSMBUD
+    // top-left Row 2 directly beneath Lives and above Coins:
+    //   1P (PlaySceneInfoMeter_00): centers (45,119)/(96,119)/(147,119) -> left edge 25.0
+    //   2P (PlaySceneInfoMeter_2P_00): centers (110,118)/(160,118)/(210,118) -> left edge 90.0
+    // AlignXWhenRegionMask anchors 2P left edge (90) at TargetX=9.0 while keeping
+    // 1P left edge (25) at AbsentTargetX + (25-90)*0.30 = 28.5 - 19.5 = 9.0.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 12.0F;
-        r.SrcTop = 92.0F;
-        r.SrcRight = 184.0F;
+        r.SrcTop = 90.0F;
+        r.SrcRight = 240.0F;
         r.SrcBottom = 154.0F;
         r.MinDrawWidth = 36.0F;
         r.MaxDrawWidth = 54.0F;
         r.MinDrawHeight = 36.0F;
         r.MaxDrawHeight = 54.0F;
-        r.AnchorX = 172.0F;
+        r.AnchorX = 90.0F;
         r.AnchorY = 99.0F;
-        r.TargetX = 392.0F;
-        r.TargetY = 24.0F;
+        r.TargetX = 9.0F;
+        r.TargetY = 23.0F;
+        r.AlignXWhenRegionMask = (1U << 6U);
+        r.AbsentTargetX = 28.5F;
         r.Scale = 0.30F;
-        r.WideSide = 1.0F;
+        r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         p.AddLowerHudRegion(r);
     }
     // Region 4: Coin Rush 1P 3 Star/Moon Coins (PlaySceneInfoMeterCoin1P_00:
-    // centers (37,165)/(97,165)/(158,165), 40x40..50x50 -> [12..183, 140..190]).
+    // centers (37,165)/(97,165)/(158,165), 40x40..50x50 -> left edge 17.0).
     // MinDrawHeight=36 separates cleanly from Score digits (MaxDrawHeight=32).
     {
         CtrTitleProfile::LowerHudRegion r{};
@@ -442,25 +453,28 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawWidth = 54.0F;
         r.MinDrawHeight = 36.0F;
         r.MaxDrawHeight = 54.0F;
-        r.AnchorX = 183.0F;
+        r.AnchorX = 17.0F;
         r.AnchorY = 145.0F;
-        r.TargetX = 392.0F;
+        r.TargetX = 9.0F;
         r.TargetY = 23.0F;
         r.Scale = 0.30F;
-        r.WideSide = 1.0F;
+        r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         p.AddLowerHudRegion(r);
     }
-    // Region 5: In-course Score digits (PlaySceneInfoMeter_00: T_ScoreNumber
-    // [31..165, 169..197] 134x28; omits redundant "SCORE" header for crisp
-    // NSMBUD top-left placement directly beneath Lives + Coins).
+    // Region 5: In-course Score digits for BOTH 1P and 2P -> NSMBUD top-right
+    // directly to the left of the Timer:
+    //   1P (PlaySceneInfoMeter_00): T_ScoreNumber [31..165, 169..197] (134x28)
+    //   2P (PlaySceneInfoMeter_2P_00): T_ScoreNumber [98..222, 171.2..194.8] (124x23.6)
+    // AnchorToMeasuredLeft aligns the single batched score text cleanly at X=285.0
+    // (~10 units left of Timer [351..391]) in both 1P and 2P.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 29.0F;
         r.SrcTop = 166.0F;
-        r.SrcRight = 168.0F;
+        r.SrcRight = 226.0F;
         r.SrcBottom = 200.0F;
         r.MinDrawWidth = 10.0F;
         r.MaxDrawWidth = 140.0F;
@@ -468,13 +482,67 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 32.0F;
         r.AnchorX = 31.7F;
         r.AnchorY = 169.0F;
-        r.TargetX = 8.0F;
-        r.TargetY = 23.0F;
-        r.Scale = 0.40F;
-        r.WideSide = -1.0F;
+        r.AnchorToMeasuredLeft = true;
+        r.TargetX = 285.0F;
+        r.TargetY = 7.5F;
+        r.Scale = 0.42F;
+        r.WideSide = 1.0F;
         r.YieldToUpperUi = true;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
+        p.AddLowerHudRegion(r);
+    }
+    // Region 6: 2P Reserve Item box presence anchor (StockIcon_00 composed at 0.70x
+    // inside PlaySceneInfoMeter_2P_00 N_ItemSetP_00 [236.1..315.9, 106.1..185.9]:
+    // W_Item_00 halves 81.2x58.8 32x32 at [235.4..316.6, 104.4..185.6],
+    // W_SelectItemS_00 halves 77.7x55.3 32x32). Min 72x52 + 32x32 texture strictly
+    // rejects all 46 non-gameplay bottom layouts (CourseSelect max icon is 64x64 32x64).
+    // Scale 0.285 (= 0.20 / 0.70) matches 1P top-center Reserve Item size identically.
+    {
+        CtrTitleProfile::LowerHudRegion r{};
+        r.SrcLeft = 232.0F;
+        r.SrcTop = 100.0F;
+        r.SrcRight = 320.0F;
+        r.SrcBottom = 190.0F;
+        r.MinDrawWidth = 72.0F;
+        r.MaxDrawWidth = 86.0F;
+        r.MinDrawHeight = 52.0F;
+        r.MaxDrawHeight = 86.0F;
+        r.RequiredTextureWidth = 32U;
+        r.RequiredTextureHeight = 32U;
+        r.AnchorX = 276.0F;
+        r.AnchorY = 104.0F;
+        r.TargetX = 200.0F;
+        r.TargetY = 5.0F;
+        r.Scale = 0.285F;
+        r.WideSide = 0.0F;
+        r.YieldToUpperUi = true;
+        r.CountsForHudPresence = true;
+        p.AddLowerHudRegion(r);
+    }
+    // Region 7: 2P Reserve Item center fill (32.9x32.9 8x8, 36.4x36.4 32x32) and
+    // item icon (P_Item_00 50.4x50.4 64x64 at [250.2..300.6, 118.4..168.8]), gated
+    // strictly on Region 6 (2P Reserve Item frame presence).
+    {
+        CtrTitleProfile::LowerHudRegion r{};
+        r.SrcLeft = 244.0F;
+        r.SrcTop = 112.0F;
+        r.SrcRight = 308.0F;
+        r.SrcBottom = 176.0F;
+        r.MinDrawWidth = 28.0F;
+        r.MaxDrawWidth = 64.0F;
+        r.MinDrawHeight = 28.0F;
+        r.MaxDrawHeight = 64.0F;
+        r.AnchorX = 276.0F;
+        r.AnchorY = 104.0F;
+        r.TargetX = 200.0F;
+        r.TargetY = 5.0F;
+        r.Scale = 0.285F;
+        r.WideSide = 0.0F;
+        r.YieldToUpperUi = true;
+        r.CountsForHudPresence = false;
+        r.RequireHudPresence = true;
+        r.RequireMatchedRegionMask = (1U << 6U);
         p.AddLowerHudRegion(r);
     }
 
@@ -482,8 +550,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Lower-screen draw probes feeding Nsmb2StarCoinSlotsOverlay:
     //   Probe 0: Collected StarCoin_00 sprites (40x40..50x50) so uncollected
     //            transparent slots hide cleanly the instant each coin is taken.
-    //   Probe 1: 1P T_ScoreNumber_00 digits (256x512 atlas, 10..140 x 14..32)
-    //            so transparent 1P slots never leak onto Coin Rush or menus.
+    //   Probe 1: 1P & 2P T_ScoreNumber_00 digits (256x512 atlas, 10..140 x 14..27.5)
+    //            excluding 30.4px header glyphs so LowerMarks never fills up at 32.
     // -------------------------------------------------------------------------
     {
         CtrTitleProfile::LowerDrawProbe starCoinProbe{};
@@ -500,7 +568,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         score1PProbe.MinWidth = 10.0F;
         score1PProbe.MaxWidth = 140.0F;
         score1PProbe.MinHeight = 14.0F;
-        score1PProbe.MaxHeight = 32.0F;
+        score1PProbe.MaxHeight = 27.5F;
         p.AddLowerDrawProbe(score1PProbe);
     }
 
@@ -720,7 +788,8 @@ inline void RegisterTitleHooks() noexcept {
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = {
         "A (Jump)", "B (Jump)", "X (Run / Fire)", "Y (Run / Fire)",
-        "L (Spin / Pound)", "R (Spin / Pound)", "ZL (L)", "ZR (R)",
+        "L (Reserve / World Prev)", "R (Reserve / World Next)",
+        "ZL (Reserve / L+R Bubble)", "ZR (Reserve / L+R Bubble)",
         "Start (+)", "Select (-)",
         "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
     };

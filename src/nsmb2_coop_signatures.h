@@ -1,0 +1,540 @@
+#pragma once
+
+// Verified EUR v0 (CTR-P-ABEP, title 000400000007AF00) ARM32 opcode signatures,
+// guest addresses, controller translation, and UDS-bypass state helpers for
+// New Super Mario Bros. 2 native NSMBUD-style couch co-op.
+//
+// All code and comments in this header are pure ASCII. Zero timed/frame-counted
+// synthetic button presses are used anywhere; all co-op injection operates
+// directly on NSMB2's native dNetGameMgr / SyncedPad[2] / dNetGameData state.
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace StarboardTitle {
+namespace nsmb2_coop {
+
+struct OpcodeSig4 {
+    const char* Name = "";
+    uint32_t Addr = 0U;
+    std::array<uint32_t, 4U> Words{};
+};
+
+// Verified EUR v0 (code.bin SHA-256 prefix 596068edc350, size 5,255,168 bytes)
+// segment boundaries (contiguous VA = 0x00100000 + file_offset).
+inline constexpr uint32_t kEurTextStart   = 0x00100000U;
+inline constexpr uint32_t kEurTextEnd     = 0x00569484U;
+inline constexpr uint32_t kEurRodataStart = 0x0056A000U;
+inline constexpr uint32_t kEurRodataEnd   = 0x005D95CCU;
+inline constexpr uint32_t kEurDataStart   = 0x005DA000U;
+inline constexpr uint32_t kEurDataEnd     = 0x00602F40U;
+inline constexpr uint32_t kEurBssStart    = 0x00603000U;
+inline constexpr uint32_t kEurBssEnd      = 0x006C2000U;
+
+// Synthetic PC sentinel range reserved for NSMB2 co-op hooks (disjoint from
+// kBgDrawPreHookPc = 0xFFFF0210 / kBgDrawPostHookPc = 0xFFFF0214).
+inline constexpr uint32_t kCoopMainLoopPreHookPc  = 0xFFFF0240U;
+inline constexpr uint32_t kCoopMidFramePreHookPc  = 0xFFFF0244U;
+inline constexpr uint32_t kCoopPackPacketPostPc   = 0xFFFF0248U;
+inline constexpr uint32_t kCoopTitleMatchBeginPc  = 0xFFFF024CU;
+inline constexpr uint32_t kCoopTitleMatchExecPc   = 0xFFFF0250U;
+inline constexpr uint32_t kCoopTitleMatchCheckPc  = 0xFFFF0254U;
+inline constexpr uint32_t kCoopTitleMatchFinishPc = 0xFFFF0258U;
+
+// NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A).
+enum class Nsmb2SceneId : uint16_t {
+    StartUp        = 4U,
+    TitleMenu      = 5U,
+    OpeningDemo    = 6U,
+    CoinRushMenu   = 7U,
+    CoinRushMii    = 8U,
+    CoinRushResult = 9U,
+    Matching       = 10U,
+    PiaErr         = 11U,
+    Shop           = 12U,
+    PackSelect     = 13U,
+    Congratulation = 14U,
+    ExceedCoinNum  = 15U,
+    Course         = 16U,
+    CourseIn       = 17U,
+    CourseSelect   = 18U,
+    GameOver       = 19U,
+};
+
+// dNetGameMgr::mState values (+0x10 on *[0x005EEF50]).
+inline constexpr uint32_t kNetStateSolo             = 0U;
+inline constexpr uint32_t kNetStatePauseSyncReq     = 32U;
+inline constexpr uint32_t kNetStateSyncPaused       = 37U;
+inline constexpr uint32_t kNetStateResumeSyncReq    = 39U;
+inline constexpr uint32_t kNetStateCoopActive       = 50U;
+inline constexpr uint32_t kNetStateDisconnectHost   = 51U;
+inline constexpr uint32_t kNetStateDisconnectClient = 53U;
+inline constexpr uint32_t kNetStateDisconnectForce  = 54U;
+
+// dNetGameMgr::mHidSyncState values (+0x51 on *[0x005EEF50]).
+inline constexpr uint8_t kHidSyncStateIdle  = 0U;
+inline constexpr uint8_t kHidSyncStateReady = 5U;
+
+// Named sead::Controller button bits used by NSMB2.
+inline constexpr uint32_t kSeadBtnA           = 0x00000001U;
+inline constexpr uint32_t kSeadBtnB           = 0x00000002U;
+inline constexpr uint32_t kSeadBtnX           = 0x00000008U;
+inline constexpr uint32_t kSeadBtnY           = 0x00000010U;
+inline constexpr uint32_t kSeadBtnStart       = 0x00000800U;
+inline constexpr uint32_t kSeadBtnSelect      = 0x00001000U;
+inline constexpr uint32_t kSeadBtnL           = 0x00002000U;
+inline constexpr uint32_t kSeadBtnR           = 0x00004000U;
+inline constexpr uint32_t kSeadBubbleChord    = kSeadBtnL | kSeadBtnR;
+
+// Guest struct field offsets (verified from EUR v0 disassembly).
+struct Nsmb2CoopOffsets {
+    // dNetGameMgr (*[NetGameMgrPtr])
+    static constexpr uint32_t kNetMgrState         = 0x10U; // uint32_t
+    static constexpr uint32_t kNetMgrIsClient      = 0x15U; // int8_t (0=Host/P1, 1=Client/P2)
+    static constexpr uint32_t kNetMgrLocalNodeId   = 0x2CU; // uint8_t
+    static constexpr uint32_t kNetMgrRemoteNodeId  = 0x34U; // uint8_t
+    static constexpr uint32_t kNetMgrHidSyncActive = 0x50U; // uint8_t (0 skips HidSync)
+    static constexpr uint32_t kNetMgrHidSyncState  = 0x51U; // uint8_t (5/9 = sync ready)
+    static constexpr uint32_t kNetMgrDisconnecting = 0x52U; // uint8_t
+    static constexpr uint32_t kNetMgrStarted       = 0x58U; // uint8_t
+
+    // dNetGameFlagMgr (*[NetGameFlagMgrPtr])
+    static constexpr uint32_t kFlagMgrNetPaused      = 0x10U; // uint32_t (0 = active)
+    static constexpr uint32_t kFlagMgrDisconnectFlag = 0x20U; // uint8_t
+
+    // dNetGameErrMgr (*[NetGameErrMgrPtr])
+    static constexpr uint32_t kErrMgrRes0  = 0x10U; // uint32_t
+    static constexpr uint32_t kErrMgrRes1  = 0x24U; // uint32_t
+    static constexpr uint32_t kErrMgrState = 0x38U; // uint32_t
+    static constexpr uint32_t kErrMgrRes2  = 0x3CU; // uint32_t
+    static constexpr uint32_t kErrMgrFlag0 = 0x50U; // uint8_t
+    static constexpr uint32_t kErrMgrRes3  = 0x54U; // uint32_t
+    static constexpr uint32_t kErrMgrFlag1 = 0x68U; // uint8_t
+    static constexpr uint32_t kErrMgrFlag2 = 0x69U; // uint8_t
+    static constexpr uint32_t kErrMgrFlag3 = 0x6AU; // uint8_t
+
+    // dNetGameData (*[NetGameDataPtr])
+    static constexpr uint32_t kNetDataLocalPacket = 0xD8U;  // uint8_t[64]
+    static constexpr uint32_t kNetDataP1Packet    = 0x118U; // uint8_t[64]
+    static constexpr uint32_t kNetDataP2Packet    = 0x158U; // uint8_t[64]
+    static constexpr uint32_t kNetPacketSize      = 64U;
+    static constexpr uint32_t kPktOffReserveItem  = 0x04U;  // uint8_t -> PlayerInput bit 0x80
+    static constexpr uint32_t kPktOffBubble       = 0x05U;  // uint8_t -> PlayerInput bit 0x100
+    static constexpr uint32_t kPktOffBarrier      = 0x06U;  // uint8_t -> lockstep barrier ID
+
+    // GameInfo (*[GameInfoPtr], size 0xA0)
+    static constexpr uint32_t kGameInfoMode        = 0x10U; // uint8_t (0=Main, 1=CoinRush)
+    static constexpr uint32_t kGameInfoPlayerSlot0 = 0x30U; // PlayerSlot[0] (24 bytes)
+    static constexpr uint32_t kGameInfoPlayerSlot1 = 0x48U; // PlayerSlot[1] (24 bytes)
+    static constexpr uint32_t kPlayerSlotActive    = 0x00U; // uint8_t
+    static constexpr uint32_t kPlayerSlotLives     = 0x04U; // int32_t
+    static constexpr uint32_t kPlayerSlotPowerup   = 0x08U; // uint8_t
+    static constexpr uint32_t kPlayerSlotCharacter = 0x09U; // uint8_t (0=Mario, 1=Luigi)
+    static constexpr uint32_t kGameInfoReserveP1   = 0x93U; // uint8_t (9=None)
+    static constexpr uint32_t kGameInfoReserveP2   = 0x94U; // uint8_t (9=None)
+
+    // PlayerMgr (*[PlayerMgrPtr])
+    static constexpr uint32_t kPlayerMgrPlayers    = 0x40U; // PlayerObject*[2]
+    static constexpr uint32_t kPlayerMgrActiveMask = 0x50U; // uint16_t (bit0=P1, bit1=P2)
+    static constexpr uint32_t kPlayerMgrBubbleMask = 0x54U; // uint32_t
+
+    // SceneMgr (static struct at SceneMgrStateAddr)
+    static constexpr uint32_t kSceneMgrNextId    = 0x08U; // uint16_t
+    static constexpr uint32_t kSceneMgrCurrentId = 0x0AU; // uint16_t
+    static constexpr uint32_t kSceneMgrPrevId    = 0x0CU; // uint16_t
+
+    // ScCourse (*[ScCoursePtr])
+    static constexpr uint32_t kScCourseIsCoop   = 0x186U; // uint8_t
+    static constexpr uint32_t kScCourseIsClient = 0x187U; // uint8_t
+};
+
+// All verified guest addresses for EUR v0 (CTR-P-ABEP).
+struct Nsmb2CoopAddresses {
+    // Vtable / state-table hook slots (.rodata) and original targets (.text).
+    uint32_t RootTaskCalcVtableSlot     = 0x005980FCU;
+    uint32_t RootTaskCalcOrigPc         = 0x00137554U;
+    uint32_t WipeMgrCalcVtableSlot      = 0x005C9C90U;
+    uint32_t WipeMgrCalcOrigPc          = 0x00255498U;
+    uint32_t TitleMatchBeginSlot        = 0x00580D58U;
+    uint32_t TitleMatchBeginOrigPc      = 0x0024A954U;
+    uint32_t TitleMatchExecSlot         = 0x00580D60U;
+    uint32_t TitleMatchExecOrigPc       = 0x0024A690U;
+    // ScTitleMenu::State_FileSelect (0x0061BB58 = Solo Play File Select state)
+    // vs State_Option (0x0061BB78).
+    uint32_t TitleFileSelectStateAddr   = 0x0061BB58U;
+
+    // Key guest functions (.text).
+    uint32_t NetGameMgrCalcPc          = 0x001C0350U;
+    uint32_t NetGameMgrUpdateHidSyncPc = 0x001BF9B0U;
+    uint32_t NetGameMgrIsNetActivePc   = 0x001BF6B0U;
+    uint32_t NetGameMgrIsClientPc      = 0x001C54D0U;
+    uint32_t NetGameMgrIsState50Pc     = 0x001C54F0U;
+    uint32_t NetGameMgrIsSyncReadyPc   = 0x001BF7B8U;
+    uint32_t NetGameMgrHasErrorPc      = 0x001C54C0U;
+    uint32_t NetGameMgrDisconnectPc    = 0x001BF83CU;
+    uint32_t NetGameMgrGetP1PacketPc   = 0x001BF7A4U;
+    uint32_t NetGameMgrGetP2PacketPc   = 0x001BF790U;
+    uint32_t NetGameDataPackLocalPc    = 0x001C5124U;
+    uint32_t PadMgrUpdateSyncedPadsPc  = 0x001C7654U;
+    uint32_t PadMgrUpdateSyncedTouchPc = 0x001C794CU;
+    uint32_t PlayerInputUpdatePc       = 0x0041A364U;
+    uint32_t PlayerInputMapButtonsPc   = 0x0041A268U;
+    uint32_t PlayerMgrCreatePlayersPc  = 0x0044DFC4U;
+    uint32_t PlayerMgrPlacePlayersPc   = 0x0044DB48U;
+    uint32_t PlayerMgrRegisterPc       = 0x0044D9D8U;
+    uint32_t PlayerMgrUnregisterPc     = 0x0044DA14U;
+    uint32_t PlayerObjOnPopBubblePc    = 0x00272360U;
+    uint32_t PlayerObjOnEnterBubblePc  = 0x00272478U;
+    uint32_t ScCourseCreatePc          = 0x0042AF78U;
+    uint32_t ScCourseCreateHudPc       = 0x0042A310U;
+    uint32_t GameInfoActiveCountPc     = 0x004AD3A0U;
+    uint32_t SceneBasePreCreatePc      = 0x00483CE0U;
+    uint32_t SceneBasePreDeletePc      = 0x00483D88U;
+    uint32_t CourseSelectEnterCoursePc = 0x002B4410U;
+    uint32_t BubbleIconExecutePc       = 0x00354E80U;
+    uint32_t ScTitleMenuEnterMatchPc   = 0x0024A694U;
+    uint32_t TitleLayoutTickPc         = 0x00362FF8U;
+    uint32_t TitleLayoutStateIdFnPc    = 0x00485118U;
+    uint32_t TitleLayoutClosedStateId  = 0x00628BB4U;
+
+    // Singleton pointers (.data).
+    uint32_t NetGameMgrPtr     = 0x005EEF50U;
+    uint32_t NetGameErrMgrPtr  = 0x005EEF38U;
+    uint32_t NetGameFlagMgrPtr = 0x005EEF20U;
+    uint32_t NetGameDataPtr    = 0x005EEFD0U;
+    uint32_t GameInfoPtr       = 0x005E6130U;
+    uint32_t PlayerMgrPtr      = 0x005EA4C0U;
+    uint32_t PlayerInputMgrPtr = 0x005E65C0U;
+    uint32_t ScCoursePtr       = 0x005E61E8U;
+    uint32_t WipeMgrTopPtr     = 0x005EC250U;
+    uint32_t WipeMgrBottomPtr  = 0x005EC254U;
+    uint32_t CourseViewRectPtr = 0x005E64C0U;
+    uint32_t TitleModeLayoutPtr = 0x005EE008U;
+    uint32_t SceneMgrStateAddr = 0x005EE928U;
+    uint32_t SyncBarrierByte   = 0x005E4F98U;
+
+    // Native 2P SyncedPad & SyncedTouch buffers (.bss).
+    uint32_t SyncedPadP1Addr   = 0x0069C7B0U;
+    uint32_t SyncedPadP2Addr   = 0x0069C7C4U;
+    uint32_t SyncedTouchP1Addr = 0x0069C7D8U;
+    uint32_t SyncedTouchP2Addr = 0x0069C804U;
+};
+
+inline constexpr Nsmb2CoopAddresses kEurV0CoopAddresses{};
+
+// 29 verified 4-word ARM32 opcode & vtable signatures against EUR v0 code.bin.
+// Every address lies strictly inside immutable .text or .rodata.
+inline constexpr std::array<OpcodeSig4, 29U> kEurV0CoopSignatures{{
+    {"RootTask::calc_vtable",          0x005980FCU, {0x00137554U, 0x0047ABF0U, 0x00137B84U, 0x00137DFCU}},
+    {"RootTask::calc",                 0x00137554U, {0xE92D5FF0U, 0xEBFF2DB5U, 0xE3500000U, 0xE3A06001U}},
+    {"WipeMgr::calc_vtable",           0x005C9C90U, {0x00255498U, 0x00255458U, 0x00000000U, 0x00000000U}},
+    {"WipeMgr::calc",                  0x00255498U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+    {"dNetGameMgr::calc",              0x001C0350U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+    {"dNetGameMgr::updateHidSync",     0x001BF9B0U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+    {"dNetGameMgr::isNetActive",       0x001BF6B0U, {0xE59F0004U, 0xE5900000U, 0xEA0B591EU, 0x005EEF50U}},
+    {"dNetGameMgr::isClient",          0x001C54D0U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+    {"dNetGameMgr::isState50",         0x001C54F0U, {0xE59F0004U, 0xE5900000U, 0xEA0B4226U, 0x005EEF50U}},
+    {"dNetGameMgr::isSyncReady",       0x001BF7B8U, {0xE59F0004U, 0xE5900000U, 0xEA0B5927U, 0x005EEF50U}},
+    {"dNetGameMgr::hasError",          0x001C54C0U, {0xE59F0004U, 0xE5900000U, 0xEA0B42A4U, 0x005EEF38U}},
+    {"dNetGameMgr::requestDisconnect", 0x001BF83CU, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+    {"dNetGameMgr::getP1Packet",       0x001BF7A4U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163DU}},
+    {"dNetGameMgr::getP2Packet",       0x001BF790U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001642U}},
+    {"dNetGameData::packLocalPacket",  0x001C5124U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+    {"PadMgr::updateSyncedPads",       0x001C7654U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+    {"PadMgr::updateSyncedTouch",      0x001C794CU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+    {"PlayerInputMgr::updatePlayer",   0x0041A364U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+    {"PlayerInputMgr::mapButtons",     0x0041A268U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+    {"PlayerMgr::createPlayers",       0x0044DFC4U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+    {"PlayerMgr::placePlayers",        0x0044DB48U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+    {"PlayerMgr::registerPlayer",      0x0044D9D8U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+    {"PlayerMgr::unregisterPlayer",    0x0044DA14U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+    {"PlayerObject::onPopBubble",      0x00272360U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+    {"PlayerObject::onEnterBubble",    0x00272478U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+    {"ScCourse::create",               0x0042AF78U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+    {"ScCourse::createHud",            0x0042A310U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1FU}},
+    {"GameInfo::getActivePlayerCount", 0x004AD3A0U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+    {"SceneBase::preCreate",           0x00483CE0U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBAU, 0xE3500000U}},
+}};
+
+// Additional verified signatures for scene exit, World Map course entry,
+// BubbleIcon, and Title Co-op entry / state table / ModeSelect close (total: 37).
+inline constexpr std::array<OpcodeSig4, 8U> kEurV0CoopExtraSignatures{{
+    {"SceneBase::preDelete",              0x00483D88U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
+    {"CourseSelectEnterCourse",           0x002B4410U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+    {"BubbleIcon_00::execute",            0x00354E80U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
+    {"ScTitleMenu::enterMatching",        0x0024A694U, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+    {"ScTitleMenu::enterMatching_table",  0x00580D58U, {0x0024A954U, 0x00000000U, 0x0024A690U, 0x00000000U}},
+    {"ScTitleMenu::enterMatching_begin",  0x0024A954U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+    {"TitleModeLayout::tickOutAnim",      0x00362FF8U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+    {"StateMgr::getCurrentStateId",       0x00485118U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+}};
+
+enum class CoopSigProbe : uint8_t {
+    Unreadable = 0,
+    Mismatch   = 1,
+    Matched    = 2,
+};
+
+[[nodiscard]] constexpr bool IsEurV0ImmutableAddr(uint32_t addr) noexcept {
+    if ((addr & 3U) != 0U) {
+        return false;
+    }
+    const bool inText   = (addr >= kEurTextStart && addr <= kEurTextEnd - 16U);
+    const bool inRodata = (addr >= kEurRodataStart && addr <= kEurRodataEnd - 16U);
+    return inText || inRodata;
+}
+
+template <typename Memory>
+[[nodiscard]] inline bool VerifyOpcodeSig4(const Memory& mem, const OpcodeSig4& sig) noexcept {
+    for (size_t i = 0U; i < sig.Words.size(); ++i) {
+        uint32_t actual = 0U;
+        if (!mem.Read32(sig.Addr + static_cast<uint32_t>(i * 4U), &actual) ||
+            actual != sig.Words[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <typename Memory>
+[[nodiscard]] inline bool VerifyAllEurV0CoopSignatures(const Memory& mem) noexcept {
+    for (const auto& sig : kEurV0CoopSignatures) {
+        if (!VerifyOpcodeSig4(mem, sig)) {
+            return false;
+        }
+    }
+    for (const auto& sig : kEurV0CoopExtraSignatures) {
+        if (!VerifyOpcodeSig4(mem, sig)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 33
+// EUR v0 signatures. Accepts our own synthetic hook PCs in the two patched
+// .rodata vtable slots so savestates restored mid-co-op re-verify cleanly.
+template <typename Memory>
+[[nodiscard]] inline CoopSigProbe ProbeEurV0CoopSignatures(const Memory& mem) noexcept {
+    bool anyNonZero = false;
+    bool allMatch = true;
+    const auto checkSig = [&](const OpcodeSig4& sig) noexcept -> bool {
+        for (size_t i = 0U; i < sig.Words.size(); ++i) {
+            const uint32_t addr = sig.Addr + static_cast<uint32_t>(i * 4U);
+            uint32_t actual = 0U;
+            if (!mem.Read32(addr, &actual)) {
+                return false;
+            }
+            if (actual != 0U) {
+                anyNonZero = true;
+            }
+            bool wordMatches = (actual == sig.Words[i]);
+            if (!wordMatches) {
+                if (addr == kEurV0CoopAddresses.RootTaskCalcVtableSlot &&
+                    actual == kCoopMainLoopPreHookPc) {
+                    wordMatches = true;
+                } else if (addr == kEurV0CoopAddresses.WipeMgrCalcVtableSlot &&
+                           actual == kCoopMidFramePreHookPc) {
+                    wordMatches = true;
+                } else if (addr == kEurV0CoopAddresses.TitleMatchBeginSlot &&
+                           actual == kCoopTitleMatchBeginPc) {
+                    wordMatches = true;
+                } else if (addr == kEurV0CoopAddresses.TitleMatchExecSlot &&
+                           actual == kCoopTitleMatchExecPc) {
+                    wordMatches = true;
+                }
+            }
+            if (!wordMatches) {
+                allMatch = false;
+            }
+        }
+        return true;
+    };
+
+    for (const auto& sig : kEurV0CoopSignatures) {
+        if (!checkSig(sig)) {
+            return CoopSigProbe::Unreadable;
+        }
+    }
+    for (const auto& sig : kEurV0CoopExtraSignatures) {
+        if (!checkSig(sig)) {
+            return CoopSigProbe::Unreadable;
+        }
+    }
+    if (!anyNonZero) {
+        return CoopSigProbe::Unreadable;
+    }
+    return allMatch ? CoopSigProbe::Matched : CoopSigProbe::Mismatch;
+}
+
+// Native 20-byte NSMB2 SyncedPad layout at 0x0069C7B0 (P1) and 0x0069C7C4 (P2).
+struct Nsmb2SyncedPad {
+    float StickX = 0.0F;
+    float StickY = 0.0F;
+    uint32_t Hold = 0U;
+    uint32_t Trig = 0U;
+    uint32_t Release = 0U;
+};
+static_assert(sizeof(Nsmb2SyncedPad) == 20U, "Nsmb2SyncedPad must match 20-byte guest layout");
+
+// Per-player translated controller state ready to inject into NSMB2.
+struct Nsmb2CoopControllerState {
+    bool Joined = false;
+    bool Connected = false;
+    uint32_t PrevHold = 0U;
+    Nsmb2SyncedPad Pad{};
+    uint8_t TriggerReserveItem = 0U; // Written to Packet[4] (PlayerInput bit 0x80)
+    uint8_t TriggerBubble = 0U;      // Written to Packet[5] (PlayerInput bit 0x100)
+};
+
+// Exact HID -> sead::Controller bit translation table verified from 0x001C7720..0x001C7874.
+struct HidBitMapping {
+    uint32_t HidBit;
+    uint32_t SeadBit;
+};
+
+inline constexpr std::array<HidBitMapping, 19U> kHidToSeadBits{{
+    {1U << 0U,  0x00000001U}, // A
+    {1U << 1U,  0x00000002U}, // B
+    {1U << 2U,  0x00001000U}, // Select
+    {1U << 3U,  0x00000800U}, // Start
+    {1U << 4U,  0x00080000U}, // D-Pad Right
+    {1U << 5U,  0x00040000U}, // D-Pad Left
+    {1U << 6U,  0x00010000U}, // D-Pad Up
+    {1U << 7U,  0x00020000U}, // D-Pad Down
+    {1U << 8U,  0x00004000U}, // R
+    {1U << 9U,  0x00002000U}, // L
+    {1U << 10U, 0x00000008U}, // X
+    {1U << 11U, 0x00000010U}, // Y
+    {1U << 12U, 0x00000080U}, // Ext/Bit12
+    {1U << 14U, 0x00002000U}, // ZL -> L
+    {1U << 15U, 0x00004000U}, // ZR -> R
+    {1U << 28U, 0x00800000U}, // Circle Pad Right
+    {1U << 29U, 0x00400000U}, // Circle Pad Left
+    {1U << 30U, 0x00100000U}, // Circle Pad Up
+    {1U << 31U, 0x00200000U}, // Circle Pad Down
+}};
+
+inline constexpr float kCirclePadInnerDeadzone = 40.0F;
+inline constexpr float kCirclePadOuterRadius   = 145.0F;
+
+[[nodiscard]] constexpr uint32_t HidToSeadControllerBits(uint32_t hidButtons) noexcept {
+    uint32_t out = 0U;
+    for (const auto& m : kHidToSeadBits) {
+        if ((hidButtons & m.HidBit) != 0U) {
+            out |= m.SeadBit;
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] constexpr bool DetectChordRisingEdge(uint32_t hold, uint32_t trig,
+                                                   uint32_t chordMask) noexcept {
+    return chordMask != 0U && (hold & chordMask) == chordMask && (trig & chordMask) != 0U;
+}
+
+inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
+                                         bool joined,
+                                         bool connected,
+                                         uint32_t hidButtons,
+                                         int16_t circlePadX,
+                                         int16_t circlePadY,
+                                         bool reserveItemTrigger,
+                                         bool bubbleTrigger) noexcept {
+    dst.Joined = joined;
+    dst.Connected = connected;
+    uint32_t hold = 0U;
+    float sx = 0.0F;
+    float sy = 0.0F;
+    if (joined && connected) {
+        hold = HidToSeadControllerBits(hidButtons);
+        const float fx = static_cast<float>(circlePadX);
+        const float fy = static_cast<float>(circlePadY);
+        const float len = std::sqrt(fx * fx + fy * fy);
+        if (len > kCirclePadInnerDeadzone) {
+            const float clipped = len < kCirclePadOuterRadius ? len : kCirclePadOuterRadius;
+            const float mag = (clipped - kCirclePadInnerDeadzone) /
+                              (kCirclePadOuterRadius - kCirclePadInnerDeadzone);
+            sx = (fx / len) * mag;
+            sy = (fy / len) * mag;
+        }
+        dst.TriggerReserveItem = reserveItemTrigger ? 1U : 0U;
+        dst.TriggerBubble = bubbleTrigger ? 1U : 0U;
+    } else {
+        dst.TriggerReserveItem = 0U;
+        dst.TriggerBubble = 0U;
+    }
+    dst.Pad.StickX = sx;
+    dst.Pad.StickY = sy;
+    dst.Pad.Hold = hold;
+    dst.Pad.Trig = hold & ~dst.PrevHold;
+    dst.Pad.Release = ~hold & dst.PrevHold;
+    dst.PrevHold = hold;
+}
+
+// Pure state-machine transition helper for Hook 1 (RootTask::calc pre-hook).
+// Advances NSMB2's dNetGameMgr::mState across scene-exit/entry and disconnect
+// barriers in 1 frame with zero nwm::UDS / nn::pia calls.
+[[nodiscard]] constexpr uint32_t AdvanceBypassedNetState(uint32_t currentState,
+                                                         bool wantCoopActive,
+                                                         Nsmb2SceneId sceneId) noexcept {
+    // Handle explicit game-initiated teardown (Quit to Title, Game Over, Credits).
+    if (currentState == kNetStateDisconnectHost ||
+        currentState == kNetStateDisconnectClient ||
+        currentState == kNetStateDisconnectForce) {
+        return kNetStateSolo;
+    }
+    // SceneBase::preDelete paused HidSync (50 -> 32) -> immediately complete pause (37).
+    if (currentState == kNetStatePauseSyncReq) {
+        return kNetStateSyncPaused;
+    }
+    // SceneBase::preCreate resumed HidSync (37 -> 39) -> immediately resume active (50).
+    if (currentState == kNetStateResumeSyncReq) {
+        return kNetStateCoopActive;
+    }
+    // Never mutate mState while mid-course (wait until next menu/World Map transition).
+    if (sceneId == Nsmb2SceneId::Course || sceneId == Nsmb2SceneId::CourseIn) {
+        return currentState;
+    }
+    // On safe lobby/map scenes (TitleMenu / CourseSelect), reflect P2 join state.
+    if (sceneId == Nsmb2SceneId::TitleMenu || sceneId == Nsmb2SceneId::CourseSelect) {
+        if (wantCoopActive && currentState == kNetStateSolo) {
+            return kNetStateCoopActive;
+        }
+        if (!wantCoopActive && currentState == kNetStateCoopActive) {
+            return kNetStateSolo;
+        }
+    }
+    return currentState;
+}
+
+// Compile-time invariants: all 33 signature addresses strictly immutable,
+// aligned, and pairwise distinct.
+static_assert([]() constexpr {
+    for (size_t i = 0U; i < kEurV0CoopSignatures.size(); ++i) {
+        if (!IsEurV0ImmutableAddr(kEurV0CoopSignatures[i].Addr)) {
+            return false;
+        }
+        for (size_t j = i + 1U; j < kEurV0CoopSignatures.size(); ++j) {
+            if (kEurV0CoopSignatures[i].Addr == kEurV0CoopSignatures[j].Addr) {
+                return false;
+            }
+        }
+    }
+    for (size_t i = 0U; i < kEurV0CoopExtraSignatures.size(); ++i) {
+        if (!IsEurV0ImmutableAddr(kEurV0CoopExtraSignatures[i].Addr)) {
+            return false;
+        }
+        for (size_t j = 0U; j < kEurV0CoopSignatures.size(); ++j) {
+            if (kEurV0CoopExtraSignatures[i].Addr == kEurV0CoopSignatures[j].Addr) {
+                return false;
+            }
+        }
+    }
+    return true;
+}(), "All NSMB2 co-op signatures must target distinct, aligned immutable addresses");
+
+} // namespace nsmb2_coop
+} // namespace StarboardTitle
