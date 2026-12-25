@@ -18,8 +18,21 @@ Nsmb2RuntimeHooks& RuntimeHooks() noexcept {
     return hooks;
 }
 
+std::atomic<bool>& P1ZrHeld() noexcept {
+    static std::atomic<bool> held{false};
+    return held;
+}
+
+bool ReadNsmb2P1ZrHeld(void*) noexcept {
+    return P1ZrHeld().load(std::memory_order_acquire);
+}
+
 Nsmb2CoopHooks& CoopHooks() noexcept {
-    static Nsmb2CoopHooks hooks;
+    static Nsmb2CoopHooks hooks = [] {
+        Nsmb2CoopHooks h;
+        h.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
+        return h;
+    }();
     return hooks;
 }
 
@@ -70,7 +83,13 @@ Nsmb2NsmbudOverlay& NsmbudOverlay() noexcept {
 
 StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const StarboardCtr::TitleOverlayInput& input) noexcept {
-    return NsmbudOverlay().HandleInput(input, LoadNsmb2UiGuestSnapshot());
+    const auto res = NsmbudOverlay().HandleInput(input, LoadNsmb2UiGuestSnapshot());
+    const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
+    const bool zrHeld = !input.Blocked && !input.SettingsMenuOpen &&
+                        (res.SwallowButtons & StarboardCtr::TitleOverlayButton::R) == 0U &&
+                        (heldButtons & StarboardCtr::TitleOverlayButton::ZR) != 0U;
+    P1ZrHeld().store(zrHeld, std::memory_order_release);
+    return res;
 }
 
 void Nsmb2OverlayDraw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept {
@@ -88,6 +107,7 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
 void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
+    P1ZrHeld().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
 }
 
@@ -156,12 +176,14 @@ void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
+    P1ZrHeld().store(false, std::memory_order_release);
 }
 
 void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    P1ZrHeld().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -174,6 +196,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    P1ZrHeld().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }

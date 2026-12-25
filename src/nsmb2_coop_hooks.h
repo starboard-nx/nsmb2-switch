@@ -83,9 +83,14 @@ class Nsmb2CoopHooks {
     };
 
     using Port1SourceFn = StarboardCtr::CoopPortInput (*)(void* context) noexcept;
+    using P1ZrSourceFn = bool (*)(void* context) noexcept;
 
     [[nodiscard]] static StarboardCtr::CoopPortInput DefaultPort1Source(void* /*context*/) noexcept {
         return StarboardCtr::ReadCoopPort(1U);
+    }
+
+    [[nodiscard]] static bool DefaultP1ZrSource(void* /*context*/) noexcept {
+        return false;
     }
 
     Nsmb2CoopHooks() noexcept = default;
@@ -110,6 +115,11 @@ class Nsmb2CoopHooks {
     void SetPort1Source(Port1SourceFn fn, void* context) noexcept {
         mPort1Source = (fn != nullptr) ? fn : &DefaultPort1Source;
         mPort1Context = context;
+    }
+
+    void SetP1ZrSource(P1ZrSourceFn fn, void* context) noexcept {
+        mP1ZrSource = (fn != nullptr) ? fn : &DefaultP1ZrSource;
+        mP1ZrContext = context;
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {
@@ -165,6 +175,7 @@ class Nsmb2CoopHooks {
         mP2ChordLatched = false;
         mP1GroundSpinJumpHeld = false;
         mP2GroundSpinJumpHeld = false;
+        mPrevP1ZrHeld = false;
         mGuestCoopActive = false;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
@@ -627,7 +638,10 @@ class Nsmb2CoopHooks {
             return kAddr.WipeMgrCalcOrigPc;
         }
 
-        // 1P Solo fast-path: NSMBUD intuitive L/R/ZR Spin Jump & Mid-Air Twirl!
+        // 1P Solo fast-path: NSMBUD 1:1 ZR -> R mirroring (Course & World Map)
+        // plus intuitive L/R/ZR Spin Jump & Mid-Air Twirl in ScCourse!
+        //   - Physical Switch L/R/ZL/ZR stay 1:1 (ZlZrAsShoulders = false).
+        //   - ZR mirrors 1:1 into kSeadBtnR (World Next on Map, Spin Jump in Course).
         //   - NEVER hijack L/R to drop Reserve Item (ZL handles Reserve Item!).
         //   - In ScCourse: when L or R (or mirrored ZR) is pressed on the ground
         //     (|vy| <= 0.05), add native Jump alongside L/R so pressing L/R/ZR
@@ -636,26 +650,42 @@ class Nsmb2CoopHooks {
         //     without interfering with Raccoon flutter!
         if (!mPendingMidFrameSync) {
             uint16_t rawSceneId = 0U;
-            if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId) &&
-                static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId) ==
-                    nsmb2_coop::Nsmb2SceneId::Course) {
-                nsmb2_coop::Nsmb2SyncedPad p1Pad{};
-                if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
-                    const bool lrHeld = (p1Pad.Hold & nsmb2_coop::kSeadBubbleChord) != 0U;
-                    const bool lrTrig = (p1Pad.Trig & nsmb2_coop::kSeadBubbleChord) != 0U;
-                    if (lrTrig && IsPlayerGrounded(mem, 0U)) {
-                        mP1GroundSpinJumpHeld = true;
-                        p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
-                        p1Pad.Trig |= nsmb2_coop::kSeadBtnA;
-                        WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
-                    } else if (mP1GroundSpinJumpHeld && lrHeld) {
-                        p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
-                        WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
-                    } else {
-                        mP1GroundSpinJumpHeld = false;
+            if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId)) {
+                const auto scene = static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId);
+                const bool allowZrMirror =
+                    (scene == nsmb2_coop::Nsmb2SceneId::Course ||
+                     scene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
+                if (allowZrMirror) {
+                    nsmb2_coop::Nsmb2SyncedPad p1Pad{};
+                    if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
+                        bool modified = MirrorP1ZrIntoPad(p1Pad, true);
+                        if (scene == nsmb2_coop::Nsmb2SceneId::Course) {
+                            const bool lrHeld = (p1Pad.Hold & nsmb2_coop::kSeadBubbleChord) != 0U;
+                            const bool lrTrig = (p1Pad.Trig & nsmb2_coop::kSeadBubbleChord) != 0U;
+                            if (lrTrig && IsPlayerGrounded(mem, 0U)) {
+                                mP1GroundSpinJumpHeld = true;
+                                p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
+                                p1Pad.Trig |= nsmb2_coop::kSeadBtnA;
+                                modified = true;
+                            } else if (mP1GroundSpinJumpHeld && lrHeld) {
+                                p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
+                                modified = true;
+                            } else {
+                                mP1GroundSpinJumpHeld = false;
+                            }
+                        } else {
+                            mP1GroundSpinJumpHeld = false;
+                        }
+                        if (modified) {
+                            WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                        }
                     }
+                } else {
+                    mPrevP1ZrHeld = false;
+                    mP1GroundSpinJumpHeld = false;
                 }
             } else {
+                mPrevP1ZrHeld = false;
                 mP1GroundSpinJumpHeld = false;
             }
             return kAddr.WipeMgrCalcOrigPc;
@@ -674,16 +704,23 @@ class Nsmb2CoopHooks {
         (void)mem.Write8(netMgr + Off::kNetMgrHidSyncState, nsmb2_coop::kHidSyncStateReady);
         ++mStats.MidFrameSyncs;
 
-        const bool inCourse =
-            (static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
-             nsmb2_coop::Nsmb2SceneId::Course);
+        const auto curScene = static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId);
+        const bool inCourse = (curScene == nsmb2_coop::Nsmb2SceneId::Course);
+        const bool allowP1Zr = inCourse || (curScene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
 
-        // 2. Inspect P1 SyncedPad[0] for L+R Bubble chord and NSMBUD L/R/ZR Spin Jump
-        //    (P1 Reserve Item is handled cleanly by ZL in Nsmb2NsmbudOverlay).
+        // 2. Inspect P1 SyncedPad[0] for live ZR->R mirroring, L+R Bubble chord,
+        //    and NSMBUD L/R/ZR Spin Jump (P1 Reserve Item is handled cleanly by ZL
+        //    in Nsmb2NsmbudOverlay).
         bool p1Bubble = false;
         bool p1Reserve = false;
         nsmb2_coop::Nsmb2SyncedPad p1Pad{};
         const bool haveP1Pad = ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad);
+        bool p1PadDirty = false;
+        if (haveP1Pad) {
+            p1PadDirty = MirrorP1ZrIntoPad(p1Pad, allowP1Zr);
+        } else {
+            mPrevP1ZrHeld = false;
+        }
         if (haveP1Pad && inCourse) {
             if (nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
                                                   nsmb2_coop::kSeadBubbleChord)) {
@@ -694,7 +731,7 @@ class Nsmb2CoopHooks {
                 // Suppress L/R spin/camera wobble on the exact bubble-trigger frame.
                 p1Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
                 p1Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
-                WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                p1PadDirty = true;
             } else if ((p1Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
                 mP1ChordLatched = false;
                 mP1GroundSpinJumpHeld = false;
@@ -704,25 +741,32 @@ class Nsmb2CoopHooks {
                     mP1GroundSpinJumpHeld = true;
                     p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
                     p1Pad.Trig |= nsmb2_coop::kSeadBtnA;
-                    WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                    p1PadDirty = true;
                 } else if (mP1GroundSpinJumpHeld) {
                     p1Pad.Hold |= nsmb2_coop::kSeadBtnA;
-                    WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                    p1PadDirty = true;
                 }
             }
         } else {
             mP1ChordLatched = false;
             mP1GroundSpinJumpHeld = false;
         }
+        if (haveP1Pad && p1PadDirty) {
+            WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+        }
 
         // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1].
         //    Mirror P2 ZR (HID bit 15) -> R for NSMBUD Spin Jump while keeping
-        //    P2 ZL (HID bit 14) dedicated to P2 Reserve Item drop!
+        //    P2 ZL (HID bit 14) strictly dedicated to P2 Reserve Item drop in-course
+        //    (stripping kHidKeyZl so ZL never triggers kSeadBtnL Spin Jump!).
         constexpr uint32_t kHidKeyZl = 1U << 14U;
         constexpr uint32_t kHidKeyZr = 1U << 15U;
         constexpr uint32_t kHidKeyR = 1U << 8U;
         uint32_t p2RawHid = mLastPort1.GuestButtons | mLastPort1.TapLatchedButtons;
         const bool p2ZlHeld = (p2RawHid & kHidKeyZl) != 0U;
+        if (inCourse) {
+            p2RawHid &= ~kHidKeyZl;
+        }
         if ((p2RawHid & kHidKeyZr) != 0U) {
             p2RawHid |= kHidKeyR;
         }
@@ -883,6 +927,30 @@ class Nsmb2CoopHooks {
         return mPackChain.Finish(r, true);
     }
 
+    [[nodiscard]] bool MirrorP1ZrIntoPad(nsmb2_coop::Nsmb2SyncedPad& pad,
+                                         bool allowMirror) noexcept {
+        if (!allowMirror) {
+            mPrevP1ZrHeld = false;
+            return false;
+        }
+        const bool zrHeld = (mP1ZrSource != nullptr) ? mP1ZrSource(mP1ZrContext) : false;
+        const bool wasHeld = mPrevP1ZrHeld;
+        mPrevP1ZrHeld = zrHeld;
+        if (zrHeld) {
+            const uint32_t origHold = pad.Hold;
+            pad.Hold |= nsmb2_coop::kSeadBtnR;
+            if (!wasHeld && (origHold & nsmb2_coop::kSeadBtnR) == 0U) {
+                pad.Trig |= nsmb2_coop::kSeadBtnR;
+            }
+            return true;
+        }
+        if (wasHeld && (pad.Hold & nsmb2_coop::kSeadBtnR) == 0U) {
+            pad.Release |= nsmb2_coop::kSeadBtnR;
+            return true;
+        }
+        return false;
+    }
+
     template <typename Memory>
     [[nodiscard]] static bool IsPlayerGrounded(const Memory& mem, uint32_t playerIdx) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
@@ -921,8 +989,11 @@ class Nsmb2CoopHooks {
     bool mP2ChordLatched = false;
     bool mP1GroundSpinJumpHeld = false;
     bool mP2GroundSpinJumpHeld = false;
+    bool mPrevP1ZrHeld = false;
     Port1SourceFn mPort1Source = &DefaultPort1Source;
     void* mPort1Context = nullptr;
+    P1ZrSourceFn mP1ZrSource = &DefaultP1ZrSource;
+    void* mP1ZrContext = nullptr;
     StarboardCtr::CoopPortInput mLastPort1{};
     nsmb2_coop::Nsmb2CoopControllerState mP2State{};
     starboard::coop::GuestCallChain mPackChain{};

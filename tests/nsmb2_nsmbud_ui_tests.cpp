@@ -222,6 +222,8 @@ void TestProfileInvariants() {
 
     // 1. Boot hijack removed (fixes tiny boot prompts, greyed Title, black box on Peach's Castle).
     Require(!p.BottomScreenAutoHideAfterBoot, "BottomScreenAutoHideAfterBoot must be false");
+    Require(!p.ZlZrAsShoulders,
+            "Wave 8: ZlZrAsShoulders must be false so Switch L/R and ZL/ZR map 1:1 by label (no L<->ZL swap)");
     Require(p.BottomScreenOverlayMinBootDraws == 0xFFFFFFFFU,
             "Legacy boot auto-open must stay disabled so LowerAutoModeRules + SuppressAutoModal govern Frame 1");
     Require(!Sm3dlNativeGame::CtrBootOverlayPhaseActive(p, false),
@@ -278,9 +280,10 @@ void TestProfileInvariants() {
     Require(std::fabs(23.8F * score.Scale - 22.4F * timer.Scale) <= 0.15F,
             "Wave 6: Score and Timer must have identical visual digit height");
 
-    // 4. USER-015 & Wave 6: ZlZrAsShoulders=true mirrors ZR -> R for Spin Jump
-    //    while CourseHud swallows ZL before mirroring for dedicated Reserve Item!
-    Require(p.ZlZrAsShoulders, "ZlZrAsShoulders must be true so ZR mirrors to R for Spin Jump");
+    // 4. USER-015 & Wave 8: ZlZrAsShoulders=false keeps Switch L/R and ZL/ZR 1:1
+    //    by label (fixing physical L<->ZL swap & 2P L+R Bubble) while OnMidFramePre
+    //    mirrors live ZR -> kSeadBtnR for Spin Jump & World Next!
+    Require(!p.ZlZrAsShoulders, "ZlZrAsShoulders must be false so Switch L/R and ZL/ZR map 1:1 by label");
 
     // 5. Fallback Title Menu never greys out the screen.
     Require(kNsmb2UndimmedTitleFallbackLayout.DimAlphaScale == 0.0F,
@@ -721,6 +724,166 @@ void TestOverlayModesAndRendering() {
         in.Held = 0U;
         const auto releaseRes = ov.HandleInput(in, snap);
         Require(!releaseRes.GuestTouch, "Releasing ZL immediately stops GuestTouch (zero timers)");
+
+        // 7. Wave 8: Symmetric 0-frame Pause-Open & Pause-Resume lockstep!
+        //    Entering CoursePause from CourseHud keeps DrawCourseHud on frame 0
+        //    (matching CtrWidescreenFilter's 1-frame HideHud pipeline) and switches
+        //    to DrawPauseCard on frame 1; resuming back holds frame 0 and draws
+        //    CourseHud on frame 1 so every HUD piece hides & returns together!
+        snap.CourseIs2P = false;
+        snap.CourseStarCoinsMask = 0x00U;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud, "Steady CourseHud before Pause Open");
+
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        snap.CommonWindowLayoutType = 2U;
+        const auto openF0 = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePause && openF0.HideHud,
+                "Pause Open frame 0 sets HideHud");
+        RecordingCanvas pauseOpenF0(1920.0F, 1080.0F);
+        ov.Draw(pauseOpenF0, 7.0);
+        Require(pauseOpenF0.Circles == 6 && pauseOpenF0.Glyphs == 1 && pauseOpenF0.Texts.empty(),
+                "Wave 8: Pause Open frame 0 must keep CourseHud chrome intact for 0-frame lockstep");
+
+        (void)ov.HandleInput(in, snap); // frame 1 in CoursePause
+        RecordingCanvas pauseOpenF1(1920.0F, 1080.0F);
+        ov.Draw(pauseOpenF1, 7.02);
+        Require(pauseOpenF1.Circles == 0 && pauseOpenF1.Texts.size() == 2U,
+                "Wave 8: Pause Open frame 1 switches cleanly to Pause card");
+
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        (void)ov.HandleInput(in, snap); // frame 0 back in CourseHud
+        RecordingCanvas resumeF0(1920.0F, 1080.0F);
+        ov.Draw(resumeF0, 7.04);
+        Require(resumeF0.Circles == 0 && resumeF0.Glyphs == 0,
+                "Wave 8: Pause Resume frame 0 holds CourseHud chrome for 0-frame lockstep");
+        (void)ov.HandleInput(in, snap); // frame 1 back in CourseHud
+        RecordingCanvas resumeF1(1920.0F, 1080.0F);
+        ov.Draw(resumeF1, 7.06);
+        Require(resumeF1.Circles == 6 && resumeF1.Glyphs == 1,
+                "Wave 8: Pause Resume frame 1 restores all CourseHud chrome together");
+
+        // 8. Wave 8: WipeMgr::sTop / sBottom iris/circle/fade wipes suppress both
+        //    WorldMapHud and CourseHud via CutsceneClean (zero HUD floating on black wipe!).
+        {
+            const auto& a = kNsmb2UiAddrsEurV0;
+            constexpr uint32_t kTopWipeMgr = 0x08800000U;
+            constexpr uint32_t kTopFader0 = 0x08800100U;
+            MockMemory wipeMem;
+            wipeMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                            static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+            wipeMem.Write32(a.WipeMgrTopInstance, kTopWipeMgr);
+            wipeMem.Write32(kTopWipeMgr + Nsmb2UiOffsets::kWipeMgrFader0Off, kTopFader0);
+            wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 2U); // FadingIn / IrisOpen
+            const auto wipingSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            Require(wipingSnap.TopWipeActive && !wipingSnap.BottomWipeActive,
+                    "ReadNsmb2UiGuestSnapshot must detect active WipeMgr::sTop fader state < 3");
+            const auto wipeMapRes = ov.HandleInput(in, wipingSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && wipeMapRes.SuppressAutoModal,
+                    "Active World Map iris wipe must suppress WorldMapHud & raw lower modal");
+
+            wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 3U); // Open/Idle
+            const auto clearSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            Require(!clearSnap.TopWipeActive, "Fader state 3 (Open/Idle) clears TopWipeActive");
+            (void)ov.HandleInput(in, clearSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                    "Once wipe completes (state 3), WorldMapHud appears cleanly");
+
+            wipeMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                            static_cast<uint16_t>(Nsmb2SceneId::Course));
+            wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 3U); // Open/Idle
+            auto courseOpenSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            courseOpenSnap.CourseStarCoinsValid = true;
+            in.LowerHudPresent = true;
+            (void)ov.HandleInput(in, courseOpenSnap);
+            (void)ov.HandleInput(in, courseOpenSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud,
+                    "In-course open state (fader 3) shows CourseHud cleanly");
+
+            wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 0U); // FadingOut (pipe/death/exit)
+            auto courseWipeSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            courseWipeSnap.CourseStarCoinsValid = true;
+            Require(courseWipeSnap.TopWipeActive, "Fader state 0 (FadingOut) sets TopWipeActive");
+            const auto cw0 = ov.HandleInput(in, courseWipeSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && cw0.HideHud && cw0.SuppressAutoModal,
+                    "In-course pipe/death/exit wipe must suppress CourseHud AND set HideHud=true in lockstep");
+            // Frame 0 of CourseHud -> CutsceneClean holds CourseHud chrome for 1 frame to match HideHud latency.
+            RecordingCanvas wipeCanvas0(1280.0F, 720.0F);
+            ov.Draw(wipeCanvas0, 2.0);
+            Require(wipeCanvas0.Circles == 6U,
+                    "Frame 0 of CourseHud->CutsceneClean holds Star Coin chrome in 0-frame lockstep with HideHud");
+            // Frame 1 of CutsceneClean hides overlay chrome completely while native HUD is hidden.
+            (void)ov.HandleInput(in, courseWipeSnap);
+            RecordingCanvas wipeCanvas1(1280.0F, 720.0F);
+            ov.Draw(wipeCanvas1, 2.02);
+            Require(!ov.Visible() && wipeCanvas1.Circles == 0U && wipeCanvas1.FillRects == 0U,
+                    "Frame 1+ of in-course iris wipe draws zero overlay chrome");
+            // When iris wipe opens back to CourseHud, frame 0 holds chrome for 1 frame, frame 1 draws it.
+            (void)ov.HandleInput(in, courseOpenSnap);
+            RecordingCanvas wipeResume0(1280.0F, 720.0F);
+            ov.Draw(wipeResume0, 2.04);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && wipeResume0.Circles == 0U,
+                    "Frame 0 of CutsceneClean->CourseHud holds chrome in lockstep with HideHud clear");
+            (void)ov.HandleInput(in, courseOpenSnap);
+            RecordingCanvas wipeResume1(1280.0F, 720.0F);
+            ov.Draw(wipeResume1, 2.06);
+            Require(wipeResume1.Circles == 6U,
+                    "Frame 1 of CutsceneClean->CourseHud draws CourseHud chrome cleanly");
+
+            // PauseTop_00 exit lockstep: when CommonWindowA closes while PauseTop_00
+            // is still fading out (Closing), keep CutsceneClean + HideHud=true until
+            // PauseTop_00 reaches Hidden so gameplay HUD never collides with PAUSE!
+            wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 3U); // Clear wipe
+            constexpr uint32_t kPauseMgr = 0x08605000U;
+            constexpr uint32_t kPauseTop = 0x08606000U;
+            constexpr uint32_t kPauseTopStateObj = 0x08606400U;
+            wipeMem.Write32(a.CoursePauseMgrInstance, kPauseMgr);
+            wipeMem.Write32(kPauseMgr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kPauseTop);
+            wipeMem.Write32(kPauseTop + Nsmb2UiOffsets::kStateMgrCurrentState, kPauseTopStateObj);
+            wipeMem.Write32(kPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdClosing);
+            auto pauseTopClosingSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            pauseTopClosingSnap.CourseStarCoinsValid = true;
+            Require(pauseTopClosingSnap.CoursePauseTopState == Nsmb2PanelLifecycle::Closing,
+                    "ReadNsmb2UiGuestSnapshot must read PauseTop_00 Closing state via CoursePauseMgr+0x40");
+            const auto ptCloseRes = ov.HandleInput(in, pauseTopClosingSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && ptCloseRes.HideHud,
+                    "PauseTop_00 fade-out must keep HideHud=true until PAUSE banner finishes closing");
+
+            wipeMem.Write32(kPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdHidden);
+            auto pauseTopDoneSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            pauseTopDoneSnap.CourseStarCoinsValid = true;
+            Require(pauseTopDoneSnap.CoursePauseTopState == Nsmb2PanelLifecycle::Hidden,
+                    "PauseTop_00 State_Hidden clears CoursePauseTopState");
+            const auto ptDone0 = ov.HandleInput(in, pauseTopDoneSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !ptDone0.HideHud,
+                    "CourseHud returns cleanly once PauseTop_00 reaches Hidden");
+            RecordingCanvas ptResume0(1280.0F, 720.0F);
+            ov.Draw(ptResume0, 2.08);
+            Require(ptResume0.Circles == 0U,
+                    "Frame 0 after PauseTop_00 Hidden holds chrome in 0-frame lockstep with HideHud clear");
+            (void)ov.HandleInput(in, pauseTopDoneSnap);
+            RecordingCanvas ptResume1(1280.0F, 720.0F);
+            ov.Draw(ptResume1, 2.10);
+            Require(ptResume1.Circles == 6U,
+                    "Frame 1 after PauseTop_00 Hidden draws full CourseHud chrome cleanly");
+
+            // Settings modal background HUD preservation: CourseHud stays visible
+            // behind Settings (dimmed cleanly under the Settings scrim) while
+            // swallowing ZERO buttons and emitting ZERO GuestTouch.
+            auto settingsIn = in;
+            settingsIn.SettingsMenuOpen = true;
+            settingsIn.Blocked = true; // Mirrors sm3dl_native_a32_window_frame.cpp HoldsInput()!
+            settingsIn.Held = StarboardCtr::TitleOverlayButton::ZL;
+            const auto setRes = ov.HandleInput(settingsIn, pauseTopDoneSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                        setRes.SwallowButtons == 0U && !setRes.GuestTouch,
+                    "SettingsMenuOpen keeps CourseHud visible behind Settings without eating input");
+            RecordingCanvas setCanvas(1280.0F, 720.0F);
+            ov.Draw(setCanvas, 2.12);
+            Require(setCanvas.Circles == 6U,
+                    "CourseHud draws intact Star Coin slots & Reserve frame under Settings dim scrim");
+        }
     }
 
     ov.Shutdown();

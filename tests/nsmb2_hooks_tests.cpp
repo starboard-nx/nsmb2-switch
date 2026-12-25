@@ -351,8 +351,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.BottomScreenOverlayMinBootDraws == 0xFFFFFFFFU,
             "legacy boot auto-open must stay disabled from Frame 1");
     Require(profile.StubUnknownServices, "unknown CTR services should auto-stub");
-    Require(profile.ZlZrAsShoulders,
-            "ZlZrAsShoulders=true mirrors ZR -> R for Spin Jump while CourseHud swallows ZL for Reserve Item");
+    Require(!profile.ZlZrAsShoulders,
+            "ZlZrAsShoulders=false keeps Switch L/R and ZL/ZR 1:1 by label while OnMidFramePre mirrors ZR -> R");
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,

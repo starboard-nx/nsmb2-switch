@@ -444,6 +444,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const Nsmb2OverlayMode nextMode = ClassifyMode(
         input, snap, worldMapProbeSeen, courseActiveSeen, mFullWorldMapOpen);
     if (nextMode != mMode) {
+        mPrevHidHud = (mMode == Nsmb2OverlayMode::CoursePause) ||
+                      (mMode == Nsmb2OverlayMode::CutsceneClean && mCutsceneHidesHud);
         mPrevMode = mMode;
         mMode = nextMode;
         mModeFrames = 0U;
@@ -453,10 +455,24 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         ++mModeFrames;
     }
 
+    if (mMode != Nsmb2OverlayMode::CutsceneClean) {
+        mCutsceneHidesHud = false;
+    }
+
     switch (mMode) {
     case Nsmb2OverlayMode::CutsceneClean:
         // Zero black 4:3 box or dim overlay over Peach's Castle / boot transitions!
         res.SuppressAutoModal = true;
+        // During in-course iris/circle/pipe/death wipes OR while PauseTop_00
+        // finishes fading out after CommonWindowA closes, hide all relocated
+        // LowerHud/UpperHud regions in lockstep with our overlay so the native
+        // grey Reserve Item square never floats over a black iris wipe and the
+        // gameplay HUD + TotalCoin ribbon never collide with the PAUSE banner!
+        mCutsceneHidesHud = snap.Valid && snap.Scene == Nsmb2SceneId::Course &&
+                            (snap.TopWipeActive || IsPanelVisible(snap.CoursePauseTopState));
+        if (mCutsceneHidesHud) {
+            res.HideHud = true;
+        }
         break;
 
     case Nsmb2OverlayMode::TitlePlayerSelect:
@@ -477,7 +493,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         }
         // Player-driven handheld touch pass-through: tapping an OG menu button
         // forwards directly to the matching lower-screen button center.
-        if (input.PointerDown) {
+        if (!input.SettingsMenuOpen && input.PointerDown) {
             res.SwallowPointer = true;
             for (size_t i = 0U; i < mHitBoxCount; ++i) {
                 if (mHitBoxes[i].ContainsNorm(input.PointerX, input.PointerY,
@@ -495,7 +511,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Keep the lower screen crisp for our large framed ScreenRegion map card
         // without double-showing Starboard's legacy small corner PiP.
         res.SuppressAutoModal = true;
-        if (input.PointerDown) {
+        if (!input.SettingsMenuOpen && input.PointerDown) {
             const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
@@ -578,7 +594,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // ZL is physically held (ZERO timed/frame-counted injection!).
         // ZR stays unswallowed so ZlZrAsShoulders mirrors ZR -> R (Spin Jump /
         // Mid-Air Twirl) just like New Super Mario Bros. U Deluxe!
-        const bool holdReserve = ((heldButtons & B::ZL) != 0U);
+        const bool holdReserve = !input.SettingsMenuOpen && ((heldButtons & B::ZL) != 0U);
         if (holdReserve) {
             res.SwallowButtons |= B::ZL;
             res.GuestTouch = true;
@@ -609,6 +625,7 @@ bool Nsmb2NsmbudOverlay::Visible() const noexcept {
     case Nsmb2OverlayMode::CourseHud:
         return true;
     case Nsmb2OverlayMode::CutsceneClean:
+        return mPrevMode == Nsmb2OverlayMode::CourseHud && mModeFrames == 0U && mCutsceneHidesHud;
     case Nsmb2OverlayMode::None:
     default:
         return false;
@@ -720,7 +737,23 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
         DrawPauseCard(canvas, seconds, true);
         break;
     case Nsmb2OverlayMode::CoursePause:
-        DrawPauseCard(canvas, seconds, false);
+        // 0-frame pause-open lockstep (exact symmetric mirror of DrawCourseHud's
+        // pause-resume hold): CtrWidescreenFilter applies HideHud=true on the next
+        // presented frame, so keep CourseHud chrome visible on mModeFrames == 0U
+        // so Lives, Star Coins, Coins, Reserve frame/[ZL], Score, and Timer all
+        // vanish together on the exact same frame the Pause card opens.
+        if (mPrevMode == Nsmb2OverlayMode::CourseHud && mModeFrames == 0U) {
+            DrawCourseHud(canvas, seconds);
+        } else {
+            DrawPauseCard(canvas, seconds, false);
+        }
+        break;
+    case Nsmb2OverlayMode::CutsceneClean:
+        // 0-frame course-wipe lockstep: keep CourseHud chrome visible on frame 0
+        // while CtrWidescreenFilter applies HideHud=true on the next presented frame.
+        if (mPrevMode == Nsmb2OverlayMode::CourseHud && mModeFrames == 0U && mCutsceneHidesHud) {
+            DrawCourseHud(canvas, seconds);
+        }
         break;
     default:
         break;
@@ -728,12 +761,13 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
 }
 
 void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexcept {
-    // 0-frame post-pause lockstep: when leaving CoursePause, CtrWidescreenFilter
-    // re-enables LowerHud/UpperHud composition on the next presented frame; hold
-    // overlay HUD chrome (empty Star Coin rings + Reserve frame) for that 1 frame
-    // so Lives, Star Coins, Coins, Reserve Item, Score, and Timer all return
+    // 0-frame post-pause / post-wipe lockstep: when leaving CoursePause or an
+    // in-course CutsceneClean iris wipe, CtrWidescreenFilter re-enables
+    // LowerHud/UpperHud composition on the next presented frame; hold overlay
+    // HUD chrome (empty Star Coin rings + Reserve frame) for that 1 frame so
+    // Lives, Star Coins, Coins, Reserve Item, Score, and Timer all return
     // together on the exact same presented frame!
-    if (mPrevMode == Nsmb2OverlayMode::CoursePause && mModeFrames == 0U) {
+    if (mPrevHidHud && mModeFrames == 0U) {
         return;
     }
     const float w = canvas.Width();
@@ -1495,6 +1529,8 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mWorldMapCursor = 0U;
     mMode = Nsmb2OverlayMode::None;
     mPrevMode = Nsmb2OverlayMode::None;
+    mCutsceneHidesHud = false;
+    mPrevHidHud = false;
     mModeFrames = 0U;
     mCollected = {false, false, false};
     ClearHitBoxes();

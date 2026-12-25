@@ -91,6 +91,14 @@ struct Nsmb2UiAddressTable {
     // OpeningDemoMgr::sInstance (+0x10 mode: 0=OpeningDemo cutscene, 1=Title;
     // +0x3158 frame counter; +0x6578 endPhase; +0x6590 endDelay)
     uint32_t OpeningDemoMgrInstance = 0U;
+
+    // WipeMgr::sTop / sBottom (+0x04 fader0, +0x08 fader1; [fader + 0x05] == 3 Open/Idle,
+    // 0=FadeOut, 1=Closed/Black, 2=FadeIn/IrisOpen, verified 0x00255504 & 0x0043759C..0x00437724).
+    uint32_t WipeMgrTopInstance = 0U;
+    uint32_t WipeMgrBottomInstance = 0U;
+
+    // CoursePauseActor::sInstance ([mgr + 0x40] -> PauseTop_00*, verified 0x003CE4C0, 0x003CE90C, 0x003CE484).
+    uint32_t CoursePauseMgrInstance = 0U;
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
@@ -117,6 +125,9 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EC33CU, // SaveMgr::sInstance
     0x005EC320U, // SaveBufferPtr
     0x005E5080U, // OpeningDemoMgr::sInstance (verified 0x002A6FB0, 0x003A5520)
+    0x005EC250U, // WipeMgr::sTop (verified 0x00255504)
+    0x005EC254U, // WipeMgr::sBottom
+    0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*, verified 0x003CE4C0, 0x003CE90C)
 };
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
@@ -207,6 +218,17 @@ inline constexpr uint32_t kOpeningDemoFrameOff = 0x3158U;
 inline constexpr uint32_t kOpeningDemoEndPhaseOff = 0x6578U;
 inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
+
+// WipeMgr / FaderBase offsets (verified 0x00255504 & 0x0043759C..0x00437724):
+//   [wipeMgr + 0x04] = FaderBase* slot 0, [wipeMgr + 0x08] = FaderBase* slot 1.
+//   u8 [fader + 0x05]: 0=FadingOut, 1=Closed/Black, 2=FadingIn/Opening, 3=Open/Idle.
+inline constexpr uint32_t kWipeMgrFader0Off = 0x04U;
+inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;
+inline constexpr uint32_t kFaderStateOff = 0x05U;
+inline constexpr uint8_t kFaderStateOpen = 3U;
+
+// CoursePauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
+inline constexpr uint32_t kCoursePauseMgrTopOff = 0x40U;
 } // namespace Nsmb2UiOffsets
 
 struct Nsmb2SaveSlotSummary {
@@ -262,6 +284,13 @@ struct Nsmb2UiGuestSnapshot {
     bool OpeningDemoActive = false;
     bool OpeningDemoReadyToSkip = false;
     uint8_t OpeningDemoEndPhase = 0U;
+
+    // Verified live WipeMgr::sTop / sBottom iris/circle/fade wipe activity.
+    bool TopWipeActive = false;
+    bool BottomWipeActive = false;
+
+    // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in ScCourse.
+    Nsmb2PanelLifecycle CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
 };
 
 namespace ui_detail {
@@ -667,6 +696,41 @@ template <typename Memory>
             snap.OpeningDemoEndPhase = endPhase;
             snap.OpeningDemoReadyToSkip =
                 (frame >= Nsmb2UiOffsets::kOpeningDemoSkipReadyMinFrame && endPhase == 0U);
+        }
+    }
+
+    const auto readWipeActive = [&](uint32_t wipeMgrPtrAddr) noexcept -> bool {
+        if (wipeMgrPtrAddr == 0U) {
+            return false;
+        }
+        uint32_t mgrPtr = 0U;
+        if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
+            return false;
+        }
+        for (const uint32_t slotOff :
+             {Nsmb2UiOffsets::kWipeMgrFader0Off, Nsmb2UiOffsets::kWipeMgrFader1Off}) {
+            uint32_t faderPtr = 0U;
+            uint8_t faderState = Nsmb2UiOffsets::kFaderStateOpen;
+            if (memory.Read32(mgrPtr + slotOff, &faderPtr) &&
+                ui_detail::IsValidGuestPtr(faderPtr) &&
+                memory.Read8(faderPtr + Nsmb2UiOffsets::kFaderStateOff, &faderState) &&
+                faderState < Nsmb2UiOffsets::kFaderStateOpen) {
+                return true;
+            }
+        }
+        return false;
+    };
+    snap.TopWipeActive = readWipeActive(addrs.WipeMgrTopInstance);
+    snap.BottomWipeActive = readWipeActive(addrs.WipeMgrBottomInstance);
+
+    if (snap.Scene == Nsmb2SceneId::Course && addrs.CoursePauseMgrInstance != 0U) {
+        uint32_t pauseMgrPtr = 0U;
+        uint32_t pauseTopPtr = 0U;
+        if (memory.Read32(addrs.CoursePauseMgrInstance, &pauseMgrPtr) &&
+            ui_detail::IsValidGuestPtr(pauseMgrPtr) &&
+            memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
+            ui_detail::IsValidGuestPtr(pauseTopPtr)) {
+            snap.CoursePauseTopState = ui_detail::ReadPanelLifecycle(memory, pauseTopPtr, addrs);
         }
     }
 

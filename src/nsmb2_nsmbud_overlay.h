@@ -323,7 +323,7 @@ class Nsmb2NsmbudOverlay {
         bool worldMapProbeSeen,
         bool courseActiveSeen,
         bool fullWorldMapOpen = false) noexcept {
-        if (input.SettingsMenuOpen || input.Blocked || input.UpperFadeAlpha >= 0.85F) {
+        if ((input.Blocked && !input.SettingsMenuOpen) || input.UpperFadeAlpha >= 0.85F) {
             return Nsmb2OverlayMode::None;
         }
 
@@ -388,17 +388,27 @@ class Nsmb2NsmbudOverlay {
             }
 
             // World Map: native Full World Map view (Minus) or bold World Map HUD!
+            // Hold back during iris/circle/fade wipes so the map overview capsule
+            // and (-) badge never float over a black transition wipe.
             if (snap.Scene == Nsmb2SceneId::CourseSelect && !input.LowerScreenShown &&
                 !input.HideHud && !IsPanelVisible(snap.CommonWindowState)) {
+                if (snap.TopWipeActive || snap.BottomWipeActive || input.UpperFadeAlpha >= 0.05F) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
                 return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
                                         : Nsmb2OverlayMode::WorldMapHud;
             }
 
             // In-Course HUD (Top-Left NSMBUD Star Coin slots + Reserve Item [ZL] + 2P Bubble).
-            if (snap.Scene == Nsmb2SceneId::Course && input.LowerHudPresent &&
-                !input.LowerScreenShown && !input.HideHud && !input.DialogVisible &&
-                input.UpperFadeAlpha < 0.05F && (courseActiveSeen || snap.CourseStarCoinsValid)) {
-                return Nsmb2OverlayMode::CourseHud;
+            if (snap.Scene == Nsmb2SceneId::Course) {
+                if (snap.TopWipeActive || IsPanelVisible(snap.CoursePauseTopState)) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
+                if (input.LowerHudPresent && !input.LowerScreenShown && !input.HideHud &&
+                    !input.DialogVisible && input.UpperFadeAlpha < 0.05F &&
+                    (courseActiveSeen || snap.CourseStarCoinsValid)) {
+                    return Nsmb2OverlayMode::CourseHud;
+                }
             }
             return Nsmb2OverlayMode::None;
         }
@@ -473,6 +483,8 @@ class Nsmb2NsmbudOverlay {
 
     Nsmb2OverlayMode mMode = Nsmb2OverlayMode::None;
     Nsmb2OverlayMode mPrevMode = Nsmb2OverlayMode::None;
+    bool mCutsceneHidesHud = false;
+    bool mPrevHidHud = false;
     uint32_t mModeFrames = 0U;
     double mModeEnteredAt = 0.0;
     Nsmb2UiGuestSnapshot mSnap{};

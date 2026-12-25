@@ -114,11 +114,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.OverlayHideTouchCursorHint = true;
     p.OverlayDisableVirtualCursor = true;
 
-    // Mirror Switch ZL/ZR -> 3DS L/R AFTER TitleOverlay::HandleInput so:
-    //   - World Map: L/ZL = World Prev, R/ZR = World Next
-    //   - In-Course: CourseHud swallows ZL (Drop Reserve Item via player-driven
-    //     touch hold) while L / R / ZR all trigger native Spin Jump / Twirl!
-    p.ZlZrAsShoulders = true;
+    // Keep Switch shoulders 1:1 by label (SetSwitchCrossedShoulders(false)) so
+    // physical L/R map to 3DS L/R (Spin Jump, World Prev/Next, 2P L+R Bubble),
+    // physical ZL maps cleanly to 3DS ZL (Drop Reserve Item in CourseHud & P2),
+    // and physical ZR maps cleanly to 3DS ZR (mirrored 1:1 to kSeadBtnR in
+    // Nsmb2CoopHooks::OnMidFramePre for both 1P and 2P Spin Jump & World Next).
+    p.ZlZrAsShoulders = false;
     p.ForegroundSpinSlices = 8U;
 
     // USER-011: Generous NSMBUD World Map overview strip (CourseSelect_00
@@ -285,7 +286,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.72F;
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
-        r.SuppressDuringWideOverlay = true;
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 

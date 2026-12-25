@@ -368,10 +368,14 @@ void TestEndToEndCoopHooks() {
     mem.PutU32(kFlagMgrAddr + Off::kFlagMgrNetPaused, 1U);
 
     StarboardCtr::CoopPortInput mockP2{};
+    bool mockP1Zr = false;
     Nsmb2CoopHooks coop;
     coop.SetPort1Source(
         [](void* ctx) noexcept { return *static_cast<StarboardCtr::CoopPortInput*>(ctx); },
         &mockP2);
+    coop.SetP1ZrSource(
+        [](void* ctx) noexcept { return *static_cast<bool*>(ctx); },
+        &mockP1Zr);
 
     // 3a. With Co-op OFF: Title Menu "Co-op Play" redirect & WipeMgr (1P shoulder
     //     Reserve Item shortcut) ARE patched, while RootTask stays UNPATCHED.
@@ -430,6 +434,41 @@ void TestEndToEndCoopHooks() {
             "1P airborne R/ZR press must pass pure native Mid-Air Twirl without injecting Jump");
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+
+    // 3a-ter. Wave 8: P1 live ZR -> kSeadBtnR mirroring works in 1P solo on BOTH
+    //         World Map (World Next, no Jump) and Course (ground Spin Jump & air Twirl)!
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mockP1Zr = true;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnR) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
+            "Wave 8: P1 ZR on World Map mirrors cleanly to kSeadBtnR World Next");
+    mockP1Zr = false;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ZR
+
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::Course));
+    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000002U); // grounded
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mockP1Zr = true;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnR | kSeadBtnA)) ==
+                    (kSeadBtnR | kSeadBtnA) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & (kSeadBtnR | kSeadBtnA)) ==
+                    (kSeadBtnR | kSeadBtnA),
+            "Wave 8: P1 grounded ZR triggers instant NSMBUD Spin Jump (kSeadBtnR | kSeadBtnA)");
+    mockP1Zr = false;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ZR
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
 
     // 3b. Clicking "Co-op Play" on Title Menu fires TitleMatchBegin + TitleMatchExec:
     //     starts native TitleModeSelectLayout close animation (vtable+0x5C), ticks
@@ -607,6 +646,22 @@ void TestEndToEndCoopHooks() {
     Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnStart) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
             "P2 Start in-course must forward Pause cleanly into SyncedPad[0]");
+
+    // 3f-bis. Wave 8: P2 ZL in-course drops P2 Reserve Item cleanly WITHOUT leaking
+    //         kSeadBtnL Spin Jump into SyncedPad[1]!
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mockP2.GuestButtons = (1U << 14U); // HID ZL only
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "P2 ZL Hook 1");
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.NetGameDataPackLocalPc,
+            "P2 ZL Hook 2");
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "P2 ZL PackPost");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnL) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnA) == 0U,
+            "Wave 8: P2 ZL in-course must trigger Reserve Item without leaking kSeadBtnL/Spin Jump");
 
     // 3g. Mid-course P2 disconnect: keeps mState == 50 and auto-bubbles Luigi when unbubbled,
     //     stopping cleanly as soon as PlayerMgr::mBubbleMask bit 1 sets!
