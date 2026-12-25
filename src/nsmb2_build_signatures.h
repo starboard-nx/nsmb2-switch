@@ -8,6 +8,8 @@
 // across every distinct regional pair (zero cross-region collisions). Unknown
 // builds fail signature verification cleanly and are left untouched.
 
+#include "starboard_build_signature.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -31,12 +33,7 @@ struct Nsmb2BuildInfo {
     std::array<std::array<uint32_t, 2>, 10> Words{};
 
     // ExHeader segment map (contiguous virtual addresses starting at 0x00100000).
-    uint32_t TextAddress = 0U;
-    uint32_t TextSize = 0U;
-    uint32_t RodataAddress = 0U;
-    uint32_t RodataSize = 0U;
-    uint32_t DataAddress = 0U;
-    uint32_t DataSize = 0U;
+    StarboardCtr::CodeSegmentMap Segments{};
 
     // 16:9 foreground tilemap culling hook targets (verified across all 5
     // regional code.bin dumps, zero direct callers to CourseScene::draw):
@@ -57,19 +54,11 @@ struct Nsmb2BuildInfo {
     uint32_t OpeningDemoMgrPtr = 0U;
 
     [[nodiscard]] constexpr bool IsImmutableAddress(uint32_t addr) const noexcept {
-        if ((addr & 3U) != 0U) {
-            return false;
-        }
-        const bool inText = TextSize >= 4U && addr >= TextAddress &&
-                            (addr - TextAddress) <= (TextSize - 4U);
-        const bool inRodata = RodataSize >= 4U && addr >= RodataAddress &&
-                              (addr - RodataAddress) <= (RodataSize - 4U);
-        return inText || inRodata;
+        return Segments.IsImmutableAddress(addr);
     }
 
     [[nodiscard]] constexpr bool IsDataAddress(uint32_t addr) const noexcept {
-        return (addr & 3U) == 0U && DataSize >= 4U && addr >= DataAddress &&
-               (addr - DataAddress) <= (DataSize - 4U);
+        return Segments.IsDataAddress(addr);
     }
 };
 
@@ -91,9 +80,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
             {0x0056B968U, 0x0021F658U}, // .rodata
             {0x00598234U, 0x00561A78U}, // .rodata
         }},
-        0x00100000U, 0x00469484U,
-        0x0056A000U, 0x0006F5CCU,
-        0x005DA000U, 0x00028F40U,
+        {0x00100000U, 0x00469484U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
         0x005C4CACU, 0x003CE45CU, 0x005E64C0U,
         0x005A731CU, 0x0024AEA0U, 0x005E5080U,
     },
@@ -114,9 +101,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
             {0x0056B968U, 0x0021F628U}, // .rodata
             {0x00598234U, 0x00561A48U}, // .rodata
         }},
-        0x00100000U, 0x00469454U,
-        0x0056A000U, 0x0006F5CCU,
-        0x005DA000U, 0x00028F40U,
+        {0x00100000U, 0x00469454U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
         0x005C4CACU, 0x003CE42CU, 0x005E64C0U,
     },
     // Japan v0 (CTR-P-ABEJ, title 000400000007AD00)
@@ -136,9 +121,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
             {0x0056B968U, 0x0021F618U}, // .rodata
             {0x00598234U, 0x005619B8U}, // .rodata
         }},
-        0x00100000U, 0x004693C4U,
-        0x0056A000U, 0x0006F5CCU,
-        0x005DA000U, 0x00028F40U,
+        {0x00100000U, 0x004693C4U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
         0x005C4CACU, 0x003CE39CU, 0x005E64C0U,
     },
     // Korea v0 (CTR-P-ABEK, title 00040000000B8900)
@@ -158,9 +141,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
             {0x0056B968U, 0x0021F7F0U}, // .rodata
             {0x00598234U, 0x0045FD24U}, // .rodata
         }},
-        0x00100000U, 0x00469D84U,
-        0x0056A000U, 0x0006F754U,
-        0x005DA000U, 0x00028F78U,
+        {0x00100000U, 0x00469D84U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
         0x005C4E2CU, 0x003CEB50U, 0x005E64C0U,
     },
     // Taiwan v0 (CTR-P-ABEW, title 00040000000B8A00)
@@ -180,9 +161,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
             {0x0056B968U, 0x0021F824U}, // .rodata
             {0x00598234U, 0x0045FE80U}, // .rodata
         }},
-        0x00100000U, 0x00469EF4U,
-        0x0056A000U, 0x0006F754U,
-        0x005DA000U, 0x00028F78U,
+        {0x00100000U, 0x00469EF4U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
         0x005C4E2CU, 0x003CEB88U, 0x005E64C0U,
     },
 }};
@@ -212,63 +191,43 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
 }
 
 template <typename Mem>
-[[nodiscard]] inline const Nsmb2BuildInfo* DetectNsmb2Build(const Mem& mem) noexcept {
-    for (const auto& build : kNsmb2KnownBuilds) {
-        bool match = true;
-        for (const auto& [addr, expected] : build.Words) {
-            uint32_t actual = 0U;
-            if (!mem.Read32(addr, &actual) || actual != expected) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            return &build;
-        }
-    }
-    return nullptr;
+[[nodiscard]] inline StarboardCtr::SignatureProbeOutcome<Nsmb2BuildInfo>
+ProbeNsmb2Build(const Mem& mem) noexcept {
+    return StarboardCtr::ProbeBuildSignatures(mem, kNsmb2KnownBuilds);
 }
 
-// Compile-time invariants: immutable addresses, non-trivial words, unique
-// regions/title IDs, and zero cross-region collisions across all 5 builds.
+template <typename Mem>
+[[nodiscard]] inline const Nsmb2BuildInfo* DetectNsmb2Build(const Mem& mem) noexcept {
+    return ProbeNsmb2Build(mem).Build;
+}
+
+// Compile-time invariants: immutable addresses, non-trivial words, 10/10
+// pairwise regional separation, unique regions/title IDs, and valid hook targets.
+static_assert(StarboardCtr::ValidateBuildSignatureTable(kNsmb2KnownBuilds, 10U),
+              "kNsmb2KnownBuilds must have valid immutable signatures with zero cross-region collisions");
 static_assert([]() constexpr {
     for (size_t i = 0U; i < kNsmb2KnownBuilds.size(); ++i) {
         const auto& b = kNsmb2KnownBuilds[i];
-        if (b.Region == Nsmb2BuildRegion::Unknown || b.TitleId == 0ULL) {
-            return false;
-        }
-        if (!b.IsImmutableAddress(b.CourseSceneDrawVtableSlot) ||
+        if (b.Region == Nsmb2BuildRegion::Unknown || b.TitleId == 0ULL ||
+            !b.IsImmutableAddress(b.CourseSceneDrawVtableSlot) ||
             !b.IsImmutableAddress(b.CourseSceneDrawOrigPc) ||
             !b.IsDataAddress(b.CourseViewRectPtr)) {
             return false;
         }
-        for (size_t w = 0U; w < b.Words.size(); ++w) {
-            const uint32_t addr = b.Words[w][0];
-            const uint32_t word = b.Words[w][1];
-            if (!b.IsImmutableAddress(addr) || word == 0U || word == 0xFFFFFFFFU) {
-                return false;
-            }
-            if (w > 0U && addr <= b.Words[w - 1U][0]) {
-                return false;
-            }
+        if (b.TitleMenuDrawVtableSlot != 0U &&
+            (!b.IsImmutableAddress(b.TitleMenuDrawVtableSlot) ||
+             !b.IsImmutableAddress(b.TitleMenuDrawOrigPc) ||
+             !b.IsDataAddress(b.OpeningDemoMgrPtr))) {
+            return false;
         }
         for (size_t j = i + 1U; j < kNsmb2KnownBuilds.size(); ++j) {
-            const auto& other = kNsmb2KnownBuilds[j];
-            if (b.Region == other.Region || b.TitleId == other.TitleId) {
-                return false;
-            }
-            size_t diffs = 0U;
-            for (size_t w = 0U; w < b.Words.size(); ++w) {
-                if (b.Words[w][0] != other.Words[w][0] || b.Words[w][1] != other.Words[w][1]) {
-                    ++diffs;
-                }
-            }
-            if (diffs == 0U) {
+            if (b.Region == kNsmb2KnownBuilds[j].Region ||
+                b.TitleId == kNsmb2KnownBuilds[j].TitleId) {
                 return false;
             }
         }
     }
     return true;
-}(), "kNsmb2KnownBuilds must have valid immutable signatures with zero cross-region collisions");
+}(), "kNsmb2KnownBuilds must have unique regions/title IDs and valid hook targets");
 
 } // namespace StarboardTitle

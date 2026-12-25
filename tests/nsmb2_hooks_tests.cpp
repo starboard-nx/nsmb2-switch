@@ -2,13 +2,17 @@
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
+#include "starboard_config_defaults.h"
 
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -211,6 +215,45 @@ void TestIdentityAndHooks() {
             "NSMB2 Settings > Reset must keep crisp grade defaults (post_bloom=0, post_ao=0)");
     Require(hooks.UpscaleUnmipmappedWorldTextures,
             "NSMB2 must opt in to async 2D-world smart texture upscaling");
+    Require(hooks.DefaultConfigFiles.size() == 1U &&
+                hooks.DefaultConfigFiles[0].Filename == "gl_texture_budget_mb" &&
+                hooks.DefaultConfigFiles[0].Contents == "256\n",
+            "NSMB2 must register gl_texture_budget_mb=256 via TitleHooks::DefaultConfigFiles");
+    {
+        const auto tmpDir =
+            std::filesystem::temp_directory_path() / "nsmb2_hooks_default_cfg_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+        const auto first = StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
+        Require(first.Written == 1U && first.SkippedExisting == 0U &&
+                    first.SkippedInvalid == 0U && first.Failed == 0U,
+                "SeedMissingConfigFiles must seed missing gl_texture_budget_mb on first boot");
+        {
+            std::ifstream in(tmpDir / "gl_texture_budget_mb", std::ios::binary);
+            std::string got((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            Require(got == "256\n", "seeded gl_texture_budget_mb must contain 256\\n");
+        }
+        const auto second = StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
+        Require(second.Written == 0U && second.SkippedExisting == 1U,
+                "SeedMissingConfigFiles must skip already-seeded config files");
+        {
+            std::ofstream out(tmpDir / "gl_texture_budget_mb", std::ios::binary | std::ios::trunc);
+            out << "128\n";
+        }
+        const auto overrideCheck =
+            StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
+        {
+            std::ifstream in(tmpDir / "gl_texture_budget_mb", std::ios::binary);
+            std::string got((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            Require(overrideCheck.Written == 0U && overrideCheck.SkippedExisting == 1U &&
+                        got == "128\n",
+                    "SeedMissingConfigFiles must never overwrite an existing user override");
+        }
+        std::filesystem::remove_all(tmpDir, ec);
+    }
     Require(hooks.DspHaptics.size() == 97U,
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
     Require(hooks.DspMusicWaveHashes.size() == 2U,
@@ -280,11 +323,11 @@ void TestBuildSignaturesAllRegions() {
                     "signature word must be non-trivial");
         }
         // Boundary and overflow checks on IsImmutableAddress.
-        Require(!build.IsImmutableAddress(build.DataAddress),
+        Require(!build.IsImmutableAddress(build.Segments.DataAddress),
                 "mutable .data must never count as immutable");
-        Require(!build.IsImmutableAddress(build.TextAddress + 1U),
+        Require(!build.IsImmutableAddress(build.Segments.TextAddress + 1U),
                 "unaligned address must not count as immutable");
-        Require(!build.IsImmutableAddress(build.TextAddress + build.TextSize),
+        Require(!build.IsImmutableAddress(build.Segments.TextAddress + build.Segments.TextSize),
                 "end-of-.text boundary must not count as immutable");
         Require(!build.IsImmutableAddress(0xFFFFFFFCU),
                 "high wraparound address must not count as immutable");
@@ -329,11 +372,13 @@ void TestBuildSignaturesAllRegions() {
                     "single-bit signature mismatch must fail NSMB2 build detection");
         }
 
-        // Unmapped word must reject cleanly.
+        // Unmapped word must report Unreadable (not Mismatch) and reject detection.
         FakeMemory partial = mem;
         partial.Words.erase(build.Words[9][0]);
-        Require(DetectNsmb2Build(partial) == nullptr,
-                "unmapped signature word must fail NSMB2 build detection");
+        const auto partialOutcome = ProbeNsmb2Build(partial);
+        Require(partialOutcome.Status == StarboardCtr::SignatureProbeStatus::Unreadable &&
+                    partialOutcome.Build == nullptr && DetectNsmb2Build(partial) == nullptr,
+                "unmapped signature word must report Unreadable and fail NSMB2 build detection");
     }
 }
 
@@ -848,6 +893,20 @@ void TestRuntimeTileCullHook() {
         Require(!runtime.Update(zeroMem) && !runtime.GetStats().SignatureChecked &&
                     runtime.GetStats().UnreadableChecks == 2U && runtime.ShouldUpdate(),
                 "all-zero signature pages must stay Unreadable and retry");
+
+        // Once guest code finishes mapping in, the same latch must match cleanly!
+        FakeHookMemory readyMem;
+        const auto& usa = StarboardTitle::kNsmb2KnownBuilds[1];
+        for (const auto& [addr, word] : usa.Words) {
+            readyMem.Words[addr] = word;
+        }
+        readyMem.Words[usa.CourseSceneDrawVtableSlot] = usa.CourseSceneDrawOrigPc;
+        Require(runtime.Update(readyMem) && runtime.GetStats().SignatureChecked &&
+                    runtime.GetStats().SignatureMatches &&
+                    runtime.GetStats().Region == Nsmb2BuildRegion::NorthAmerica &&
+                    runtime.GetStats().VtableHookPatched &&
+                    runtime.GetStats().UnreadableChecks == 2U,
+                "latch must transition from Unreadable retries to Match once code.bin maps");
     }
 
     // 4. Unknown build must never patch the vtable.

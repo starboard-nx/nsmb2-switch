@@ -24,13 +24,11 @@
 
 #include "nsmb2_build_signatures.h"
 
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <span>
 
 namespace StarboardTitle {
 
@@ -52,7 +50,7 @@ public:
     static constexpr float kMaxValidViewWidth = 1200.0F;
     static constexpr uint32_t kSaveBlobMagic = 0x4E534D32U; // "NSM2"
     static constexpr uint32_t kSaveBlobVersion = 1U;
-    static constexpr size_t kSaveBlobSize = 40U;
+    static constexpr size_t kSaveBlobSize = StarboardCtr::ScopedTwoWordHookState::kSerializedSize;
 
     struct Stats {
         bool SignatureChecked = false;
@@ -70,7 +68,7 @@ public:
     };
 
     [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
-    [[nodiscard]] const Nsmb2BuildInfo* Build() const noexcept { return mBuild; }
+    [[nodiscard]] const Nsmb2BuildInfo* Build() const noexcept { return mSignatureLatch.Build(); }
     [[nodiscard]] bool HasActiveSavedCall() const noexcept { return mSaved.Active; }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -79,7 +77,7 @@ public:
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {
-        return !mStats.SignatureChecked || mStats.SignatureMatches;
+        return mSignatureLatch.ShouldUpdate();
     }
 
     void NoteStateRestored() noexcept {
@@ -94,65 +92,32 @@ public:
     }
 
     [[nodiscard]] size_t SaveStateBlob(uint8_t* out, size_t capacity) const noexcept {
-        if (!mSaved.Active || out == nullptr || capacity < kSaveBlobSize) {
-            return 0U;
-        }
-        const std::array<uint32_t, 10U> words{
-            kSaveBlobMagic,
-            kSaveBlobVersion,
-            1U,
-            mSaved.CamPtr,
-            mSaved.OrigLeftBits,
-            mSaved.OrigRightBits,
-            mSaved.WidenedLeftBits,
-            mSaved.WidenedRightBits,
-            mSaved.OrigLr,
-            mSaved.EntrySp,
-        };
-        for (size_t i = 0U; i < words.size(); ++i) {
-            WriteLe32(out + i * 4U, words[i]);
-        }
-        return kSaveBlobSize;
+        return mSaved.Serialize(kSaveBlobMagic, kSaveBlobVersion, out, capacity);
     }
 
     void NoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
-        mSaved = {};
         ResetCachedBuild();
-        if (data == nullptr || size != kSaveBlobSize) {
-            return;
-        }
-        const uint32_t magic = ReadLe32(data + 0U);
-        const uint32_t version = ReadLe32(data + 4U);
-        const uint32_t active = ReadLe32(data + 8U);
-        if (magic != kSaveBlobMagic || version != kSaveBlobVersion || active != 1U) {
-            return;
-        }
-        mSaved.Active = true;
-        mSaved.CamPtr = ReadLe32(data + 12U);
-        mSaved.OrigLeftBits = ReadLe32(data + 16U);
-        mSaved.OrigRightBits = ReadLe32(data + 20U);
-        mSaved.WidenedLeftBits = ReadLe32(data + 24U);
-        mSaved.WidenedRightBits = ReadLe32(data + 28U);
-        mSaved.OrigLr = ReadLe32(data + 32U);
-        mSaved.EntrySp = ReadLe32(data + 36U);
+        (void)mSaved.Deserialize(kSaveBlobMagic, kSaveBlobVersion, data, size);
     }
 
     template <typename Memory>
     bool Update(const Memory& memory) noexcept {
-        const bool wasChecked = mStats.SignatureChecked;
-        if (!EnsureSignatureChecked(memory)) {
-            return !wasChecked && mStats.SignatureChecked;
+        bool settledNow = false;
+        if (!EnsureSignatureChecked(memory, &settledNow)) {
+            return settledNow;
         }
-
-        SyncVtableSlot(memory, mBuild->CourseSceneDrawVtableSlot,
-                       mBuild->CourseSceneDrawOrigPc, kBgDrawPreHookPc,
-                       mStats.VtableHookPatched);
-        if (mBuild->TitleMenuDrawVtableSlot != 0U && mBuild->TitleMenuDrawOrigPc != 0U) {
-            SyncVtableSlot(memory, mBuild->TitleMenuDrawVtableSlot,
-                           mBuild->TitleMenuDrawOrigPc, kTitleDrawPreHookPc,
-                           mStats.TitleLogoHookPatched);
+        const Nsmb2BuildInfo* build = mSignatureLatch.Build();
+        (void)StarboardCtr::PatchVtableSlot(
+            memory,
+            {build->CourseSceneDrawVtableSlot, build->CourseSceneDrawOrigPc, kBgDrawPreHookPc},
+            mStats.VtableHookPatched);
+        if (build->TitleMenuDrawVtableSlot != 0U && build->TitleMenuDrawOrigPc != 0U) {
+            (void)StarboardCtr::PatchVtableSlot(
+                memory,
+                {build->TitleMenuDrawVtableSlot, build->TitleMenuDrawOrigPc, kTitleDrawPreHookPc},
+                mStats.TitleLogoHookPatched);
         }
-        return !wasChecked && mStats.SignatureChecked;
+        return settledNow;
     }
 
     template <typename GuestState, typename Memory>
@@ -166,10 +131,10 @@ public:
         if (pc == kBgDrawPostHookPc) {
             return ExecuteBgDrawPostHook(state, memory, nextPc);
         }
-        if (mBuild == nullptr && !mStats.SignatureChecked) {
+        if (!mSignatureLatch.Checked()) {
             (void)EnsureSignatureChecked(memory);
         }
-        if (mBuild == nullptr) {
+        if (mSignatureLatch.Build() == nullptr) {
             return false;
         }
         if (pc == kTitleDrawPreHookPc) {
@@ -198,108 +163,25 @@ public:
     }
 
 private:
-    struct SavedViewRect {
-        bool Active = false;
-        uint32_t CamPtr = 0U;
-        uint32_t OrigLeftBits = 0U;
-        uint32_t OrigRightBits = 0U;
-        uint32_t WidenedLeftBits = 0U;
-        uint32_t WidenedRightBits = 0U;
-        uint32_t OrigLr = 0U;
-        uint32_t EntrySp = 0U;
-    };
-
     void ResetCachedBuild() noexcept {
-        mBuild = nullptr;
+        mSignatureLatch.Reset();
         mStats.SignatureChecked = false;
         mStats.SignatureMatches = false;
         mStats.VtableHookPatched = false;
         mStats.TitleLogoHookPatched = false;
         mStats.Region = Nsmb2BuildRegion::Unknown;
+        mStats.UnreadableChecks = 0U;
         mLastScaledLogoNwModel = 0U;
     }
 
-    static void WriteLe32(uint8_t* dst, uint32_t val) noexcept {
-        dst[0] = static_cast<uint8_t>(val & 0xFFU);
-        dst[1] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
-        dst[2] = static_cast<uint8_t>((val >> 16U) & 0xFFU);
-        dst[3] = static_cast<uint8_t>((val >> 24U) & 0xFFU);
-    }
-
-    [[nodiscard]] static uint32_t ReadLe32(const uint8_t* src) noexcept {
-        return static_cast<uint32_t>(src[0]) |
-               (static_cast<uint32_t>(src[1]) << 8U) |
-               (static_cast<uint32_t>(src[2]) << 16U) |
-               (static_cast<uint32_t>(src[3]) << 24U);
-    }
-
     template <typename Memory>
-    bool EnsureSignatureChecked(const Memory& memory) noexcept {
-        if (mStats.SignatureChecked) {
-            return mStats.SignatureMatches && mBuild != nullptr;
-        }
-        // Three-way probe (Unreadable vs Mismatch vs Match): require every
-        // signature word to be readable and at least one word non-zero before
-        // latching SignatureChecked so early unmapped/zeroed pages retry cleanly.
-        bool anyNonZero = false;
-        for (const auto& [addr, _expected] : kNsmb2KnownBuilds[0].Words) {
-            uint32_t word = 0U;
-            if (!memory.Read32(addr, &word)) {
-                ++mStats.UnreadableChecks;
-                return false;
-            }
-            if (word != 0U) {
-                anyNonZero = true;
-            }
-        }
-        if (!anyNonZero) {
-            ++mStats.UnreadableChecks;
-            return false;
-        }
-        mStats.SignatureChecked = true;
-        mBuild = DetectNsmb2Build(memory);
-        mStats.SignatureMatches = (mBuild != nullptr);
-        mStats.Region = mBuild != nullptr ? mBuild->Region : Nsmb2BuildRegion::Unknown;
-        return mStats.SignatureMatches;
-    }
-
-    template <typename Memory>
-    static bool WriteHostU32(const Memory& memory, uint32_t addr, uint32_t val) noexcept {
-        std::array<uint8_t, 4U> bytes{};
-        WriteLe32(bytes.data(), val);
-        return memory.WriteHostBytes(addr, bytes);
-    }
-
-    template <typename Memory>
-    static void SyncVtableSlot(const Memory& memory, uint32_t slotAddr,
-                               uint32_t origPc, uint32_t hookPc,
-                               bool& patchedFlag) noexcept {
-        uint32_t current = 0U;
-        if (!memory.Read32(slotAddr, &current)) {
-            patchedFlag = false;
-            return;
-        }
-        if (current == hookPc) {
-            patchedFlag = true;
-            return;
-        }
-        if (current == origPc) {
-            patchedFlag = WriteHostU32(memory, slotAddr, hookPc);
-            return;
-        }
-        patchedFlag = false;
-    }
-
-    template <typename Memory>
-    void RestoreIfUnchanged(const Memory& memory, uint32_t addr,
-                            uint32_t expectedWidenedBits, uint32_t origBits) noexcept {
-        uint32_t current = 0U;
-        if (memory.IsMapped(addr, 4U) && memory.Read32(addr, &current) &&
-            current == expectedWidenedBits) {
-            (void)memory.Write32(addr, origBits);
-        } else {
-            ++mStats.TileCullSkippedWrites;
-        }
+    bool EnsureSignatureChecked(const Memory& memory, bool* settledNow = nullptr) noexcept {
+        const bool matched = mSignatureLatch.Probe(memory, kNsmb2KnownBuilds, 0U, settledNow);
+        mStats.SignatureChecked = mSignatureLatch.Checked();
+        mStats.SignatureMatches = matched;
+        mStats.UnreadableChecks = mSignatureLatch.UnreadableChecks();
+        mStats.Region = matched ? mSignatureLatch.Build()->Region : Nsmb2BuildRegion::Unknown;
+        return matched;
     }
 
     template <typename Memory>
@@ -307,11 +189,13 @@ private:
         if (!mSaved.Active) {
             return;
         }
-        if (mSaved.CamPtr >= 0x00100000U && (mSaved.CamPtr & 3U) == 0U) {
-            RestoreIfUnchanged(memory, mSaved.CamPtr + 0x10U,
-                               mSaved.WidenedLeftBits, mSaved.OrigLeftBits);
-            RestoreIfUnchanged(memory, mSaved.CamPtr + 0x18U,
-                               mSaved.WidenedRightBits, mSaved.OrigRightBits);
+        if (mSaved.TargetPtr >= 0x00100000U && (mSaved.TargetPtr & 3U) == 0U) {
+            (void)StarboardCtr::RestoreGuestWordIfUnchanged(
+                memory, mSaved.TargetPtr + 0x10U,
+                mSaved.PatchedWord0, mSaved.OrigWord0, &mStats.TileCullSkippedWrites);
+            (void)StarboardCtr::RestoreGuestWordIfUnchanged(
+                memory, mSaved.TargetPtr + 0x18U,
+                mSaved.PatchedWord1, mSaved.OrigWord1, &mStats.TileCullSkippedWrites);
         }
         mSaved = {};
         if (isStale) {
@@ -324,7 +208,8 @@ private:
     template <typename GuestState, typename Memory>
     bool ExecuteTitleDrawPreHook(GuestState& state, const Memory& memory,
                                  uint32_t* nextPc) noexcept {
-        const uint32_t origPc = mBuild->TitleMenuDrawOrigPc;
+        const Nsmb2BuildInfo* build = mSignatureLatch.Build();
+        const uint32_t origPc = build->TitleMenuDrawOrigPc;
         const auto branchOrig = [&]() noexcept -> bool {
             state.r[15] = origPc;
             if (nextPc != nullptr) {
@@ -333,15 +218,15 @@ private:
             return true;
         };
 
-        // Smoothly scale title_logo.bcres (OpeningDemoMgr + 0x29E8 -> ModelAnim ->
+        // Smoothly scale title_logo.bcres (OpeningDemoMgr + 0x2650 -> ModelAnim ->
         // nw::gfx::Model at +0x08 -> 3x4 row-major world matrix at +0x4C) to 0.75x
         // from Frame 0 so the 3D Title Logo sits cleanly above the vertical menu
         // with zero sudden jump during fade-in!
         uint32_t demoPtr = 0U;
         uint32_t animPtr = 0U;
         uint32_t nwModel = 0U;
-        if (mBuild->OpeningDemoMgrPtr != 0U &&
-            memory.Read32(mBuild->OpeningDemoMgrPtr, &demoPtr) &&
+        if (build->OpeningDemoMgrPtr != 0U &&
+            memory.Read32(build->OpeningDemoMgrPtr, &demoPtr) &&
             demoPtr >= 0x00100000U && (demoPtr & 3U) == 0U &&
             memory.Read32(demoPtr + kOpeningDemoTitleLogoOff, &animPtr) &&
             animPtr >= 0x00100000U && (animPtr & 3U) == 0U &&
@@ -389,7 +274,8 @@ private:
     template <typename GuestState, typename Memory>
     bool ExecuteBgDrawPreHook(GuestState& state, const Memory& memory,
                               uint32_t* nextPc) noexcept {
-        const uint32_t origPc = mBuild->CourseSceneDrawOrigPc;
+        const Nsmb2BuildInfo* build = mSignatureLatch.Build();
+        const uint32_t origPc = build->CourseSceneDrawOrigPc;
         const auto branchOrig = [&]() noexcept -> bool {
             state.r[15] = origPc;
             if (nextPc != nullptr) {
@@ -416,7 +302,7 @@ private:
         }
 
         uint32_t camPtr = 0U;
-        if (!memory.Read32(mBuild->CourseViewRectPtr, &camPtr) ||
+        if (!memory.Read32(build->CourseViewRectPtr, &camPtr) ||
             camPtr < 0x00100000U || (camPtr & 3U) != 0U ||
             !memory.IsMapped(camPtr + 0x10U, 16U)) {
             ++mStats.TileCullPassthroughCalls;
@@ -450,14 +336,8 @@ private:
             return branchOrig();
         }
 
-        mSaved.Active = true;
-        mSaved.CamPtr = camPtr;
-        mSaved.OrigLeftBits = leftBits;
-        mSaved.OrigRightBits = rightBits;
-        mSaved.WidenedLeftBits = wideLeftBits;
-        mSaved.WidenedRightBits = wideRightBits;
-        mSaved.OrigLr = callerLr;
-        mSaved.EntrySp = entrySp;
+        mSaved = {true, camPtr, leftBits, rightBits, wideLeftBits, wideRightBits,
+                  callerLr, entrySp};
 
         state.r[14] = kBgDrawPostHookPc;
         ++mStats.TileCullWidenedCalls;
@@ -479,9 +359,9 @@ private:
         return true;
     }
 
-    const Nsmb2BuildInfo* mBuild = nullptr;
+    StarboardCtr::BuildSignatureLatch<Nsmb2BuildInfo> mSignatureLatch{};
     uint32_t mLastScaledLogoNwModel = 0U;
-    SavedViewRect mSaved{};
+    StarboardCtr::ScopedTwoWordHookState mSaved{};
     Stats mStats{};
 };
 

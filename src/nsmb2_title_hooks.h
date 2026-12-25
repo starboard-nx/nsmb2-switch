@@ -9,10 +9,6 @@
 #include <array>
 #include <optional>
 #include <string_view>
-#if defined(__SWITCH__)
-#include <cstdio>
-#include <sys/stat.h>
-#endif
 
 namespace StarboardTitle {
 
@@ -751,22 +747,15 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     return p;
 }
 
+// First-boot config/ files seeded when missing so .nro-only upgrades on
+// existing Switch installs immediately receive NSMB2's 256 MiB PICA texture
+// budget (eliminating live=94/96 MiB eviction thrash in World 1-1) without
+// ever overwriting an explicit user override.
+inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1U> kNsmb2DefaultConfigFiles{{
+    {"gl_texture_budget_mb", "256\n"},
+}};
+
 inline void RegisterTitleHooks() noexcept {
-#if defined(__SWITCH__)
-    // Ensure .nro-only upgrades on existing Switch installs immediately benefit
-    // from the 256 MiB PICA texture budget (eliminating live=94/96 MiB eviction
-    // thrash in World 1-1) without ever overwriting an explicit user override.
-    struct stat cfgDirStat{};
-    struct stat budgetStat{};
-    if (::stat("sdmc:/switch/nsmb2/config", &cfgDirStat) == 0 &&
-        ::stat("sdmc:/switch/nsmb2/config/gl_texture_budget_mb", &budgetStat) != 0) {
-        if (std::FILE* f = std::fopen("sdmc:/switch/nsmb2/config/gl_texture_budget_mb", "wb")) {
-            static constexpr char kBudget[] = "256\n";
-            (void)std::fwrite(kBudget, 1U, sizeof(kBudget) - 1U, f);
-            std::fclose(f);
-        }
-    }
-#endif
     StarboardCtr::TitleHooks h{};
     h.Identity.Slug = "nsmb2";
     h.Identity.DisplayName = "New Super Mario Bros. 2";
@@ -838,6 +827,7 @@ inline void RegisterTitleHooks() noexcept {
     h.DefaultPostBloomOff = true;
     h.DefaultPostAoOff = true;
     h.UpscaleUnmipmappedWorldTextures = true;
+    h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = kNsmb2NsmbudButtonMapLabels;
 
