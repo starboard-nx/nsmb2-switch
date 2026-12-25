@@ -102,6 +102,9 @@ struct Nsmb2UiAddressTable {
     // verified EUR v0 0x003CE4C0, 0x003CE90C, 0x002CF7EC, 0x002D0F0C).
     uint32_t CoursePauseMgrInstance = 0U;
     uint32_t MapPauseMgrInstance = 0U;
+
+    // GameInfo::sInstance (+0x93 = P1 Reserve Item, +0x94 = P2 Reserve Item; 9 = None).
+    uint32_t GameInfoInstance = 0U;
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
@@ -132,6 +135,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EC254U, // WipeMgr::sBottom
     0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*, verified 0x003CE4C0, 0x003CE90C)
     0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*, verified 0x002CF7EC, 0x002D0F0C)
+    0x005E6130U, // GameInfo::sInstance (+0x93 P1 Reserve Item, +0x94 P2 Reserve Item)
 };
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
@@ -237,8 +241,13 @@ inline constexpr uint8_t kFaderStateOpen = 3U;
 inline constexpr uint32_t kCoursePauseMgrTopOff = 0x40U;
 inline constexpr uint32_t kPauseTopNullPaneArrayOff = 0x148U;
 inline constexpr uint32_t kLytPaneTranslateYOff = 0x2CU;
-inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42400000U;    // +48.0F (3-button Map Pause)
-inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42180000U; // +38.0F (2-button Course Pause)
+inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42700000U;    // +60.0F (above CommonWindowA)
+inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42700000U; // +60.0F (above CommonWindowA)
+
+// GameInfo reserve-item slots (9 = empty / none).
+inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;
+inline constexpr uint32_t kGameInfoReserveP2Off = 0x94U;
+inline constexpr uint8_t kReserveItemNone = 9U;
 } // namespace Nsmb2UiOffsets
 
 struct Nsmb2SaveSlotSummary {
@@ -301,6 +310,11 @@ struct Nsmb2UiGuestSnapshot {
     // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in
     // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
     Nsmb2PanelLifecycle CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
+
+    // Live Reserve Item state from GameInfo (+0x93 P1, +0x94 P2; 9 = None).
+    bool ReserveItemValid = false;
+    uint8_t ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
+    uint8_t ReserveItemP2 = Nsmb2UiOffsets::kReserveItemNone;
 };
 
 namespace ui_detail {
@@ -744,6 +758,19 @@ template <typename Memory>
             memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
             ui_detail::IsValidGuestPtr(pauseTopPtr)) {
             snap.CoursePauseTopState = ui_detail::ReadPanelLifecycle(memory, pauseTopPtr, addrs);
+        }
+    }
+
+    if (snap.Scene == Nsmb2SceneId::Course && addrs.GameInfoInstance != 0U) {
+        uint32_t giPtr = 0U;
+        uint8_t r1 = Nsmb2UiOffsets::kReserveItemNone;
+        uint8_t r2 = Nsmb2UiOffsets::kReserveItemNone;
+        if (memory.Read32(addrs.GameInfoInstance, &giPtr) && ui_detail::IsValidGuestPtr(giPtr) &&
+            memory.Read8(giPtr + Nsmb2UiOffsets::kGameInfoReserveP1Off, &r1) &&
+            memory.Read8(giPtr + Nsmb2UiOffsets::kGameInfoReserveP2Off, &r2)) {
+            snap.ReserveItemValid = true;
+            snap.ReserveItemP1 = r1;
+            snap.ReserveItemP2 = r2;
         }
     }
 

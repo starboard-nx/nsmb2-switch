@@ -6,6 +6,15 @@
 #include "nsmb2_ui_guest_state.h"
 #include "nsmb2_ui_i18n.h"
 
+#if defined(__SWITCH__)
+#include "sm3dl_hang_watchdog.h"
+#include "sm3dl_native_hid_edge_capture.h"
+#include "starboard_hd_rumble.h"
+#include <switch.h>
+#endif
+
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 
@@ -45,14 +54,238 @@ bool ReadNsmb2P1CoursePaused(void*) noexcept {
     return P1CoursePaused().load(std::memory_order_acquire);
 }
 
+#if defined(__SWITCH__)
+[[nodiscard]] Sm3dlNativeGame::SwitchNpadStyleKind DetectSwitchNpadStyle(HidNpadIdType npadId) noexcept {
+    const u32 style = hidGetNpadStyleSet(npadId);
+    if ((style & HidNpadStyleTag_NpadFullKey) != 0U) {
+        return Sm3dlNativeGame::SwitchNpadStyleKind::FullKey;
+    }
+    if ((style & HidNpadStyleTag_NpadJoyDual) != 0U) {
+        return Sm3dlNativeGame::SwitchNpadStyleKind::JoyDual;
+    }
+    if ((style & HidNpadStyleTag_NpadJoyLeft) != 0U) {
+        return Sm3dlNativeGame::SwitchNpadStyleKind::JoyLeft;
+    }
+    if ((style & HidNpadStyleTag_NpadJoyRight) != 0U) {
+        return Sm3dlNativeGame::SwitchNpadStyleKind::JoyRight;
+    }
+    return Sm3dlNativeGame::SwitchNpadStyleKind::None;
+}
+
+[[nodiscard]] bool ReadSwitchNpadRaw(
+    HidNpadIdType npadId,
+    Sm3dlNativeGame::SwitchNpadStyleKind& styleOut,
+    uint64_t& buttonsOut,
+    int32_t& lxOut, int32_t& lyOut,
+    int32_t& rxOut, int32_t& ryOut) noexcept {
+    styleOut = DetectSwitchNpadStyle(npadId);
+    buttonsOut = 0U;
+    lxOut = lyOut = rxOut = ryOut = 0;
+    if (styleOut == Sm3dlNativeGame::SwitchNpadStyleKind::None) {
+        return false;
+    }
+    constexpr u32 kConnMask = static_cast<u32>(HidNpadAttribute_IsConnected);
+    constexpr u32 kDualConnMask =
+        static_cast<u32>(HidNpadAttribute_IsConnected) |
+        static_cast<u32>(HidNpadAttribute_IsLeftConnected) |
+        static_cast<u32>(HidNpadAttribute_IsRightConnected);
+    if (styleOut == Sm3dlNativeGame::SwitchNpadStyleKind::FullKey) {
+        HidNpadFullKeyState st{};
+        if (hidGetNpadStatesFullKey(npadId, &st, 1U) > 0U && (st.attributes & kConnMask) != 0U) {
+            buttonsOut = st.buttons;
+            lxOut = st.analog_stick_l.x;
+            lyOut = st.analog_stick_l.y;
+            rxOut = st.analog_stick_r.x;
+            ryOut = st.analog_stick_r.y;
+            return true;
+        }
+        return false;
+    }
+    if (styleOut == Sm3dlNativeGame::SwitchNpadStyleKind::JoyDual) {
+        HidNpadJoyDualState st{};
+        if (hidGetNpadStatesJoyDual(npadId, &st, 1U) > 0U && (st.attributes & kDualConnMask) != 0U) {
+            buttonsOut = st.buttons;
+            lxOut = st.analog_stick_l.x;
+            lyOut = st.analog_stick_l.y;
+            rxOut = st.analog_stick_r.x;
+            ryOut = st.analog_stick_r.y;
+            return true;
+        }
+        return false;
+    }
+    if (styleOut == Sm3dlNativeGame::SwitchNpadStyleKind::JoyLeft) {
+        HidNpadJoyLeftState st{};
+        if (hidGetNpadStatesJoyLeft(npadId, &st, 1U) > 0U && (st.attributes & kConnMask) != 0U) {
+            buttonsOut = st.buttons;
+            lxOut = st.analog_stick_l.x;
+            lyOut = st.analog_stick_l.y;
+            return true;
+        }
+        return false;
+    }
+    if (styleOut == Sm3dlNativeGame::SwitchNpadStyleKind::JoyRight) {
+        HidNpadJoyRightState st{};
+        if (hidGetNpadStatesJoyRight(npadId, &st, 1U) > 0U && (st.attributes & kConnMask) != 0U) {
+            buttonsOut = st.buttons;
+            rxOut = st.analog_stick_r.x;
+            ryOut = st.analog_stick_r.y;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+[[nodiscard]] bool IsSwitchNpadConnected(HidNpadIdType npadId) noexcept {
+    Sm3dlNativeGame::SwitchNpadStyleKind style = Sm3dlNativeGame::SwitchNpadStyleKind::None;
+    uint64_t buttons = 0U;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    return ReadSwitchNpadRaw(npadId, style, buttons, lx, ly, rx, ry);
+}
+
+[[nodiscard]] uint32_t GamepadMaskToCtrHidButtons(uint32_t gbMask) noexcept {
+    // ThreeDsRecomp::Input::GamepadButton bits 0..16 -> 3DS HID bits.
+    uint32_t hid = 0U;
+    if ((gbMask & (1U << 0U)) != 0U)  hid |= (1U << 0U);  // A
+    if ((gbMask & (1U << 1U)) != 0U)  hid |= (1U << 1U);  // B
+    if ((gbMask & (1U << 2U)) != 0U)  hid |= (1U << 10U); // X
+    if ((gbMask & (1U << 3U)) != 0U)  hid |= (1U << 11U); // Y
+    if ((gbMask & (1U << 4U)) != 0U)  hid |= (1U << 2U);  // Back / Minus -> Select
+    if ((gbMask & (1U << 6U)) != 0U)  hid |= (1U << 3U);  // Start / Plus -> Start
+    if ((gbMask & (1U << 9U)) != 0U)  hid |= (1U << 9U);  // LeftShoulder -> L
+    if ((gbMask & (1U << 10U)) != 0U) hid |= (1U << 8U);  // RightShoulder -> R
+    if ((gbMask & (1U << 11U)) != 0U) hid |= (1U << 6U);  // DpadUp
+    if ((gbMask & (1U << 12U)) != 0U) hid |= (1U << 7U);  // DpadDown
+    if ((gbMask & (1U << 13U)) != 0U) hid |= (1U << 5U);  // DpadLeft
+    if ((gbMask & (1U << 14U)) != 0U) hid |= (1U << 4U);  // DpadRight
+    if ((gbMask & (1U << 15U)) != 0U) hid |= (1U << 14U); // LeftTrigger -> ZL
+    if ((gbMask & (1U << 16U)) != 0U) hid |= (1U << 15U); // RightTrigger -> ZR
+    return hid;
+}
+
+[[nodiscard]] bool LaunchSwitchCoopControllerApplet() noexcept {
+    Sm3dlNativeGame::HangWatch::PauseScope watchdogPause;
+
+    // Show strictly 2 player slots (Mario & Luigi) inside Horizon's native
+    // Controller Support Applet, requiring 2 linked controllers (no single-handheld).
+    const std::array<HidNpadIdType, 3U> twoPlayerIds = {
+        HidNpadIdType_No1,
+        HidNpadIdType_No2,
+        HidNpadIdType_Handheld,
+    };
+    (void)hidSetSupportedNpadIdType(twoPlayerIds.data(), twoPlayerIds.size());
+    (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
+    (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+
+    HidLaControllerSupportArg arg{};
+    hidLaCreateControllerSupportArg(&arg);
+    arg.hdr.player_count_min = 2;
+    arg.hdr.player_count_max = 2;
+    arg.hdr.enable_take_over_connection = 1;
+    arg.hdr.enable_left_justify = 1;
+    arg.hdr.enable_permit_joy_dual = 1;
+    arg.hdr.enable_single_mode = 0;
+    arg.hdr.enable_identification_color = 1;
+    arg.identification_color[0] = {228U, 38U, 32U, 255U};  // Mario Red
+    arg.identification_color[1] = {38U, 178U, 68U, 255U};  // Luigi Green
+    arg.enable_explain_text = 1;
+    (void)hidLaSetExplainText(&arg, "Mario", HidNpadIdType_No1);
+    (void)hidLaSetExplainText(&arg, "Luigi", HidNpadIdType_No2);
+
+    HidLaControllerSupportResultInfo resultInfo{};
+    const Result rc = hidLaShowControllerSupport(&resultInfo, &arg);
+
+    // Restore full 8-player supported Npad ID set so normal controller swapping works.
+    const std::array<HidNpadIdType, 9U> allPlayerIds = {
+        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
+        HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
+        HidNpadIdType_Handheld,
+    };
+    (void)hidSetSupportedNpadIdType(allPlayerIds.data(), allPlayerIds.size());
+    (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
+    (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+
+    const bool confirmed = R_SUCCEEDED(rc) && resultInfo.player_count >= 2;
+    std::fprintf(stderr, "NSMB2_COOP_APPLET rc=0x%x players=%d confirmed=%d\n",
+                 rc, static_cast<int>(resultInfo.player_count), confirmed ? 1 : 0);
+    return confirmed;
+}
+#else
+[[nodiscard]] bool LaunchSwitchCoopControllerApplet() noexcept {
+    return StarboardCtr::IsCoopPortScripted(1U);
+}
+#endif
+
+[[nodiscard]] bool HasTwoControllersLinked(void*) noexcept {
+    if (StarboardCtr::IsCoopPortScripted(1U)) {
+        return true;
+    }
+#if defined(__SWITCH__)
+    return IsSwitchNpadConnected(HidNpadIdType_No1) && IsSwitchNpadConnected(HidNpadIdType_No2);
+#else
+    return false;
+#endif
+}
+
+Nsmb2CoopHooks& CoopHooks() noexcept;
+
+[[nodiscard]] StarboardCtr::CoopPortInput ReadNsmb2Port1Input(void*) noexcept {
+    if (StarboardCtr::IsCoopPortScripted(1U)) {
+        return StarboardCtr::ReadCoopPort(1U);
+    }
+#if defined(__SWITCH__)
+    if (!CoopHooks().Enabled()) {
+        return {};
+    }
+    Sm3dlNativeGame::SwitchNpadStyleKind style = Sm3dlNativeGame::SwitchNpadStyleKind::None;
+    uint64_t rawButtons = 0U;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    const bool connected = ReadSwitchNpadRaw(
+        HidNpadIdType_No2, style, rawButtons, lx, ly, rx, ry);
+
+    StarboardCtr::CoopPortInput out{};
+    out.Joined = true;
+    out.Connected = connected;
+    if (!connected) {
+        return out;
+    }
+
+    StarboardCtr::HdRumble::SetPlayer2NpadSlot(1U);
+    HidNpadJoyHoldType holdType = HidNpadJoyHoldType_Vertical;
+    (void)hidGetNpadJoyHoldType(&holdType);
+    const bool horiz = (holdType == HidNpadJoyHoldType_Horizontal);
+    const bool sideways = Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style);
+    const uint32_t gbMask = Sm3dlNativeGame::MapSwitchNpadStyleButtonsToGamepadMask(
+        rawButtons, style, /*crossShoulders=*/false, horiz);
+    const auto sticks = Sm3dlNativeGame::MapSwitchNpadStyleSticks(
+        lx, ly, rx, ry, style, horiz);
+
+    const int32_t cpx = std::clamp((static_cast<int32_t>(sticks.LeftX) * 154) / 32767, -154, 154);
+    const int32_t cpy = std::clamp((static_cast<int32_t>(sticks.LeftY) * 154) / 32767, -154, 154);
+    out.CirclePadX = static_cast<int16_t>(cpx);
+    out.CirclePadY = static_cast<int16_t>(cpy);
+    out.Sideways = sideways;
+    out.GuestButtons = GamepadMaskToCtrHidButtons(gbMask) |
+                       StarboardCtr::CoopCirclePadDirections(out.CirclePadX, out.CirclePadY);
+    // On a single sideways Joy-Con, stick click sets DpadUp (bit 11 in gbMask).
+    out.ReserveItemTriggered = sideways && ((gbMask & (1U << 11U)) != 0U);
+    return out;
+#else
+    return StarboardCtr::ReadCoopPort(1U);
+#endif
+}
+
 Nsmb2CoopHooks& CoopHooks() noexcept {
-    static Nsmb2CoopHooks hooks = [] {
-        Nsmb2CoopHooks h;
-        h.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
-        h.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
-        h.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
-        return h;
+    static Nsmb2CoopHooks hooks;
+    static const bool initialized = [&]() noexcept {
+        hooks.SetPort1Source(&ReadNsmb2Port1Input, nullptr);
+        hooks.SetTwoControllersLinkedSource(&HasTwoControllersLinked, nullptr);
+        hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
+        hooks.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
+        hooks.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
+        return true;
     }();
+    (void)initialized;
     return hooks;
 }
 
@@ -66,6 +299,11 @@ std::atomic<bool>& OpeningSkipPending() noexcept {
     return pending;
 }
 
+Nsmb2CutsceneSkipRevealState& OpeningSkipReveal() noexcept {
+    static Nsmb2CutsceneSkipRevealState state{};
+    return state;
+}
+
 StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     StarboardCtr::CutsceneSkipStatus status{};
     status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
@@ -76,7 +314,9 @@ StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     }
     const bool pending = OpeningSkipPending().load(std::memory_order_acquire);
     status.Active = true;
-    status.Waiting = snap.OpeningDemoReadyToSkip && !pending;
+    // Hidden-until-pressed (ALBW-style): stay invisible during OpeningDemo until
+    // the player presses a button or taps the screen, then stay revealed for 4s.
+    status.Waiting = snap.OpeningDemoReadyToSkip && !pending && OpeningSkipReveal().IsRevealed();
     return status;
 }
 
@@ -86,6 +326,7 @@ bool Nsmb2CutsceneSkipTrigger(void*) noexcept {
         return false;
     }
     OpeningSkipPending().store(true, std::memory_order_release);
+    OpeningSkipReveal().Reset();
     return true;
 }
 
@@ -103,7 +344,39 @@ Nsmb2NsmbudOverlay& NsmbudOverlay() noexcept {
 
 StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const StarboardCtr::TitleOverlayInput& input) noexcept {
+    // Handle native Switch 2-controller pairing prompt synchronously on the host
+    // UI thread when the player selects "Co-op Play" with < 2 controllers linked.
+    if (CoopHooks().CurrentPairingState() == Nsmb2CoopHooks::PairingState::Requested) {
+        const bool confirmed = LaunchSwitchCoopControllerApplet();
+        CoopHooks().CompletePairing(confirmed);
+        StarboardCtr::TitleOverlayInputResult pairingRes{};
+        pairingRes.HoldsGuest = true;
+        pairingRes.SwallowButtons = 0xFFFFFFFFU;
+        pairingRes.SwallowSticks = true;
+        pairingRes.SwallowPointer = true;
+        return pairingRes;
+    }
+
     const auto snap = LoadNsmb2UiGuestSnapshot();
+
+    // Update ALBW-style hidden-until-pressed cutscene skip reveal window BEFORE
+    // CutsceneSkipController::Step runs on this same host frame.
+    const bool openingReady = snap.Valid && snap.Scene == Nsmb2SceneId::OpeningDemo &&
+                              snap.OpeningDemoActive && snap.OpeningDemoReadyToSkip &&
+                              !OpeningSkipPending().load(std::memory_order_acquire);
+    const uint32_t revealPressed = input.Pressed | (input.GuestPadValid ? input.GuestPressed : 0U);
+    const uint32_t revealHeld = input.Held | (input.GuestPadValid ? input.GuestHeld : 0U);
+    OpeningSkipReveal().Update(
+        input.Seconds,
+        openingReady,
+        input.Blocked || input.SettingsMenuOpen,
+        revealPressed,
+        revealHeld,
+        input.PointerDown);
+    if (OpeningSkipReveal().ConsumeDirectSkipTriggered()) {
+        (void)Nsmb2CutsceneSkipTrigger(nullptr);
+    }
+
     const auto res = NsmbudOverlay().HandleInput(input, snap);
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
     const bool zrHeld = !input.Blocked && !input.SettingsMenuOpen &&
@@ -138,6 +411,7 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
 void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -183,6 +457,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     if (hooks.Update(memory)) {
         LogBuildSignature(hooks);
     }
+    Nsmb2CoopHooks& coop = CoopHooks();
     const Nsmb2BuildInfo* build = hooks.Build();
     if (build != nullptr && build->Region == Nsmb2BuildRegion::Europe) {
         if (OpeningSkipPending().load(std::memory_order_acquire)) {
@@ -195,10 +470,16 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
         if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
             OpeningSkipPending().store(false, std::memory_order_release);
         }
+        // Returning to Title Mode Select (Solo / Co-op / Options) clears any
+        // prior Title Co-op selection so choosing Solo Play stays cleanly 1P.
+        if (snap.Valid && snap.Scene == Nsmb2SceneId::TitleMenu &&
+            (snap.PlayerSelectState == Nsmb2PanelLifecycle::Opening ||
+             snap.PlayerSelectState == Nsmb2PanelLifecycle::Active)) {
+            coop.NotifyTitleModeSelectVisible();
+        }
         (void)TryLiftNsmb2PauseBanner(memory, kNsmb2UiAddrsEurV0, snap);
         PublishNsmb2UiGuestSnapshot(snap);
     }
-    Nsmb2CoopHooks& coop = CoopHooks();
     auto mem = memory;
     if (coop.Update(mem)) {
         LogCoopStatus(coop);
@@ -210,6 +491,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -219,6 +501,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -234,6 +517,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);

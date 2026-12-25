@@ -37,8 +37,8 @@ public:
     static constexpr uint32_t kBgDrawPreHookPc = 0xFFFF0210U;
     static constexpr uint32_t kBgDrawPostHookPc = 0xFFFF0214U;
     static constexpr uint32_t kTitleDrawPreHookPc = 0xFFFF0218U;
-    static constexpr float kTitleLogoScale = 0.68F;
-    static constexpr float kTitleLogoLiftY = 44.0F;
+    static constexpr float kTitleLogoScale = 0.62F;
+    static constexpr float kTitleLogoLiftY = 58.0F;
     // Slot 22 (22 * 0x1BC + 0x28 = 0x2650) = Model/Demo/title_logo.bcres.
     static constexpr uint32_t kOpeningDemoTitleLogoOff = 0x2650U;
     static constexpr uint32_t kAnimModelNwModelOff = 0x08U;

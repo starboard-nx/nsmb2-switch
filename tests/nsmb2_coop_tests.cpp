@@ -437,8 +437,8 @@ void TestEndToEndCoopHooks() {
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
     (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ZL
 
-    // ScCourse: R triggers Jump on ground AND airborne (Wall Jump / Swim / Flutter),
-    // and emits clean Release when let go!
+    // ScCourse: L / R / ZR keep native NSMB2 Spin/Twirl (NEVER inject kSeadBtnA ground jump!),
+    // while ZL injects kSeadBtnDown (Ground Pound in mid-air / Crouch on ground)!
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
@@ -446,41 +446,44 @@ void TestEndToEndCoopHooks() {
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
                 nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnR | kSeadBtnA)) ==
-                    (kSeadBtnR | kSeadBtnA) &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnA) != 0U,
-            "1P ScCourse R press must inject kSeadBtnA Jump (Hold + Trig)");
-
-    // Release R -> emits kSeadBtnA Release edge for crisp short-hops!
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, kSeadBtnR);
-    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x10U) & kSeadBtnA) != 0U,
-            "1P releasing R in ScCourse must emit kSeadBtnA Release edge");
-
-    // Paused in ScCourse: L/R/ZR must NOT inject kSeadBtnA (never confirms Pause menu)!
-    mockP1Paused = true;
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnL);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnL);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
-    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
-            "Paused ScCourse must never inject kSeadBtnA from L/R/ZR");
-    mockP1Paused = false;
+            "1P ScCourse R press must keep native Spin/Twirl without injecting kSeadBtnA jump");
 
-    // ZL in ScCourse must NEVER mirror to kSeadBtnL or kSeadBtnA (dedicated Reserve Item)!
+    // ZL in ScCourse (not paused) -> kSeadBtnDown (Ground Pound / Crouch), NEVER kSeadBtnL or Jump!
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
     mockP1Zl = true;
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnDown) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnDown) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnL | kSeadBtnA)) == 0U,
-            "ScCourse P1 ZL must never mirror to kSeadBtnL or Jump");
+            "ScCourse P1 ZL must mirror cleanly to kSeadBtnDown (Ground Pound / Crouch)");
+    // Releasing ZL emits clean kSeadBtnDown Release edge!
     mockP1Zl = false;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnDown) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x10U) & kSeadBtnDown) != 0U,
+            "Releasing P1 ZL in ScCourse must emit clean kSeadBtnDown Release edge");
+
+    // Paused in ScCourse: ZL must NOT inject kSeadBtnDown (never moves Pause cursor)!
+    mockP1Paused = true;
+    mockP1Zl = true;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnDown | kSeadBtnA)) == 0U,
+            "Paused ScCourse must never inject kSeadBtnDown or kSeadBtnA from ZL");
+    mockP1Zl = false;
+    mockP1Paused = false;
 
     // 3a-ter. P1 live ZR -> kSeadBtnR mirroring works in 1P solo on BOTH
-    //         World Map (World Next, no Jump) and Course (Jump / Wall-Jump / Flutter)!
+    //         World Map (World Next) and Course (native Spin / Twirl, zero kSeadBtnA)!
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
     mockP1Zr = true;
@@ -500,11 +503,10 @@ void TestEndToEndCoopHooks() {
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
     mockP1Zr = true;
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnR | kSeadBtnA)) ==
-                    (kSeadBtnR | kSeadBtnA) &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & (kSeadBtnR | kSeadBtnA)) ==
-                    (kSeadBtnR | kSeadBtnA),
-            "P1 ZR in ScCourse mirrors cleanly to Jump (kSeadBtnR | kSeadBtnA)");
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnR) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
+            "P1 ZR in ScCourse mirrors cleanly to native kSeadBtnR Spin/Twirl (never kSeadBtnA jump)");
     mockP1Zr = false;
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
@@ -513,10 +515,16 @@ void TestEndToEndCoopHooks() {
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
 
-    // 3b. Clicking "Co-op Play" on Title Menu fires TitleMatchBegin + TitleMatchExec:
-    //     starts native TitleModeSelectLayout close animation (vtable+0x5C), ticks
-    //     0x00362FF8 + polls 0x00371CC4 until closed, then enables Couch Co-op and
-    //     tail-calls changeState(State_FileSelect = 0x0061BB58)!
+    // 3b. Native Switch 2-Controller Co-op Pairing Flow on Title Menu:
+    //     - If < 2 controllers linked, TitleMatchFinish requests Controller Applet!
+    //     - If user cancels applet -> cleanly returns to State_TitleModeSelect (0x0061BB38)!
+    //     - If user confirms applet (or 2 controllers already linked) -> immediately
+    //       enables 2P Co-op and transitions to State_FileSelect (0x0061BB58)!
+    bool mockTwoLinked = false;
+    coop.SetTwoControllersLinkedSource(
+        [](void* ctx) noexcept -> bool { return *static_cast<const bool*>(ctx); },
+        &mockTwoLinked);
+
     constexpr uint32_t kTitleLayout       = 0x14002400U;
     constexpr uint32_t kTitleLayoutVtable = 0x14002500U;
     constexpr uint32_t kTitleLayoutClose  = 0x00363100U;
@@ -551,7 +559,7 @@ void TestEndToEndCoopHooks() {
                 coop.GetStats().TitleCoopRedirects == 0U,
             "TitleMatchFinish must wait while ModeSelect out-animation is still playing");
 
-    // Frame 2: ModeSelect reached State_Closed (0x00628BB4) -> File Select!
+    // Frame 2: ModeSelect closed with < 2 controllers linked -> requests Switch Controller Applet!
     regs[0] = kTitleScene;
     regs[14] = 0x0024AA00U;
     Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc) &&
@@ -562,12 +570,51 @@ void TestEndToEndCoopHooks() {
             "Second TitleMatchCheck must query StateMgr::getCurrentStateId");
     regs[0] = kAddr.TitleLayoutClosedStateId; // State_Closed!
     Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
+                nextPc == 0x0024AA00U &&
+                coop.CurrentPairingState() == Nsmb2CoopHooks::PairingState::Requested &&
+                !coop.Enabled(),
+            "With < 2 controllers linked, TitleMatchFinish must request Controller Support Applet");
+
+    // User cancels Controller Applet -> cleanly returns to State_TitleModeSelect (0x0061BB38)!
+    coop.CompletePairing(false);
+    regs[0] = kTitleScene;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc), "Cancel Exec");
+    Require(coop.ExecuteHook(kCoopTitleMatchCheckPc, st, mem, &nextPc), "Cancel Check");
+    regs[0] = kAddr.TitleLayoutClosedStateId;
+    Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
+                nextPc == kChangeStateFn && regs[0] == kTitleScene &&
+                regs[1] == kAddr.TitleModeSelectStateAddr && !coop.Enabled() &&
+                coop.GetStats().TitleCoopCancellations == 1U,
+            "Cancelling Controller Applet must return cleanly to State_TitleModeSelect (0x0061BB38)");
+
+    // User clicks Co-op Play again and links 2 controllers -> immediate File Select + Co-op armed!
+    mockTwoLinked = true;
+    regs[0] = kTitleScene;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc), "Confirm Exec");
+    Require(coop.ExecuteHook(kCoopTitleMatchCheckPc, st, mem, &nextPc), "Confirm Check");
+    regs[0] = kAddr.TitleLayoutClosedStateId;
+    Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
                 nextPc == kChangeStateFn && regs[0] == kTitleScene &&
                 regs[1] == kAddr.TitleFileSelectStateAddr && regs[14] == 0x0024AA00U,
-            "TitleMatchFinish must transition cleanly to State_FileSelect once ModeSelect closes");
-    Require(coop.Enabled() && coop.WantExtraPorts() == 1U &&
-                coop.GetStats().TitleCoopRedirects == 1U,
-            "TitleMatchFinish must auto-enable Couch Co-op and request 2P Npad slots");
+            "With 2 controllers linked, TitleMatchFinish must transition cleanly to State_FileSelect");
+    Require(coop.Enabled() && coop.TitleCoopSelected() &&
+                coop.WantExtraPorts() == 0U && coop.GetStats().TitleCoopRedirects == 1U,
+            "TitleMatchFinish arms 2P Co-op seamlessly with WantExtraPorts==0 (zero L+R corner toast)");
+
+    // Returning to TitleModeSelect clears TitleCoopSelected back to solo, then re-arm for 3c..3h.
+    coop.NotifyTitleModeSelectVisible();
+    Require(!coop.Enabled() && !coop.TitleCoopSelected(),
+            "Returning to TitleModeSelect must clear TitleCoopSelected so Solo Play stays 1P");
+    regs[0] = kTitleScene;
+    regs[14] = 0x0024AA00U;
+    Require(coop.ExecuteHook(kCoopTitleMatchExecPc, st, mem, &nextPc), "Rearm Exec");
+    Require(coop.ExecuteHook(kCoopTitleMatchCheckPc, st, mem, &nextPc), "Rearm Check");
+    regs[0] = kAddr.TitleLayoutClosedStateId;
+    Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
+                coop.Enabled() && coop.TitleCoopSelected(),
+            "Re-selecting Co-op Play with 2 linked controllers re-arms 2P Co-op");
 
     // Next Update() patches RootTask::calc and WipeMgr::calc.
     Require(coop.Update(mem) && coop.HooksPatched(),
@@ -575,6 +622,20 @@ void TestEndToEndCoopHooks() {
     Require(mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
                 mem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc,
             "RootTask & WipeMgr vtable slots must hold synthetic hook PCs");
+
+    // 3b-bis. Even on TitleMenu BEFORE P2 presses L+R (mockP2.Joined == false),
+    //         TitleCoopSelected immediately arms dNetGameMgr::mState = 50 so Luigi
+    //         ALWAYS spawns on Course 1!
+    mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+    mockP2.Joined = false;
+    regs[0] = 0x14009000U;
+    regs[14] = 0x00130000U;
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+            "TitleCoopSelected must arm dNetGameMgr::mState=50 immediately on TitleMenu before Course entry");
+    // Reset to Solo to exercise 3c World Map activation cleanly.
+    mem.PutU32(kNetMgrAddr + Off::kNetMgrState, kNetStateSolo);
 
     // 3c. World Map (CourseSelect=18) + P2 joined -> Hook 1 enters state 50, Host mode,
     //     clears ErrMgr & FlagMgr, temporarily clears mHidSyncState=0 for solo P1 update.
@@ -690,8 +751,8 @@ void TestEndToEndCoopHooks() {
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
             "P2 Start in-course must forward Pause cleanly into SyncedPad[0]");
 
-    // 3f-bis. Wave 8: P2 ZL in-course drops P2 Reserve Item cleanly WITHOUT leaking
-    //         kSeadBtnL Spin Jump into SyncedPad[1]!
+    // 3f-bis. NSMBUD controls: P2 ZL in-course maps to kSeadBtnDown (Ground Pound /
+    //         Crouch) WITHOUT triggering Reserve Item or kSeadBtnL / kSeadBtnA!
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
     mockP2.GuestButtons = (1U << 14U); // HID ZL only
@@ -701,10 +762,10 @@ void TestEndToEndCoopHooks() {
                 nextPc == kAddr.NetGameDataPackLocalPc,
             "P2 ZL Hook 2");
     Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "P2 ZL PackPost");
-    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U &&
-                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnL) == 0U &&
-                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnA) == 0U,
-            "Wave 8: P2 ZL in-course must trigger Reserve Item without leaking kSeadBtnL/Spin Jump");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnDown) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & (kSeadBtnL | kSeadBtnA)) == 0U,
+            "P2 ZL in-course must trigger kSeadBtnDown (Ground Pound/Crouch), not Reserve Item or L/Jump");
 
     // 3g. Mid-course P2 disconnect: keeps mState == 50 and auto-bubbles Luigi when unbubbled,
     //     stopping cleanly as soon as PlayerMgr::mBubbleMask bit 1 sets!

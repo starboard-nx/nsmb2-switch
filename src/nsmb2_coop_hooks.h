@@ -29,6 +29,7 @@
 #include "starboard_title_hooks.h"
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -42,7 +43,7 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 1U> kNsmb2CoopSet
      "coop_enabled",
      "NSMB2_COOP",
      "Two-player co-op",
-     "Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
+     "Mario & Luigi local co-op (connect 2 controllers via Co-op Play)",
      {},
      "Controls",
      false},
@@ -54,6 +55,13 @@ class Nsmb2CoopHooks {
         NotChecked  = 0,
         Supported   = 1,
         Unsupported = 2,
+    };
+
+    enum class PairingState : uint8_t {
+        Idle      = 0,
+        Requested = 1,
+        Confirmed = 2,
+        Cancelled = 3,
     };
 
     struct Stats {
@@ -79,6 +87,7 @@ class Nsmb2CoopHooks {
         uint64_t P2ReserveItems = 0U;
         uint64_t P2Pauses = 0U;
         uint64_t TitleCoopRedirects = 0U;
+        uint64_t TitleCoopCancellations = 0U;
         uint64_t ChainFaults = 0U;
     };
 
@@ -86,6 +95,7 @@ class Nsmb2CoopHooks {
     using P1ZrSourceFn = bool (*)(void* context) noexcept;
     using P1ZlSourceFn = bool (*)(void* context) noexcept;
     using P1CoursePausedSourceFn = bool (*)(void* context) noexcept;
+    using TwoControllersLinkedFn = bool (*)(void* context) noexcept;
 
     [[nodiscard]] static StarboardCtr::CoopPortInput DefaultPort1Source(void* /*context*/) noexcept {
         return StarboardCtr::ReadCoopPort(1U);
@@ -103,23 +113,54 @@ class Nsmb2CoopHooks {
         return false;
     }
 
+    [[nodiscard]] static bool DefaultTwoControllersLinked(void* /*context*/) noexcept {
+        return StarboardCtr::IsCoopPortScripted(1U);
+    }
+
     Nsmb2CoopHooks() noexcept = default;
 
     void SetEnabled(bool enabled) noexcept {
-        mEnabled = enabled;
-        mStats.Enabled = enabled;
+        mSettingsEnabled = enabled;
+        if (!enabled) {
+            mTitleCoopSelected = false;
+        }
+        mStats.Enabled = EffectiveEnabled();
     }
 
-    [[nodiscard]] bool Enabled() const noexcept { return mEnabled; }
+    void NotifyTitleModeSelectVisible() noexcept {
+        if (mTitleCoopSelected) {
+            mTitleCoopSelected = false;
+            mStats.Enabled = EffectiveEnabled();
+        }
+    }
+
+    [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
+    [[nodiscard]] bool TitleCoopSelected() const noexcept { return mTitleCoopSelected; }
     [[nodiscard]] BuildSupport Support() const noexcept { return mSupport; }
     [[nodiscard]] bool HooksPatched() const noexcept {
         return mStats.RootTaskPatched && mStats.WipeMgrPatched;
     }
     [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
 
-    // Number of extra Switch controller ports requested (1 -> CoopSupportedNpadPlayers(1) == 2).
+    // Pairing handshake between guest thread (Title Co-op Play selection) and
+    // host UI thread (Switch Controller Support Applet).
+    [[nodiscard]] PairingState CurrentPairingState() const noexcept {
+        return mPairingState.load(std::memory_order_acquire);
+    }
+
+    void CompletePairing(bool confirmed) noexcept {
+        mPairingState.store(confirmed ? PairingState::Confirmed : PairingState::Cancelled,
+                            std::memory_order_release);
+    }
+
+    // Request extra Starboard runtime ports ONLY when a scripted test drives
+    // port 1 (suppresses L+R join corner toasts completely on normal/Switch runs,
+    // where NSMB2 uses Switch Controller Support Applet + direct No2 Npad input).
     [[nodiscard]] uint32_t WantExtraPorts() const noexcept {
-        return (mEnabled && mSupport != BuildSupport::Unsupported) ? 1U : 0U;
+        return (EffectiveEnabled() && mSupport != BuildSupport::Unsupported &&
+                StarboardCtr::IsCoopPortScripted(1U))
+                   ? 1U
+                   : 0U;
     }
 
     void SetPort1Source(Port1SourceFn fn, void* context) noexcept {
@@ -142,12 +183,18 @@ class Nsmb2CoopHooks {
         mP1CoursePausedContext = context;
     }
 
+    void SetTwoControllersLinkedSource(TwoControllersLinkedFn fn, void* context) noexcept {
+        mTwoControllersLinkedSource = (fn != nullptr) ? fn : &DefaultTwoControllersLinked;
+        mTwoControllersLinkedContext = context;
+    }
+
     [[nodiscard]] bool ShouldUpdate() const noexcept {
         if (mSupport == BuildSupport::Unsupported) {
             return false;
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
-               !mStats.WipeMgrPatched || mEnabled || mStats.RootTaskPatched || mGuestCoopActive;
+               !mStats.WipeMgrPatched || EffectiveEnabled() || mStats.RootTaskPatched ||
+               mGuestCoopActive;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -161,7 +208,7 @@ class Nsmb2CoopHooks {
     }
 
     [[nodiscard]] const char* CurrentModeMarker() const noexcept {
-        if (!mEnabled || mSupport == BuildSupport::Unsupported) {
+        if (!EffectiveEnabled() || mSupport == BuildSupport::Unsupported) {
             return "solo";
         }
         if (mStats.LastNetState == nsmb2_coop::kNetStateCoopActive) {
@@ -190,16 +237,16 @@ class Nsmb2CoopHooks {
         mPendingP2Bubble = false;
         mP2State = {};
         mPrevP2PauseHeld = false;
-        mPrevP2ZlHeld = false;
         mP1ChordLatched = false;
         mP2ChordLatched = false;
-        mP1GroundSpinJumpHeld = false;
-        mP2GroundSpinJumpHeld = false;
         mPrevP1ZrHeld = false;
-        mPrevP1ZlHeld = false;
+        mPrevP1ZlBit = 0U;
+        mTitleCoopSelected = false;
+        mPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
+        mStats.Enabled = EffectiveEnabled();
         mStats.RootTaskPatched = false;
         mStats.WipeMgrPatched = false;
         mStats.TitleMatchPatched = false;
@@ -249,11 +296,11 @@ class Nsmb2CoopHooks {
         const auto wipeSpec = WipeMgrSlotSpec();
 
         // Keep WipeMgr::calc patched on verified EUR v0 so 1P solo mode also gets
-        // zero-touch in-course NSMBUD shoulder Reserve Item drops (L/R/ZL/ZR).
+        // NSMBUD controls (ZL Ground Pound / Crouch, ZR Spin / World Next).
         const auto wipeState = starboard::coop::ApplySlotPatch(memory, wipeSpec);
         mStats.WipeMgrPatched = (wipeState == starboard::coop::SlotState::Patched);
 
-        if (mEnabled || mGuestCoopActive) {
+        if (EffectiveEnabled() || mGuestCoopActive) {
             if (mStats.WipeMgrPatched) {
                 const auto s1 = starboard::coop::ApplySlotPatch(memory, rootSpec);
                 mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
@@ -304,7 +351,7 @@ class Nsmb2CoopHooks {
         if (out == nullptr || size == 0U) {
             return 0U;
         }
-        if (!mEnabled && mSupport == BuildSupport::NotChecked && mStats.MainLoopHooks == 0U) {
+        if (!EffectiveEnabled() && mSupport == BuildSupport::NotChecked && mStats.MainLoopHooks == 0U) {
             return 0U;
         }
         if (mSupport == BuildSupport::Unsupported) {
@@ -316,7 +363,7 @@ class Nsmb2CoopHooks {
             out, size,
             "nsmb2_coop=%d coop_state=%u scene=%u p2_frames=%llu packs=%llu "
             "p_mask=0x%X p1=0x%08X p2=0x%08X bub=%llu/%llu res=%llu/%llu redir=%llu",
-            (mEnabled && HooksPatched()) ? 1 : 0,
+            (EffectiveEnabled() && HooksPatched()) ? 1 : 0,
             mStats.LastNetState,
             static_cast<unsigned>(mStats.LastSceneId),
             static_cast<unsigned long long>(mStats.P2JoinedFrames),
@@ -408,7 +455,7 @@ class Nsmb2CoopHooks {
             (void)mTitleMatchChain.Finish(r, true);
             ++mStats.ChainFaults;
         }
-        return FinishTitleCoopRedirect(r, mem);
+        return ResolveTitleCoopPairing(r, mem, r[14]);
     }
 
     uint32_t OnTitleMatchCheck(uint32_t* r) noexcept {
@@ -452,14 +499,38 @@ class Nsmb2CoopHooks {
         if (!closed) {
             return origLr;
         }
-        return FinishTitleCoopRedirect(r, mem);
+        return ResolveTitleCoopPairing(r, mem, origLr);
+    }
+
+    template <typename Memory>
+    uint32_t ResolveTitleCoopPairing(uint32_t* r, Memory& mem, uint32_t origLr) noexcept {
+        const PairingState ps = mPairingState.load(std::memory_order_acquire);
+        if (ps == PairingState::Idle) {
+            if (HasTwoControllersLinked()) {
+                return FinishTitleCoopRedirect(r, mem);
+            }
+            // Ask host UI thread to invoke the native Switch Controller Support
+            // Applet (requiring 2 linked controllers) while staying cleanly on
+            // State_EnterMatching until Confirmed or Cancelled.
+            mPairingState.store(PairingState::Requested, std::memory_order_release);
+            return origLr;
+        }
+        if (ps == PairingState::Requested) {
+            return origLr;
+        }
+        mPairingState.store(PairingState::Idle, std::memory_order_release);
+        if (ps == PairingState::Confirmed) {
+            return FinishTitleCoopRedirect(r, mem);
+        }
+        return CancelTitleCoopRedirect(r, mem);
     }
 
     template <typename Memory>
     uint32_t FinishTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
         constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
         ++mStats.TitleCoopRedirects;
-        SetEnabled(true);
+        mTitleCoopSelected = true;
+        mStats.Enabled = EffectiveEnabled();
         StarboardCtr::SetCoopExtraPorts(WantExtraPorts());
 
         const uint32_t titleScene = r[0];
@@ -469,6 +540,26 @@ class Nsmb2CoopHooks {
             ValidGuestPtr(vtable) && mem.Read32(vtable + 0x48U, &changeStateFn) &&
             ValidGuestPtr(changeStateFn)) {
             r[1] = kAddr.TitleFileSelectStateAddr;
+            return changeStateFn;
+        }
+        return r[14];
+    }
+
+    template <typename Memory>
+    uint32_t CancelTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        ++mStats.TitleCoopCancellations;
+        mTitleCoopSelected = false;
+        mStats.Enabled = EffectiveEnabled();
+        StarboardCtr::SetCoopExtraPorts(WantExtraPorts());
+
+        const uint32_t titleScene = r[0];
+        uint32_t vtable = 0U;
+        uint32_t changeStateFn = 0U;
+        if (ValidGuestPtr(titleScene) && mem.Read32(titleScene, &vtable) &&
+            ValidGuestPtr(vtable) && mem.Read32(vtable + 0x48U, &changeStateFn) &&
+            ValidGuestPtr(changeStateFn)) {
+            r[1] = kAddr.TitleModeSelectStateAddr;
             return changeStateFn;
         }
         return r[14];
@@ -560,7 +651,9 @@ class Nsmb2CoopHooks {
 
         mLastPort1 = (mPort1Source != nullptr) ? mPort1Source(mPort1Context)
                                                : StarboardCtr::CoopPortInput{};
-        const bool wantCoopActive = mEnabled && mLastPort1.Joined;
+        const bool wantCoopActive =
+            EffectiveEnabled() &&
+            (mTitleCoopSelected || mLastPort1.Joined || HasTwoControllersLinked());
         if (wantCoopActive) {
             ++mStats.P2JoinedFrames;
         }
@@ -659,15 +752,14 @@ class Nsmb2CoopHooks {
             return kAddr.WipeMgrCalcOrigPc;
         }
 
-        // 1P Solo fast-path: intuitive NSMBUD Switch shoulder mapping on Course & World Map!
+        // 1P Solo fast-path: NSMBUD-style Switch shoulder & trigger mapping!
         //   - Physical Switch L/R/ZL/ZR stay 1:1 (ZlZrAsShoulders = false).
-        //   - On World Map (CourseSelect): ZL mirrors cleanly to kSeadBtnL (pan left)
-        //     and ZR mirrors cleanly to kSeadBtnR (pan right) so all 4 shoulder buttons
-        //     navigate symmetrically with zero dead triggers!
-        //   - In ScCourse (active gameplay, NOT paused): L, R, and ZR mirror cleanly
-        //     to kSeadBtnA (Jump / Wall Jump / Swim / Raccoon Tail Flutter) on BOTH
-        //     ground and mid-air, while ZL remains strictly dedicated to Reserve Item
-        //     drop in Nsmb2NsmbudOverlay (never triggering Jump or L)!
+        //   - In ScCourse (active gameplay, NOT paused):
+        //       * ZL -> kSeadBtnDown (Ground Pound in mid-air / Crouch on ground)
+        //       * L / R / ZR -> native NSMB2 Spin / Mid-Air Twirl (never regular ground jump!)
+        //       * Minus (-) -> Drop Reserve Item (handled cleanly in Nsmb2NsmbudOverlay)
+        //   - On World Map (CourseSelect):
+        //       * ZL -> kSeadBtnL (World Prev), ZR -> kSeadBtnR (World Next)
         if (!mPendingMidFrameSync) {
             uint16_t rawSceneId = 0U;
             if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId)) {
@@ -677,26 +769,23 @@ class Nsmb2CoopHooks {
                 if (onCourse || onWorldMap) {
                     nsmb2_coop::Nsmb2SyncedPad p1Pad{};
                     if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
+                        const uint32_t zlTargetBit =
+                            (onCourse && !IsCoursePaused())
+                                ? nsmb2_coop::kSeadBtnDown
+                                : (onWorldMap ? nsmb2_coop::kSeadBtnL : 0U);
                         bool modified = MirrorP1ZrIntoPad(p1Pad, true);
-                        modified = MirrorP1ZlIntoPad(p1Pad, onWorldMap) || modified;
-                        if (onCourse && !IsCoursePaused()) {
-                            modified = MirrorShouldersToJump(p1Pad, mP1GroundSpinJumpHeld) || modified;
-                        } else {
-                            mP1GroundSpinJumpHeld = false;
-                        }
+                        modified = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || modified;
                         if (modified) {
                             WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
                         }
                     }
                 } else {
                     mPrevP1ZrHeld = false;
-                    mPrevP1ZlHeld = false;
-                    mP1GroundSpinJumpHeld = false;
+                    mPrevP1ZlBit = 0U;
                 }
             } else {
                 mPrevP1ZrHeld = false;
-                mPrevP1ZlHeld = false;
-                mP1GroundSpinJumpHeld = false;
+                mPrevP1ZlBit = 0U;
             }
             return kAddr.WipeMgrCalcOrigPc;
         }
@@ -720,27 +809,30 @@ class Nsmb2CoopHooks {
         const bool allowP1Zr = inCourse || onWorldMap;
         const bool coursePaused = inCourse && IsCoursePaused();
 
-        // 2. Inspect P1 SyncedPad[0] for live ZL/ZR mirroring, L+R Bubble chord,
-        //    and NSMBUD L/R/ZR Jump/Wall-Jump/Swim/Flutter (P1 Reserve Item is
-        //    handled cleanly by ZL in Nsmb2NsmbudOverlay).
+        // 2. Inspect P1 SyncedPad[0] for live ZL (Ground Pound/Crouch or World Prev),
+        //    ZR (Spin/World Next), and L+R Bubble chord (P1 Reserve Item is mapped
+        //    to Minus (-) in Nsmb2NsmbudOverlay).
         bool p1Bubble = false;
         bool p1Reserve = false;
         nsmb2_coop::Nsmb2SyncedPad p1Pad{};
         const bool haveP1Pad = ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad);
         bool p1PadDirty = false;
         if (haveP1Pad) {
+            const uint32_t zlTargetBit =
+                (inCourse && !coursePaused)
+                    ? nsmb2_coop::kSeadBtnDown
+                    : (onWorldMap ? nsmb2_coop::kSeadBtnL : 0U);
             p1PadDirty = MirrorP1ZrIntoPad(p1Pad, allowP1Zr);
-            p1PadDirty = MirrorP1ZlIntoPad(p1Pad, onWorldMap) || p1PadDirty;
+            p1PadDirty = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || p1PadDirty;
         } else {
             mPrevP1ZrHeld = false;
-            mPrevP1ZlHeld = false;
+            mPrevP1ZlBit = 0U;
         }
         if (haveP1Pad && inCourse && !coursePaused) {
             if (nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
                                                   nsmb2_coop::kSeadBubbleChord)) {
                 p1Bubble = true;
                 mP1ChordLatched = true;
-                mP1GroundSpinJumpHeld = false;
                 ++mStats.P1Bubbles;
                 // Suppress L/R wobble on the exact bubble-trigger frame.
                 p1Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
@@ -748,22 +840,20 @@ class Nsmb2CoopHooks {
                 p1PadDirty = true;
             } else if ((p1Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
                 mP1ChordLatched = false;
-                p1PadDirty = MirrorShouldersToJump(p1Pad, mP1GroundSpinJumpHeld) || p1PadDirty;
-            } else if (!mP1ChordLatched) {
-                p1PadDirty = MirrorShouldersToJump(p1Pad, mP1GroundSpinJumpHeld) || p1PadDirty;
             }
         } else {
             mP1ChordLatched = false;
-            mP1GroundSpinJumpHeld = false;
         }
         if (haveP1Pad && p1PadDirty) {
             WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
         }
 
-        // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1].
-        //    Mirror P2 ZR (HID bit 15) -> R for NSMBUD Spin Jump while keeping
-        //    P2 ZL (HID bit 14) strictly dedicated to P2 Reserve Item drop in-course
-        //    (stripping kHidKeyZl so ZL never triggers kSeadBtnL Spin Jump!).
+        // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1]:
+        //    - P2 ZL (HID bit 14) -> D-Pad Down (Ground Pound / Crouch) in-course
+        //      (stripping kHidKeyZl so ZL never triggers kSeadBtnL!).
+        //    - P2 ZR (HID bit 15) -> R (Spin / Twirl).
+        //    - P2 Minus / Select (or sideways stick-click) -> Reserve Item drop.
+        constexpr uint32_t kHidKeyDpadDown = 1U << 7U;
         constexpr uint32_t kHidKeyZl = 1U << 14U;
         constexpr uint32_t kHidKeyZr = 1U << 15U;
         constexpr uint32_t kHidKeyR = 1U << 8U;
@@ -771,6 +861,9 @@ class Nsmb2CoopHooks {
         const bool p2ZlHeld = (p2RawHid & kHidKeyZl) != 0U;
         if (inCourse) {
             p2RawHid &= ~kHidKeyZl;
+            if (p2ZlHeld && !coursePaused) {
+                p2RawHid |= kHidKeyDpadDown;
+            }
         }
         if ((p2RawHid & kHidKeyZr) != 0U) {
             p2RawHid |= kHidKeyR;
@@ -793,24 +886,19 @@ class Nsmb2CoopHooks {
                                                       nsmb2_coop::kSeadBubbleChord)) {
                     p2Bubble = true;
                     mP2ChordLatched = true;
-                    mP2GroundSpinJumpHeld = false;
                     ++mStats.P2Bubbles;
                     mP2State.Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
                     mP2State.Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
                 } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
                     mP2ChordLatched = false;
-                    (void)MirrorShouldersToJump(mP2State.Pad, mP2GroundSpinJumpHeld);
-                } else if (!mP2ChordLatched && !coursePaused) {
-                    (void)MirrorShouldersToJump(mP2State.Pad, mP2GroundSpinJumpHeld);
                 }
-                // Rising edge of ZL or Select (Minus) triggers P2's Reserve Item
-                // cleanly without stealing L/R Spin Jump!
-                if ((p2ZlHeld && !mPrevP2ZlHeld) ||
-                    (mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U) {
+                // Rising edge of Minus (Select) drops P2's Reserve Item cleanly
+                // (or stick click on a single sideways Joy-Con).
+                if ((mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U ||
+                    (mLastPort1.Sideways && mLastPort1.ReserveItemTriggered)) {
                     p2Reserve = true;
                     ++mStats.P2ReserveItems;
                 }
-                mPrevP2ZlHeld = p2ZlHeld;
                 // Allow P2 to open Pause cleanly during active courses.
                 const bool p2PauseHeld = StarboardCtr::CoopPortTriggersPause(mLastPort1);
                 if (p2PauseHeld && !mPrevP2PauseHeld && haveP1Pad) {
@@ -822,9 +910,7 @@ class Nsmb2CoopHooks {
                 mPrevP2PauseHeld = p2PauseHeld;
             } else {
                 mPrevP2PauseHeld = false;
-                mPrevP2ZlHeld = false;
                 mP2ChordLatched = false;
-                mP2GroundSpinJumpHeld = false;
                 // Mid-course P2 leave or temporary controller disconnect: PlayerMgr +0x50
                 // (mActiveMask) bit 1 is 1 while Luigi is alive & unbubbled and cleared by
                 // PlayerObject::onEnterBubble (0x002724DC), so pulsing P2 Bubble while bit 1
@@ -836,9 +922,7 @@ class Nsmb2CoopHooks {
             }
         } else {
             mPrevP2PauseHeld = false;
-            mPrevP2ZlHeld = false;
             mP2ChordLatched = false;
-            mP2GroundSpinJumpHeld = false;
         }
 
         mP2State.TriggerReserveItem = p2Reserve ? 1U : 0U;
@@ -950,59 +1034,44 @@ class Nsmb2CoopHooks {
     }
 
     [[nodiscard]] bool MirrorP1ZlIntoPad(nsmb2_coop::Nsmb2SyncedPad& pad,
-                                         bool allowMirror) noexcept {
-        if (!allowMirror) {
-            mPrevP1ZlHeld = false;
-            return false;
+                                         uint32_t targetBit) noexcept {
+        const bool zlHeld = (targetBit != 0U) && (mP1ZlSource != nullptr) &&
+                            mP1ZlSource(mP1ZlContext);
+        const uint32_t prevBit = mPrevP1ZlBit;
+        const uint32_t nextBit = zlHeld ? targetBit : 0U;
+        mPrevP1ZlBit = nextBit;
+        bool modified = false;
+        if (prevBit != 0U && prevBit != nextBit && (pad.Hold & prevBit) == 0U) {
+            pad.Release |= prevBit;
+            modified = true;
         }
-        const bool zlHeld = (mP1ZlSource != nullptr) ? mP1ZlSource(mP1ZlContext) : false;
-        const bool wasHeld = mPrevP1ZlHeld;
-        mPrevP1ZlHeld = zlHeld;
-        if (zlHeld) {
+        if (nextBit != 0U) {
             const uint32_t origHold = pad.Hold;
-            pad.Hold |= nsmb2_coop::kSeadBtnL;
-            if (!wasHeld && (origHold & nsmb2_coop::kSeadBtnL) == 0U) {
-                pad.Trig |= nsmb2_coop::kSeadBtnL;
+            pad.Hold |= nextBit;
+            if (prevBit != nextBit && (origHold & nextBit) == 0U) {
+                pad.Trig |= nextBit;
             }
-            return true;
+            modified = true;
         }
-        if (wasHeld && (pad.Hold & nsmb2_coop::kSeadBtnL) == 0U) {
-            pad.Release |= nsmb2_coop::kSeadBtnL;
-            return true;
-        }
-        return false;
+        return modified;
     }
 
     [[nodiscard]] bool IsCoursePaused() const noexcept {
         return (mP1CoursePausedSource != nullptr) && mP1CoursePausedSource(mP1CoursePausedContext);
     }
 
-    // Mirrors L / R / ZR shoulder presses cleanly to kSeadBtnA (Jump / Wall Jump /
-    // Swim / Raccoon Tail Flutter in both Controls Type 1 and Type 2) with exact
-    // rising-edge Trig and falling-edge Release so short-hops and mid-air flutter
-    // work symmetrically with face buttons!
-    [[nodiscard]] static bool MirrorShouldersToJump(nsmb2_coop::Nsmb2SyncedPad& pad,
-                                                    bool& heldLatch) noexcept {
-        const bool lrHeld = (pad.Hold & nsmb2_coop::kSeadBubbleChord) != 0U;
-        const bool lrTrig = (pad.Trig & nsmb2_coop::kSeadBubbleChord) != 0U;
-        const bool wasHeld = heldLatch;
-        heldLatch = lrHeld;
-        if (lrHeld) {
-            const uint32_t origHold = pad.Hold;
-            pad.Hold |= nsmb2_coop::kSeadBtnA;
-            if ((lrTrig || !wasHeld) && (origHold & nsmb2_coop::kSeadBtnA) == 0U) {
-                pad.Trig |= nsmb2_coop::kSeadBtnA;
-            }
-            return true;
-        }
-        if (wasHeld && (pad.Hold & nsmb2_coop::kSeadBtnA) == 0U) {
-            pad.Release |= nsmb2_coop::kSeadBtnA;
-            return true;
-        }
-        return false;
+    [[nodiscard]] bool HasTwoControllersLinked() const noexcept {
+        return (mTwoControllersLinkedSource != nullptr) &&
+               mTwoControllersLinkedSource(mTwoControllersLinkedContext);
     }
 
-    bool mEnabled = false;
+    [[nodiscard]] bool EffectiveEnabled() const noexcept {
+        return mSettingsEnabled || mTitleCoopSelected;
+    }
+
+    bool mSettingsEnabled = false;
+    bool mTitleCoopSelected = false;
+    std::atomic<PairingState> mPairingState{PairingState::Idle};
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mPendingMidFrameSync = false;
@@ -1013,13 +1082,10 @@ class Nsmb2CoopHooks {
     bool mPendingP2Reserve = false;
     bool mPendingP2Bubble = false;
     bool mPrevP2PauseHeld = false;
-    bool mPrevP2ZlHeld = false;
     bool mP1ChordLatched = false;
     bool mP2ChordLatched = false;
-    bool mP1GroundSpinJumpHeld = false;
-    bool mP2GroundSpinJumpHeld = false;
     bool mPrevP1ZrHeld = false;
-    bool mPrevP1ZlHeld = false;
+    uint32_t mPrevP1ZlBit = 0U;
     Port1SourceFn mPort1Source = &DefaultPort1Source;
     void* mPort1Context = nullptr;
     P1ZrSourceFn mP1ZrSource = &DefaultP1ZrSource;
@@ -1028,6 +1094,8 @@ class Nsmb2CoopHooks {
     void* mP1ZlContext = nullptr;
     P1CoursePausedSourceFn mP1CoursePausedSource = &DefaultP1CoursePausedSource;
     void* mP1CoursePausedContext = nullptr;
+    TwoControllersLinkedFn mTwoControllersLinkedSource = &DefaultTwoControllersLinked;
+    void* mTwoControllersLinkedContext = nullptr;
     StarboardCtr::CoopPortInput mLastPort1{};
     nsmb2_coop::Nsmb2CoopControllerState mP2State{};
     starboard::coop::GuestCallChain mPackChain{};

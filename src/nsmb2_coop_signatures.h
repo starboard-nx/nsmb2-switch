@@ -86,6 +86,7 @@ inline constexpr uint32_t kSeadBtnStart       = 0x00000800U;
 inline constexpr uint32_t kSeadBtnSelect      = 0x00001000U;
 inline constexpr uint32_t kSeadBtnL           = 0x00002000U;
 inline constexpr uint32_t kSeadBtnR           = 0x00004000U;
+inline constexpr uint32_t kSeadBtnDown        = 0x00020000U;
 inline constexpr uint32_t kSeadBubbleChord    = kSeadBtnL | kSeadBtnR;
 
 // Guest struct field offsets (verified from EUR v0 disassembly).
@@ -161,8 +162,11 @@ struct Nsmb2CoopAddresses {
     uint32_t TitleMatchBeginOrigPc      = 0x0024A954U;
     uint32_t TitleMatchExecSlot         = 0x00580D60U;
     uint32_t TitleMatchExecOrigPc       = 0x0024A690U;
-    // ScTitleMenu::State_FileSelect (0x0061BB58 = Solo Play File Select state)
-    // vs State_Option (0x0061BB78).
+    // ScTitleMenu states:
+    //   0x0061BB38 = State_TitleModeSelect (Solo / Co-op / Options)
+    //   0x0061BB58 = State_FileSelect
+    //   0x0061BB78 = State_Option
+    uint32_t TitleModeSelectStateAddr   = 0x0061BB38U;
     uint32_t TitleFileSelectStateAddr   = 0x0061BB58U;
 
     // Key guest functions (.text).

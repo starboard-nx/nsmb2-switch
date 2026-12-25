@@ -87,6 +87,9 @@ constexpr float kFilterTol = 2.5F;
         if (r.RequiredTextureHeight != 0U && d.TexH != r.RequiredTextureHeight) {
             continue;
         }
+        if (r.MinRight > 0.0F && d.Right < r.MinRight) {
+            continue;
+        }
         if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
             d.Top >= r.SrcTop - kFilterTol && d.Bottom <= r.SrcBottom + kFilterTol &&
             w >= r.MinDrawWidth && w <= r.MaxDrawWidth &&
@@ -118,6 +121,9 @@ constexpr float kFilterTol = 2.5F;
             continue;
         }
         if (r.RequiredTextureHeight != 0U && d.TexH != r.RequiredTextureHeight) {
+            continue;
+        }
+        if (r.MinRight > 0.0F && d.Right < r.MinRight) {
             continue;
         }
         if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
@@ -215,45 +221,8 @@ void TestIdentityAndHooks() {
             "NSMB2 Settings > Reset must keep crisp grade defaults (post_bloom=0, post_ao=0)");
     Require(hooks.UpscaleUnmipmappedWorldTextures,
             "NSMB2 must opt in to async 2D-world smart texture upscaling");
-    Require(hooks.DefaultConfigFiles.size() == 1U &&
-                hooks.DefaultConfigFiles[0].Filename == "gl_texture_budget_mb" &&
-                hooks.DefaultConfigFiles[0].Contents == "256\n",
-            "NSMB2 must register gl_texture_budget_mb=256 via TitleHooks::DefaultConfigFiles");
-    {
-        const auto tmpDir =
-            std::filesystem::temp_directory_path() / "nsmb2_hooks_default_cfg_test";
-        std::error_code ec;
-        std::filesystem::remove_all(tmpDir, ec);
-        std::filesystem::create_directories(tmpDir, ec);
-        const auto first = StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
-        Require(first.Written == 1U && first.SkippedExisting == 0U &&
-                    first.SkippedInvalid == 0U && first.Failed == 0U,
-                "SeedMissingConfigFiles must seed missing gl_texture_budget_mb on first boot");
-        {
-            std::ifstream in(tmpDir / "gl_texture_budget_mb", std::ios::binary);
-            std::string got((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
-            Require(got == "256\n", "seeded gl_texture_budget_mb must contain 256\\n");
-        }
-        const auto second = StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
-        Require(second.Written == 0U && second.SkippedExisting == 1U,
-                "SeedMissingConfigFiles must skip already-seeded config files");
-        {
-            std::ofstream out(tmpDir / "gl_texture_budget_mb", std::ios::binary | std::ios::trunc);
-            out << "128\n";
-        }
-        const auto overrideCheck =
-            StarboardCtr::SeedMissingConfigFiles(tmpDir, hooks.DefaultConfigFiles);
-        {
-            std::ifstream in(tmpDir / "gl_texture_budget_mb", std::ios::binary);
-            std::string got((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
-            Require(overrideCheck.Written == 0U && overrideCheck.SkippedExisting == 1U &&
-                        got == "128\n",
-                    "SeedMissingConfigFiles must never overwrite an existing user override");
-        }
-        std::filesystem::remove_all(tmpDir, ec);
-    }
+    Require(hooks.DefaultConfigFiles.empty(),
+            "NSMB2 must NOT hardcode gl_texture_budget_mb=256 so HD texture packs get starboard-ctr's full 512 MiB budget automatically");
     Require(hooks.DspHaptics.size() == 97U,
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
     Require(hooks.DspMusicWaveHashes.size() == 2U,
@@ -271,7 +240,7 @@ void TestIdentityAndHooks() {
                     "\xE9\x9B\x99\xE4\xBA\xBA\xE5\x90\x88\xE4\xBD\x9C\xE6\xA8\xA1\xE5\xBC\x8F",
             "zh-Hant lookup must translate Two-player co-op cleanly");
     Require(hooks.Settings.TranslateText(
-                "Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)", "zh-Hant") != nullptr,
+                "Mario & Luigi local co-op (connect 2 controllers via Co-op Play)", "zh-Hant") != nullptr,
             "zh-Hant lookup must translate co-op description");
     for (size_t i = 1U; i < hooks.DspHaptics.size(); ++i) {
         Require(hooks.DspHaptics[i - 1U].WaveformHash < hooks.DspHaptics[i].WaveformHash,
@@ -476,52 +445,44 @@ void TestProfileAndLayoutBounds() {
     Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F}, false) == -1,
             "16x16 CoinRushMiiListBGTop corner dot RB must not match UpperHudRegions");
 
-    // Verify exact .bclyt lower-screen gameplay HUD matching.
-    Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, false) == 0,
-            "StockIcon W_Item_00 top half (116x84, 32x32) must match LowerHudRegion 0 (presence anchor)");
-    Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 32U, 32U}, false) == 0,
-            "StockIcon W_SelectItemS_00 half (111x79, 32x32) must match LowerHudRegion 0 (presence anchor)");
-    Require(MatchLowerRegion(profile, {192.0F, 107.0F, 308.0F, 191.0F, 32U, 32U}, false) == 0,
-            "StockIcon W_Item_00 Coin Rush half (116x84, 32x32) must match LowerHudRegion 0 (presence anchor)");
-    Require(MatchLowerRegion(profile, {216.0F, 97.3F, 296.0F, 177.3F, 8U, 8U}, false) == -1,
-            "Mode Select 80x80 8x8 quad must NOT trigger LowerHudRegion 0 presence");
-    Require(MatchLowerRegion(profile, {211.1F, 109.5F, 283.1F, 181.5F, 64U, 64U}, true) == 1,
-            "StockIcon P_Item_00 (72x72, 64x64) must match LowerHudRegion 1 when presence active");
-    Require(MatchLowerRegion(profile, {222.0F, 121.0F, 274.0F, 173.0F, 32U, 32U}, true) == 1,
-            "StockIcon 52x52 inner fill must match LowerHudRegion 1 when presence active");
-    Require(MatchLowerRegion(profile, {224.5F, 125.5F, 271.5F, 172.5F, 8U, 8U}, false) == -1,
-            "StockIcon 47x47 inner fill must NOT trigger presence alone");
-    Require(MatchLowerRegion(profile, {279.0F, 115.6F, 301.4F, 160.4F, 32U, 64U}, true) == -1,
-            "CommonWindowA Pause button right cap must NEVER match LowerHudRegion 1");
-    Require(MatchLowerRegion(profile, {217.0F, 5.0F, 245.0F, 35.0F, 64U, 64U}, true) == 2,
+    // Verify exact .bclyt lower-screen gameplay HUD matching:
+    //   0 = 1P Score (presence), 1 = 2P Score (presence), 2 = Lives,
+    //   3 = 1P Reserve Item sprite ONLY (excludes rough 32x32 W_Item_00!),
+    //   4 = 2P Reserve Item sprite ONLY, 5..7 = Bigger & tighter 1P Star Coins 1..3.
+    Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, false) == 0,
+            "1P T_ScoreNumber_00 must match LowerHudRegion 0 (1P presence anchor)");
+    Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, false) == 1,
+            "2P T_ScoreNumber_00 ([98..222]) must match LowerHudRegion 1 (2P presence anchor)");
+    Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, true, (1U << 0U)) == -1,
+            "Rough 32x32 StockIcon W_Item_00 box must NOT be lifted into Reserve Item medallion");
+    Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 64U, 64U}, true, (1U << 0U)) == -1,
+            "Rough 111x79 W_SelectItemS_00 shadow frame must NOT be lifted into Reserve Item medallion");
+    Require(MatchLowerRegion(profile, {211.1F, 109.5F, 283.1F, 181.5F, 64U, 64U}, true, (1U << 0U)) == 3,
+            "1P StockIcon P_Item_00 (72x72, 64x64) must match LowerHudRegion 3");
+    Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 1U)) == 4,
+            "2P 0.70x StockIcon P_Item_00 (50.4x50.4, 64x64) must match LowerHudRegion 4");
+    Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, true, (1U << 1U)) == -1,
+            "2P rough 32x32 W_Item_00 box must NOT be lifted");
+    Require(MatchLowerRegion(profile, {279.0F, 115.6F, 301.4F, 160.4F, 32U, 64U}, true, (1U << 0U)) == -1,
+            "CommonWindowA Pause button right cap must NEVER match LowerHudRegions");
+    Require(MatchLowerRegion(profile, {217.0F, 5.0F, 245.0F, 35.0F, 64U, 64U}, true, (1U << 0U)) == 2,
             "PlaySceneInfoMeter P_MarioA_00_00 must match LowerHudRegion 2 (Lives)");
-    Require(MatchLowerRegion(profile, {244.2F, 4.0F, 317.8F, 42.0F, 256U, 512U}, true) == 2,
+    Require(MatchLowerRegion(profile, {244.2F, 4.0F, 317.8F, 42.0F, 256U, 512U}, true, (1U << 0U)) == 2,
             "PlaySceneInfoMeter T_MarioNumber_00 must match LowerHudRegion 2 (Lives digits)");
-    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 40U, 40U}, true) == 3,
-            "StarCoin_00 slot 0 (1P) must match LowerHudRegion 3 (Star Coins 1P)");
-    Require(MatchLowerRegion(profile, {17.0F, 145.0F, 57.0F, 185.0F, 40U, 40U}, true) == 4,
-            "StarCoin_00 slot 0 (Coin Rush 1P) must match LowerHudRegion 4 (Star Coins CoinRush)");
-    Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, true) == 5,
-            "PlaySceneInfoMeter T_ScoreNumber_00 must match LowerHudRegion 5 (Score digits)");
-    // Full-screen opaque PlaySceneInfoMeter P_Back_00 backdrop must NOT be lifted
-    // (empty Star Coin slots are drawn transparently by Nsmb2StarCoinSlotsOverlay).
-    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true) == -1,
-            "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
-    Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false, 0U) == 6,
-            "2P 0.70x Reserve Item W_Item_00 frame must match Region 6 (2P presence anchor)");
-    Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 6U)) == 7,
-            "2P 0.70x Reserve Item P_Item_00 icon must match Region 7 when Region 6 active");
-    Require(MatchLowerRegion(profile, {190.0F, 98.0F, 230.0F, 138.0F, 40U, 40U}, true, (1U << 6U)) == 3,
-            "2P StarCoin #3 ([190..230]) must match Region 3 without clipping");
-    Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, true, (1U << 6U)) == 5,
-            "2P T_ScoreNumber_00 ([98..222]) must match Region 5");
-    Require(MatchLowerRegion(profile, {192.0F, 5.0F, 220.0F, 35.0F, 64U, 64U}, true, (1U << 6U)) == 2 &&
-                MatchLowerRegion(profile, {216.0F, 3.0F, 248.0F, 35.0F, 64U, 64U}, true, (1U << 6U)) == 2,
+    Require(MatchLowerRegion(profile, {192.0F, 5.0F, 220.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2 &&
+                MatchLowerRegion(profile, {216.0F, 3.0F, 248.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2,
             "2P Mario + Luigi life icons must both match Region 2");
-    // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0 or Region 6.
+    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 5,
+            "1P StarCoin_00 slot 0 must match LowerHudRegion 5");
+    Require(MatchLowerRegion(profile, {76.0F, 99.0F, 116.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 6,
+            "1P StarCoin_00 slot 1 must match LowerHudRegion 6");
+    Require(MatchLowerRegion(profile, {127.0F, 99.0F, 167.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 7,
+            "1P StarCoin_00 slot 2 must match LowerHudRegion 7");
+    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true, (1U << 0U)) == -1,
+            "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false, 0U) == -1 &&
                 MatchLowerRegion(profile, {254.6F, 120.4F, 318.6F, 184.4F, 32U, 64U}, false, 0U) == -1,
-            "CourseSelect_00 64x64 P_IconShadow must not match 1P or 2P ReserveItem presence");
+            "CourseSelect_00 64x64 P_IconShadow must not match HUD presence");
 
     // Verify LowerScreenAutoModeRule classification across all major scenes.
     // 1. Title screen (BgGrassland_00 = 2 draws) -> Rule 0 (SuppressOverlay).
@@ -592,17 +553,17 @@ void TestProfileAndLayoutBounds() {
                     profile.OverlayBaseLayout.HeightFraction &&
                 profile.LowerAutoModeRules[5].ModalLayout.VerticalBias ==
                     profile.OverlayBaseLayout.VerticalBias &&
-                profile.OverlayBaseLayout.HeightFraction >= 0.50F,
-            "post-boot generic menus (Shop/Coin Rush) keep the larger centered modal");
+                profile.OverlayBaseLayout.HeightFraction >= 0.42F,
+            "original 3DS interactive menus (FileSelect/Options/Shop) stay generous and undimmed");
     // Boot layout uses large dead-center dialog (Welcome / SpotPass / Saving),
-    // while Rule 4 Title Menu fallback stays completely undimmed (DimAlphaScale == 0.0F).
+    // while Rule 4 Title Menu stays completely undimmed (DimAlphaScale == 0.0F).
     Require(profile.OverlayBootLayout.HeightFraction >= 0.54F &&
                 profile.OverlayBootLayout.VerticalBias == 0.50F &&
                 profile.OverlayBootLayout.HideFooterLegend,
             "boot/system dialogs must use large dead-center layout");
     Require(profile.LowerAutoModeRules[4].ModalLayout.DimAlphaScale == 0.0F &&
                 profile.LowerAutoModeRules[4].ModalLayout.HideFooterLegend,
-            "Title menu fallback layout must never dim the 16:9 Title Screen");
+            "Title menu layout must never dim the 16:9 Title Screen");
 
     // 5b. Title mode select (Solo Play / Co-op Play / Options, 31 draws; dumped
     //     from hidden Ryujinx frame 1200) -> Rule 4 undimmed card BELOW the logo.
@@ -618,17 +579,15 @@ void TestProfileAndLayoutBounds() {
     {
         const auto& lay = profile.LowerAutoModeRules[4].ModalLayout;
         const float hf = lay.HeightFraction;
-        const float top = 0.032F + (1.0F - hf - 2.0F * 0.032F) * lay.VerticalBias;
+        const float top = 0.025F + (1.0F - hf - 2.0F * 0.025F) * lay.VerticalBias;
         const float bottom = top + hf;
         const float width1080 = hf * 1080.0F * 320.0F / 240.0F;
         Require(lay.Anchor == Sm3dl::Renderer::UiOverlayAnchor::Center && lay.HideFooterLegend,
                 "title menu card must be horizontally centered with no footer legend");
-        Require(top >= 0.50F && bottom <= 0.96F,
-                "title menu fallback card must stay cleanly in lower portion of screen");
-        Require(hf >= 0.34F && width1080 >= 500.0F,
-                "title menu fallback card must stay legible (>= 0.34H, >= 500 px wide at 1080p)");
-        Require(hf < profile.OverlayBaseLayout.HeightFraction,
-                "title menu card must be more compact than the post-boot centered modal");
+        Require(top >= 0.44F && bottom <= 0.96F,
+                "title menu card must sit cleanly below the lifted 3D logo");
+        Require(hf >= 0.42F && width1080 >= 600.0F,
+                "original 3DS title menu card must stay crisp and legible (>= 0.42H, >= 600px at 1080p)");
     }
     // Options bar probe must not steal the pause/dialog/world-map rules.
     const std::array<DrawRect, 2> titleBarOnlyFewDraws{{
@@ -645,36 +604,40 @@ void TestProfileAndLayoutBounds() {
     Require(ClassifyLowerAutoMode(profile, 10U, waitBottom) == -1,
             "WaitParts_00 (10 draws) must not trigger SuppressOverlay or AutoModal");
 
-    // 5. In-course gameplay (PlaySceneInfoMeter_00 + StockIcon_00) -> no auto-mode!
+    // 5. In-course gameplay (PlaySceneInfoMeter_00 T_ScoreNumber_00 + StarCoin) -> no auto-mode!
     const std::array<DrawRect, 2> courseBottom{{
-        {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, // StockIcon W_Item_00 half
-        {25.0F, 99.0F, 65.0F, 139.0F, 40U, 40U},   // StarCoin 0
+        {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, // 1P T_ScoreNumber_00
+        {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U},     // StarCoin 0
     }};
     Require(ClassifyLowerAutoMode(profile, 30U, courseBottom) == -1,
-            "In-course gameplay with StockIcon must suppress all LowerScreenAutoModeRules");
+            "In-course gameplay with Score HUD must suppress all LowerScreenAutoModeRules");
 
-    // Verify exact NSMBUD Switch-native lifted gameplay HUD layout (USER-013):
-    //   Top-left stack: Row 1 Lives (Y=6..20), Row 2 Star Coins (Y=23..35),
-    //                   Row 3 Coins (Y=39.5..53.4)
-    //   Top-center:     Reserve Item (X=200, Y=5)
-    //   Top-right row:  Score (X=285..341, Y=7.5) left of Timer (X=351..392, Y=6)
-    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[3].TargetY &&
-                profile.LowerHudRegions[3].TargetY < profile.UpperHudRegions[0].TargetY &&
+    // Verify polished NSMBUD gameplay HUD layout:
+    //   Top-left stack: Lives (2) -> 3 Bigger/Tighter Star Coins (5..7) -> Coins (Upper 0)
+    //   Top-right row:  Score (0/1) left of Timer (Upper 1)
+    //   Bottom-right:   Sprite-only Reserve Item (3/4) inside smooth SDF medallion
+    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[5].TargetY &&
+                profile.LowerHudRegions[5].TargetY < profile.UpperHudRegions[0].TargetY &&
                 profile.LowerHudRegions[2].WideSide < 0.0F &&
-                profile.LowerHudRegions[3].WideSide < 0.0F &&
+                profile.LowerHudRegions[5].WideSide < 0.0F &&
                 profile.UpperHudRegions[0].WideSide < 0.0F,
-            "NSMBUD top-left stack must order Lives -> Star Coins -> Coins vertically");
-    Require(profile.LowerHudRegions[5].WideSide > 0.0F &&
-                profile.LowerHudRegions[5].TargetX < 345.0F &&
-                profile.LowerHudRegions[5].TargetY < 16.0F,
-            "NSMBUD Score digits must sit cleanly in top-right row to the left of Timer");
+            "Top-left stack must order Lives -> Star Coins -> Coins vertically");
+    Require(profile.LowerHudRegions[0].WideSide > 0.0F &&
+                profile.LowerHudRegions[0].TargetX < 345.0F &&
+                profile.LowerHudRegions[0].TargetY < 16.0F,
+            "Score digits must sit cleanly in top-right row to the left of Timer");
+    Require(profile.LowerHudRegions[3].WideSide > 0.0F &&
+                profile.LowerHudRegions[3].TargetY > 180.0F &&
+                profile.LowerHudRegions[3].RequiredTextureWidth == 64U,
+            "Reserve Item sprite-only region must sit cleanly in Bottom-Right medallion");
     Require(profile.UpperHudRegions[0].Scale <= 0.64F && profile.UpperHudRegions[1].Scale <= 0.70F,
             "upper gameplay HUD must use crisp Switch-native NSMBUD scale");
-    Require(profile.LowerHudRegions[0].Scale <= 0.24F && profile.CornerMinimap.HeightFraction >= 0.175F,
-            "reserve box stays compact while World Map overview strip scales boldly to >= 0.175H");
+    Require(profile.CornerMinimap.HeightFraction >= 0.175F,
+            "World Map overview strip scales boldly to >= 0.175H");
     Require(profile.LowerAutoModeRules[1].CardSpec.HasCrop() &&
-                profile.LowerAutoModeRules[1].ModalLayout.HeightFraction <= 0.60F,
-            "Pause AutoModal should crop cleanly to CommonWindowA at compact Switch-native scale");
+                profile.LowerAutoModeRules[1].ModalLayout.DimAlphaScale == 0.0F &&
+                profile.LowerAutoModeRules[1].ModalLayout.HeightFraction <= 0.55F,
+            "Pause AutoModal crops cleanly to CommonWindowA without double-dimming");
     Require(!Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, false) &&
                 !Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, true),
             "boot overlay hijack must remain disabled from Frame 1");
