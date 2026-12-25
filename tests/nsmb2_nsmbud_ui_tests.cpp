@@ -568,6 +568,8 @@ void TestOverlayModesAndRendering() {
         ov.Draw(canvas, 4.3);
         Require(canvas.Regions.size() == 1U, "WorldMapHud emits 1 ScreenRegion for native map widget");
         const auto& reg = canvas.Regions[0];
+        Require(!reg.Round,
+                "WorldMapHud must keep P_MapBace rectangular (no elliptical bevel clipping)");
         Require((reg.Target.W / 1920.0F) >= 0.30F && (reg.Target.H / 1080.0F) >= 0.16F,
                 "Wave 6: Native World Map overview widget is cleanly sized without synthetic outer card");
         Require(canvas.Glyphs == 1 && canvas.Texts.empty(),

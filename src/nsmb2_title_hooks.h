@@ -117,6 +117,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Nsmb2CoopHooks::OnMidFramePre for both 1P and 2P Spin Jump & World Next).
     p.ZlZrAsShoulders = false;
     p.ForegroundSpinSlices = 8U;
+    // Offload non-main-thread RomFS/card reads onto the host worker so course
+    // streaming and background loads never stall the 60 Hz presentation loop
+    // (config/async_file_reads = 0 turns it off).
+    p.AsyncBackgroundFileReads = true;
 
     // USER-011: Generous NSMBUD World Map overview strip (CourseSelect_00
     // P_MapBaceL/C/R [9..311, 0..88], 302x88 = 3.43:1). At 0.180H this spans

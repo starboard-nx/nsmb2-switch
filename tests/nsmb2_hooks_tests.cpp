@@ -399,6 +399,8 @@ void TestProfileAndLayoutBounds() {
     Require(!profile.ZlZrAsShoulders,
             "ZlZrAsShoulders=false keeps Switch L/R and ZL/ZR 1:1 by label while OnMidFramePre mirrors ZR -> R");
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
+    Require(profile.AsyncBackgroundFileReads,
+            "NSMB2 should offload background thread RomFS reads to avoid live SD stalls");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");

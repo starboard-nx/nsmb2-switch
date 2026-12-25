@@ -867,25 +867,32 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double seconds) noexcep
     const float s = h / 720.0F;
     const float t = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
 
-    // 100% native CourseSelect_00 World Map overview capsule (P_MapBace):
-    // ZERO synthetic cream card, ZERO crimson footer bar! Just NSMB2's own
-    // clean upscaled map widget + ONE compact unobtrusive SM3DL-style (-) badge.
+    // 100% native CourseSelect_00 World Map overview widget (P_MapBace):
+    // Keep rectangular (Round = false) so P_MapBace's native grey inset bevel
+    // stays intact on all four sides and corners (Round = true inscribes an
+    // ellipse across the wide strip and slices off the bevel corners).
     const auto card = ComputeWorldMapCardLayout(w, h);
+    const Rect& m = card.MapScreenRect;
 
     StarboardCtr::TitleOverlayScreenRegion region{};
-    region.Target = card.MapScreenRect;
+    region.Target = m;
     region.SourceLeft = kWorldMapSrcLeft;
     region.SourceTop = kWorldMapSrcTop;
     region.SourceRight = kWorldMapSrcRight;
     region.SourceBottom = kWorldMapSrcBottom;
-    region.Round = true;
+    region.Round = false;
     canvas.ScreenRegion(region);
 
-    // Compact SM3DL-style (-) Switch badge tucked cleanly at bottom-left corner
-    // of the native map widget (tapping the widget or pressing (-) opens Full World Map).
+    // Subtle drop shadow + crisp hairline rim hugging the rectangular map widget.
+    canvas.StrokeRect({m.X - 1.0F * s, m.Y + 1.5F * s, m.W + 2.0F * s, m.H + 2.0F * s},
+                      ScaleAlpha(kColShadow, 0.55F * t), 2.0F * s, std::max(2.0F, 3.0F * s));
+    canvas.StrokeRect(m, ScaleAlpha(Rgba(172, 172, 172, 245), t), 2.0F * s, std::max(1.5F, 2.0F * s));
+
+    // Compact SM3DL-style (-) Switch badge tucked snugly onto the bottom-left
+    // corner of the rectangular map frame (tapping or pressing (-) opens Full World Map).
     const float glyphSz = std::max(16.0F, 19.0F * s);
-    const float badgeCx = card.MapScreenRect.X + 12.0F * s;
-    const float badgeCy = card.MapScreenRect.Y + card.MapScreenRect.H - 10.0F * s;
+    const float badgeCx = m.X + 12.0F * s;
+    const float badgeCy = m.Y + m.H - 10.0F * s;
     DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, glyphSz, s, t);
 }
 

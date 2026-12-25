@@ -252,11 +252,12 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
-    // World Map overview crop (CourseSelect_00 P_MapBaceL/C/R: [9..311, 0..88]).
-    static constexpr float kWorldMapSrcLeft = 10.0F;
-    static constexpr float kWorldMapSrcTop = 1.0F;
-    static constexpr float kWorldMapSrcRight = 310.0F;
-    static constexpr float kWorldMapSrcBottom = 87.0F;
+    // World Map overview crop strictly inside CourseSelect_00 P_MapBace [17..303, 6..84]
+    // so the native rectangular inset bevel stays intact with zero 3DS corner stripes.
+    static constexpr float kWorldMapSrcLeft = 17.0F;
+    static constexpr float kWorldMapSrcTop = 6.0F;
+    static constexpr float kWorldMapSrcRight = 303.0F;
+    static constexpr float kWorldMapSrcBottom = 84.0F;
     // Native NSMB2 World Map overview widget (no synthetic outer card or footer).
     static constexpr float kWorldMapHeightFrac = 0.165F;
 
