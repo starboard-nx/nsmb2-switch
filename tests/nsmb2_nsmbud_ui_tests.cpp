@@ -1110,6 +1110,9 @@ void TestOpeningCutsceneSkip() {
     const auto& h = StarboardCtr::GetTitleHooks();
     Require(h.CutsceneSkip.Enabled(), "TitleHooks::CutsceneSkip must be wired");
     Require(h.CutsceneSkip.ConsumePlusWhileActive, "CutsceneSkip must swallow + while active");
+    Require(h.CutsceneSkip.HiddenUntilPressed &&
+                h.CutsceneSkip.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentWarmGold,
+            "CutsceneSkip must enable unified HiddenUntilPressed with Mario warm gold accent");
 
     const auto& a = kNsmb2UiAddrsEurV0;
     constexpr uint32_t kDemoMgr = 0x08700000U;
@@ -1195,50 +1198,43 @@ void TestOpeningCutsceneSkip() {
         Require(!rev.IsRevealed(), "Blocked/Settings menu hides cutscene skip prompt immediately");
     }
 
-    // End-to-end provider check via NativeOverlay::HandleInput + CutsceneSkipController:
+    // End-to-end provider check via CutsceneSkipController (HiddenUntilPressed=true):
     StarboardCtr::CutsceneSkipController ctrl;
-    StarboardCtr::TitleOverlayInput ovIn{};
-    ovIn.Seconds = 1.0;
-    (void)h.NativeOverlay.HandleInput(ovIn);
     StarboardCtr::CutsceneSkipFrameInput in{};
     in.Seconds = 1.0;
     in.PlusHeld = false;
     const auto hiddenState0 = ctrl.Step(h.CutsceneSkip, in);
     in.Seconds = 1.5;
-    ovIn.Seconds = 1.5;
-    (void)h.NativeOverlay.HandleInput(ovIn);
     const auto hiddenState1 = ctrl.Step(h.CutsceneSkip, in);
-    Require(hiddenState0.Active && !hiddenState0.Waiting && !hiddenState0.Visible &&
-                hiddenState1.Active && !hiddenState1.Waiting && !hiddenState1.Visible &&
-                hiddenState1.ConsumePlus,
-            "OpeningDemo must keep + Hold to skip 100% HIDDEN until a button is pressed");
+    Require(hiddenState0.Active && hiddenState0.Waiting && !hiddenState0.Visible &&
+                hiddenState0.Alpha == 0.0F && hiddenState1.Active && hiddenState1.Waiting &&
+                !hiddenState1.Visible && hiddenState1.Alpha == 0.0F &&
+                hiddenState1.ConsumePlus &&
+                hiddenState1.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentWarmGold,
+            "OpeningDemo must keep + Hold to skip 100% HIDDEN while idle with warm gold accent");
 
-    // Pressing A reveals "+ Hold to skip", then holding + for 0.55s skips cleanly!
-    ovIn.Seconds = 2.0;
-    ovIn.Pressed = StarboardCtr::TitleOverlayButton::A;
-    (void)h.NativeOverlay.HandleInput(ovIn);
+    // Pressing and holding + directly from hidden reveals immediately and skips in 0.55s!
     in.Seconds = 2.0;
+    in.PlusHeld = true;
     const auto revealedState = ctrl.Step(h.CutsceneSkip, in);
-    Require(revealedState.Active && revealedState.Waiting &&
+    Require(revealedState.Active && revealedState.Waiting && revealedState.Visible &&
+                revealedState.Alpha > 0.0F && revealedState.HoldProgress > 0.0F &&
                 revealedState.Mode == StarboardCtr::CutsceneSkipTriggerMode::HoldPlus &&
-                revealedState.ConsumePlus,
-            "Pressing a button reveals HoldPlus prompt and consumes +");
+                revealedState.ConsumePlus &&
+                revealedState.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentWarmGold,
+            "Pressing + reveals HoldPlus prompt immediately in warm gold and consumes +");
 
-    // Hold + for 0.60s in 0.10s steps -> reaches 100% and triggers once.
+    // Continue holding + for 0.55s -> reaches 100% and triggers once on the first hold.
     bool triggered = false;
-    ovIn.Pressed = 0U;
     for (int i = 0; i < 6; ++i) {
-        ovIn.Seconds += 0.10;
-        ovIn.Held = StarboardCtr::TitleOverlayButton::Plus;
-        (void)h.NativeOverlay.HandleInput(ovIn);
-        in.Seconds = ovIn.Seconds;
+        in.Seconds += 0.10;
         in.PlusHeld = true;
         const auto stepSt = ctrl.Step(h.CutsceneSkip, in);
         if (stepSt.TriggerAcceptedThisFrame) {
             triggered = true;
         }
     }
-    Require(triggered, "Holding + for 0.55s after reveal must trigger and accept OpeningDemo skip");
+    Require(triggered, "Continuous + hold from hidden must trigger and accept OpeningDemo skip");
 
     // Immediately after TriggerSkip, QueryStatus reports Waiting=false (pending) until game thread writes.
     const auto pendSt = h.CutsceneSkip.QueryStatus(h.CutsceneSkip.UserData);

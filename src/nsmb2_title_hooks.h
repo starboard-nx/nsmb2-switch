@@ -837,6 +837,8 @@ inline void RegisterTitleHooks() noexcept {
     h.Cheats = MakeNsmb2CheatsProvider();
     h.NativeOverlay = MakeNsmb2NativeOverlayProvider();
     h.CutsceneSkip = MakeNsmb2CutsceneSkipProvider();
+    h.CutsceneSkip.HiddenUntilPressed = true;
+    h.CutsceneSkip.AccentRgba32 = StarboardCtr::kCutsceneSkipAccentWarmGold;
     StarboardCtr::SetTitleHooks(h);
 }
 

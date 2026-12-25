@@ -227,6 +227,10 @@ void TestIdentityAndHooks() {
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
     Require(hooks.DspMusicWaveHashes.size() == 2U,
             "NSMB2 must register both hurry-up music wave hashes");
+    Require(hooks.CutsceneSkip.Enabled() && hooks.CutsceneSkip.ConsumePlusWhileActive &&
+                hooks.CutsceneSkip.HiddenUntilPressed &&
+                hooks.CutsceneSkip.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentWarmGold,
+            "NSMB2 CutsceneSkip must wire unified HiddenUntilPressed in warm Mario gold");
     Require(hooks.IsGameplayHapticsSuppressed != nullptr,
             "NSMB2 must wire gameplay haptics suppression callback");
     Require(hooks.Settings.OnSettingChanged != nullptr,

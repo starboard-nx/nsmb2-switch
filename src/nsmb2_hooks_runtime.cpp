@@ -299,11 +299,6 @@ std::atomic<bool>& OpeningSkipPending() noexcept {
     return pending;
 }
 
-Nsmb2CutsceneSkipRevealState& OpeningSkipReveal() noexcept {
-    static Nsmb2CutsceneSkipRevealState state{};
-    return state;
-}
-
 StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     StarboardCtr::CutsceneSkipStatus status{};
     status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
@@ -314,9 +309,9 @@ StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     }
     const bool pending = OpeningSkipPending().load(std::memory_order_acquire);
     status.Active = true;
-    // Hidden-until-pressed (ALBW-style): stay invisible during OpeningDemo until
-    // the player presses a button or taps the screen, then stay revealed for 4s.
-    status.Waiting = snap.OpeningDemoReadyToSkip && !pending && OpeningSkipReveal().IsRevealed();
+    // CutsceneSkipProvider::HiddenUntilPressed keeps the pill hidden while idle
+    // and reveals it immediately in warm gold on a single continuous + hold.
+    status.Waiting = snap.OpeningDemoReadyToSkip && !pending;
     return status;
 }
 
@@ -326,7 +321,6 @@ bool Nsmb2CutsceneSkipTrigger(void*) noexcept {
         return false;
     }
     OpeningSkipPending().store(true, std::memory_order_release);
-    OpeningSkipReveal().Reset();
     return true;
 }
 
@@ -358,24 +352,6 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     }
 
     const auto snap = LoadNsmb2UiGuestSnapshot();
-
-    // Update ALBW-style hidden-until-pressed cutscene skip reveal window BEFORE
-    // CutsceneSkipController::Step runs on this same host frame.
-    const bool openingReady = snap.Valid && snap.Scene == Nsmb2SceneId::OpeningDemo &&
-                              snap.OpeningDemoActive && snap.OpeningDemoReadyToSkip &&
-                              !OpeningSkipPending().load(std::memory_order_acquire);
-    const uint32_t revealPressed = input.Pressed | (input.GuestPadValid ? input.GuestPressed : 0U);
-    const uint32_t revealHeld = input.Held | (input.GuestPadValid ? input.GuestHeld : 0U);
-    OpeningSkipReveal().Update(
-        input.Seconds,
-        openingReady,
-        input.Blocked || input.SettingsMenuOpen,
-        revealPressed,
-        revealHeld,
-        input.PointerDown);
-    if (OpeningSkipReveal().ConsumeDirectSkipTriggered()) {
-        (void)Nsmb2CutsceneSkipTrigger(nullptr);
-    }
 
     NsmbudOverlay().SetCoopActiveForDisplay(
         CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive));
@@ -436,7 +412,6 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
 void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
-    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -516,7 +491,6 @@ void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
-    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -526,7 +500,6 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
-    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -542,7 +515,6 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
-    OpeningSkipReveal().Reset();
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -649,6 +621,8 @@ StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept {
     provider.QueryStatus = &Nsmb2CutsceneSkipQueryStatus;
     provider.TriggerSkip = &Nsmb2CutsceneSkipTrigger;
     provider.ConsumePlusWhileActive = true;
+    provider.HiddenUntilPressed = true;
+    provider.AccentRgba32 = StarboardCtr::kCutsceneSkipAccentWarmGold;
     return provider;
 }
 
