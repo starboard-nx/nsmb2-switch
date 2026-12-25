@@ -338,6 +338,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         ? snap.CourseIs2P
         : (mario2PSeen && !mario1PSeen);
     mIs2PCourse = is2P;
+    mUpperFadeAlpha = std::clamp(input.UpperFadeAlpha, 0.0F, 1.0F);
     if (snap.Valid && snap.CourseStarCoinsValid) {
         for (size_t s = 0U; s < 3U; ++s) {
             mCollected[s] = ((snap.CourseStarCoinsMask & static_cast<uint8_t>(1U << s)) != 0U);
@@ -948,7 +949,8 @@ void Nsmb2NsmbudOverlay::DrawTitlePlayerSelect(Canvas& canvas, double seconds) n
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
+    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05)) *
+                        std::clamp(1.0F - mUpperFadeAlpha, 0.0F, 1.0F);
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);
@@ -1038,7 +1040,8 @@ void Nsmb2NsmbudOverlay::DrawTitleMarioSelect(Canvas& canvas, double seconds) no
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
+    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05)) *
+                        std::clamp(1.0F - mUpperFadeAlpha, 0.0F, 1.0F);
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);
@@ -1102,7 +1105,8 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
+    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05)) *
+                        std::clamp(1.0F - mUpperFadeAlpha, 0.0F, 1.0F);
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);
@@ -1214,7 +1218,8 @@ void Nsmb2NsmbudOverlay::DrawTitleOption(Canvas& canvas, double seconds) noexcep
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
+    const float alpha = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05)) *
+                        std::clamp(1.0F - mUpperFadeAlpha, 0.0F, 1.0F);
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);

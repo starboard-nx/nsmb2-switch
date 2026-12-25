@@ -454,15 +454,29 @@ void TestOverlayModesAndRendering() {
         Require(!ov.Visible(), "CutsceneClean draws nothing over Peach's Castle");
     }
 
-    // 2. Title PlayerSelect: bright undimmed floating pills + handheld touch pass-through!
+    // 2. Title PlayerSelect: fade-locked during Title fade-in, then bright undimmed pills + touch!
     {
         StarboardCtr::TitleOverlayInput in{};
-        in.Seconds = 2.0;
+        in.Seconds = 1.9;
+        in.UpperFadeAlpha = 0.70F;
         Nsmb2UiGuestSnapshot snap{};
         snap.Valid = true;
         snap.Scene = Nsmb2SceneId::TitleMenu;
         snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
         snap.PlayerSelectCursor = 1;
+        const auto fadeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && fadeRes.SuppressAutoModal && !ov.Visible(),
+                "Title fade-in must hold back floating pills while suppressing raw 3DS modal");
+
+        in.Seconds = 1.95;
+        in.UpperFadeAlpha = 0.0F;
+        snap.PlayerSelectState = Nsmb2PanelLifecycle::Opening;
+        const auto openRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && openRes.SuppressAutoModal && !ov.Visible(),
+                "Title Opening lifecycle must hold back floating pills until fade-in finishes");
+
+        in.Seconds = 2.0;
+        snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
         const auto res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::TitlePlayerSelect, "TitlePlayerSelect active");
         Require(res.SuppressAutoModal, "TitlePlayerSelect suppresses greyed-out 3DS box");

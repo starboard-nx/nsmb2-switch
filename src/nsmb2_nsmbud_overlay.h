@@ -357,7 +357,14 @@ class Nsmb2NsmbudOverlay {
             }
 
             // Title Screen menus (100% bright undimmed 16:9 Title Screen!).
+            // Hold back floating pills while the 3DS upper screen is still
+            // fading in/out from black (UpperFadeAlpha >= 0.15F) so pills never
+            // pop out brightly over a dark fade, while still suppressing the
+            // legacy 4:3 lower-screen box via CutsceneClean.
             if (snap.Scene == Nsmb2SceneId::TitleMenu) {
+                if (input.UpperFadeAlpha >= 0.15F) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
                 if (IsPanelVisible(snap.CommonWindowState)) {
                     return Nsmb2OverlayMode::None;
                 }
@@ -372,8 +379,14 @@ class Nsmb2NsmbudOverlay {
                 if (IsPanelVisible(snap.MarioSelectState)) {
                     return Nsmb2OverlayMode::TitleMarioSelect;
                 }
-                if (IsPanelVisible(snap.PlayerSelectState)) {
+                if (snap.PlayerSelectState == Nsmb2PanelLifecycle::Active ||
+                    snap.PlayerSelectState == Nsmb2PanelLifecycle::Closing) {
                     return Nsmb2OverlayMode::TitlePlayerSelect;
+                }
+                if (snap.PlayerSelectState == Nsmb2PanelLifecycle::Opening) {
+                    // Hold back floating pills while Title Screen finishes
+                    // fading in from black, while still suppressing the raw 4:3 card.
+                    return Nsmb2OverlayMode::CutsceneClean;
                 }
             }
 
@@ -478,6 +491,7 @@ class Nsmb2NsmbudOverlay {
     // Cached last canvas size & touch hitboxes for direct player-driven GuestTouch.
     float mLastCanvasW = 1280.0F;
     float mLastCanvasH = 720.0F;
+    float mUpperFadeAlpha = 0.0F;
     std::array<Nsmb2TouchHitBox, 12> mHitBoxes{};
     size_t mHitBoxCount = 0U;
 

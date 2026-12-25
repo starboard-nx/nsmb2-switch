@@ -4,6 +4,7 @@
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_ui_guest_state.h"
+#include "nsmb2_ui_i18n.h"
 
 #include <atomic>
 #include <cstdio>
@@ -199,6 +200,7 @@ StarboardCtr::TitleSettingsProvider MakeNsmb2SettingsProvider() noexcept {
     StarboardCtr::TitleSettingsProvider provider{};
     provider.Rows = kNsmb2CoopSettingsRows;
     provider.OnSettingChanged = &OnNsmb2SettingChanged;
+    provider.TranslateText = &TranslateNsmb2UiText;
     return provider;
 }
 

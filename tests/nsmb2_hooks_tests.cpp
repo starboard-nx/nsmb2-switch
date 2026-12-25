@@ -219,6 +219,17 @@ void TestIdentityAndHooks() {
             "NSMB2 must wire gameplay haptics suppression callback");
     Require(hooks.Settings.OnSettingChanged != nullptr,
             "settings change callback should be registered");
+    Require(hooks.Settings.TranslateText != nullptr,
+            "title settings translator should be registered");
+    Require(hooks.Settings.TranslateText("Two-player co-op", "en") == nullptr,
+            "English lookup should pass through");
+    Require(hooks.Settings.TranslateText("Two-player co-op", "zh-Hant") != nullptr &&
+                std::string_view(hooks.Settings.TranslateText("Two-player co-op", "zh-Hant")) ==
+                    "\xE9\x9B\x99\xE4\xBA\xBA\xE5\x90\x88\xE4\xBD\x9C\xE6\xA8\xA1\xE5\xBC\x8F",
+            "zh-Hant lookup must translate Two-player co-op cleanly");
+    Require(hooks.Settings.TranslateText(
+                "Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)", "zh-Hant") != nullptr,
+            "zh-Hant lookup must translate co-op description");
     for (size_t i = 1U; i < hooks.DspHaptics.size(); ++i) {
         Require(hooks.DspHaptics[i - 1U].WaveformHash < hooks.DspHaptics[i].WaveformHash,
                 "kNsmb2DspHaptics must be strictly ascending with zero duplicates");
