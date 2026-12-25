@@ -438,12 +438,15 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
     const Nsmb2CoopHooks::Stats& s = coop.GetStats();
     std::fprintf(stderr,
                  "NSMB2_COOP_HOOKS enabled=%d support=%u root_hook=%d wipe_hook=%d "
-                 "title_match_hook=%d npad_players=%u unreadable_checks=%u\n",
+                 "title_match_hook=%d player_collision=%d collision_hook=%d "
+                 "npad_players=%u unreadable_checks=%u\n",
                  s.Enabled ? 1 : 0,
                  static_cast<unsigned>(s.Support),
                  s.RootTaskPatched ? 1 : 0,
                  s.WipeMgrPatched ? 1 : 0,
                  s.TitleMatchPatched ? 1 : 0,
+                 coop.PlayerCollisionEnabled() ? 1 : 0,
+                 s.PlayerCollisionHookPatched ? 1 : 0,
                  StarboardCtr::CoopSupportedNpadPlayers(coop.WantExtraPorts()),
                  s.UnreadableChecks);
 }
@@ -569,6 +572,9 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
     if (key == "coop_enabled") {
         CoopHooks().SetEnabled(valueIndex == 1);
         SyncNsmb2CoopExtraPorts();
+    } else if (key == "coop_player_collision") {
+        // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "Vanilla" (default).
+        CoopHooks().SetPlayerCollisionEnabled(valueIndex != 0);
     }
 }
 

@@ -27,20 +27,26 @@
 #include "starboard_title_overlay.h"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace StarboardTitle {
 
 enum class Nsmb2OverlayMode : uint8_t {
     None = 0U,
-    CutsceneClean = 1U,      // OpeningDemo / Boot / CourseIn / wipes -> suppress raw lower modal
-    CoursePauseHideHud = 2U, // In-course Pause -> hide HUD in lockstep while real 3DS Pause renders
+    CutsceneClean = 1U,      // OpeningDemo / Boot / CourseIn / Title attract / wipes -> suppress raw lower modal
+    CoursePauseHideHud = 2U, // Pause card (Course Pause & World Map confirm) -> clean rounded card + hide HUD
     WorldMapHud = 3U,        // Native CourseSelect_00 overview strip + (-) badge
     WorldMapFullView = 4U,   // Full real 3DS CourseSelect_00 world graph on Minus (-)
     CourseHud = 5U,          // Star Coin slots + smooth Reserve Item medallion + [-] drop + 2P Bubble
-    WorldMapPause = 6U,      // Authentic 3DS 1P <-> 2P Co-op bar docked under World Map Pause
+    WorldMapPause = 6U,      // Clean rounded Pause card + authentic 3DS 1P <-> 2P Co-op bar docked beneath
+    TitleFade = 7U,          // Smooth Title bottom-menu fade-out scrim in lockstep with UpperFadeAlpha
 };
 
 struct Nsmb2WorldMapPauseCoopLayout {
@@ -145,6 +151,21 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kWorldMapSrcRight = 299.5F;
     static constexpr float kWorldMapSrcBottom = 80.5F;
     static constexpr float kWorldMapHeightFrac = 0.162F;
+
+    // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00
+    // ([16.02..303.98, 15.51..218.49]) so zero darkened PlaySceneInfoMeter or
+    // P_BGGra_00_00 backdrop pixels ever appear around the card!
+    static constexpr float kPauseSrcLeft = 17.0F;
+    static constexpr float kPauseSrcTop = 16.5F;
+    static constexpr float kPauseSrcRight = 303.0F;
+    static constexpr float kPauseSrcBottom = 217.5F;
+
+    // Fast analytic SDF pixel-buffer builders (thread-safe, unit-testable on host).
+    [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildReserveRingPixels() noexcept;
+    [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildNsmb2YellowBarPixels() noexcept;
+    [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildNsmb2PauseCardFramePixels() noexcept;
+
+    ~Nsmb2NsmbudOverlay() noexcept { JoinPreloadThread(); }
 
     // Pure geometry helpers (unit-tested directly on host).
     [[nodiscard]] static constexpr Nsmb2StarCoinSlotRect ComputeStarCoinSlotRect(
@@ -258,16 +279,53 @@ class Nsmb2NsmbudOverlay {
         return out;
     }
 
+    // Exact inner ScreenRegion rect inside PauseCardRect tucked cleanly beneath
+    // mTexPauseCardFrame's rounded golden border so all 4 square ScreenRegion
+    // corners stay strictly inside the opaque rounded border rim!
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputePauseCardInnerRect(
+        const StarboardCtr::TitleOverlayRect& cardRect) noexcept {
+        if (!cardRect.Valid()) {
+            return {};
+        }
+        constexpr float kInsetFracX = 7.5F / 500.0F;
+        constexpr float kInsetFracY = 7.5F / 352.0F;
+        const float ix = cardRect.W * kInsetFracX;
+        const float iy = cardRect.H * kInsetFracY;
+        return {cardRect.X + ix, cardRect.Y + iy, cardRect.W - 2.0F * ix, cardRect.H - 2.0F * iy};
+    }
+
+    // Matches kNsmb2TitleMenuLayout (0.42H, 320x240, VerticalBias = 0.89F) so
+    // TitleFade draws a smooth black fade scrim aligned with the Title bottom menu.
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeTitleMenuModalRect(
+        float canvasWidth, float canvasHeight) noexcept {
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return {};
+        }
+        float cardH = canvasHeight * 0.42F;
+        float cardW = cardH * (320.0F / 240.0F);
+        const float maxW = canvasWidth - 2.0F * canvasHeight * 0.04F;
+        if (cardW > maxW && maxW > 1.0F) {
+            cardW = maxW;
+            cardH = cardW * (240.0F / 320.0F);
+        }
+        const float vMargin = canvasHeight * 0.032F;
+        const float availY = (canvasHeight - cardH - 2.0F * vMargin) > 0.0F
+            ? (canvasHeight - cardH - 2.0F * vMargin) : 0.0F;
+        return {(canvasWidth - cardW) * 0.5F, vMargin + availY * 0.89F, cardW, cardH};
+    }
+
     // Determines active overlay mode strictly from live guest snapshot + probes.
-    // All game menus (Title Mode Select, Mario Select, File Select, Options,
-    // World Map Pause, Course Pause, Dialogs) use NSMB2's REAL 3DS UI via AutoModal!
+    // Title menus (Solo/Co-op/Options, File Select, Options) render NSMB2's REAL
+    // 3DS UI via AutoModal; Pause renders NSMB2's REAL CommonWindowA buttons cleanly
+    // inside our transparent-corner rounded yellow frame (zero darkened bottom bleed,
+    // zero dark-rim box, and upper Coins/Timer/TotalCoins hidden cleanly!).
     [[nodiscard]] static constexpr Nsmb2OverlayMode ClassifyMode(
         const StarboardCtr::TitleOverlayInput& input,
         const Nsmb2UiGuestSnapshot& snap,
         bool worldMapProbeSeen,
         bool courseActiveSeen,
         bool fullWorldMapOpen = false) noexcept {
-        if ((input.Blocked && !input.SettingsMenuOpen) || input.UpperFadeAlpha >= 0.85F) {
+        if (input.Blocked && !input.SettingsMenuOpen) {
             return Nsmb2OverlayMode::None;
         }
 
@@ -280,29 +338,37 @@ class Nsmb2NsmbudOverlay {
                 return Nsmb2OverlayMode::CutsceneClean;
             }
 
-            // Title Screen: suppress raw lower box ONLY during dark fades/wipes or
-            // initial logo fade-in; once active, return None so NSMB2's REAL 3DS
-            // NumberSelect_00 / MarioSelect_00 / FileSelect_00 / Option_00 render via AutoModal!
+            // Title Screen:
+            //   - Peach's Castle attract cutscene (mTitleDemoState != 0): keep bottom
+            //     menu 100% hidden until player returns to the Title screen!
+            //   - Fully black fade (UpperFadeAlpha >= 0.95F or closed wipe) or initial
+            //     Title logo entrance (Opening): suppress AutoModal cleanly.
+            //   - Mid-fade (0.01F < UpperFadeAlpha < 0.95F): keep AutoModal alive and
+            //     smoothly fade in lockstep via TitleFade instead of abruptly vanishing!
             if (snap.Scene == Nsmb2SceneId::TitleMenu) {
-                if (snap.TopWipeActive || snap.BottomWipeActive ||
-                    input.UpperFadeAlpha >= 0.15F ||
+                if (snap.TitleAttractDemoActive ||
+                    snap.TopWipeClosed || snap.BottomWipeClosed ||
+                    input.UpperFadeAlpha >= 0.95F ||
                     snap.PlayerSelectState == Nsmb2PanelLifecycle::Opening) {
                     return Nsmb2OverlayMode::CutsceneClean;
+                }
+                if (input.UpperFadeAlpha > 0.01F) {
+                    return Nsmb2OverlayMode::TitleFade;
                 }
                 return Nsmb2OverlayMode::None;
             }
 
             // World Map:
             //   - World Map Pause main menu (CommonWindowA Menu2/Menu3/Menu4 with
-            //     PauseTop_00 visible and AutoModal live) -> WorldMapPause so our
-            //     authentic 3DS 1P <-> 2P Co-op bar docks cleanly beneath CommonWindowA
-            //     (never on Save/Quit/StarCoin confirmation or Saving wait dialogs!).
-            //   - Other CommonWindowA dialogs -> return None (real 3DS AutoModal only).
-            //   - Otherwise show clean native CourseSelect_00 overview strip or full
-            //     3DS CourseSelect_00 world graph on Minus (-)!
+            //     PauseTop_00 visible) -> WorldMapPause (clean rounded Pause card +
+            //     authentic 3DS 1P <-> 2P Co-op bar docked beneath).
+            //   - World Map Pause sub-dialogs (Save/Quit confirm or Saving spinner
+            //     under PauseTop_00) -> CoursePauseHideHud (clean rounded card only).
+            //   - Active wipes or fade-to-black -> CutsceneClean.
+            //   - Otherwise show native CourseSelect_00 overview strip or full graph.
             if (snap.Scene == Nsmb2SceneId::CourseSelect) {
                 const bool worldMapPauseMenu =
-                    input.LowerScreenShown && !input.HideHud &&
+                    !input.HideHud &&
                     IsPanelVisible(snap.CoursePauseTopState) &&
                     (snap.CommonWindowState == Nsmb2PanelLifecycle::Active ||
                      snap.CommonWindowState == Nsmb2PanelLifecycle::Opening) &&
@@ -311,10 +377,17 @@ class Nsmb2NsmbudOverlay {
                 if (worldMapPauseMenu) {
                     return Nsmb2OverlayMode::WorldMapPause;
                 }
+                if (IsPanelVisible(snap.CoursePauseTopState) &&
+                    IsPanelVisible(snap.CommonWindowState)) {
+                    return Nsmb2OverlayMode::CoursePauseHideHud;
+                }
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    input.UpperFadeAlpha >= 0.85F) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
                 if (!input.LowerScreenShown && !input.HideHud &&
                     !IsPanelVisible(snap.CommonWindowState)) {
-                    if (snap.TopWipeActive || snap.BottomWipeActive ||
-                        IsPanelVisible(snap.CoursePauseTopState) ||
+                    if (IsPanelVisible(snap.CoursePauseTopState) ||
                         input.UpperFadeAlpha >= 0.05F) {
                         return Nsmb2OverlayMode::CutsceneClean;
                     }
@@ -324,12 +397,15 @@ class Nsmb2NsmbudOverlay {
             }
 
             // In-Course:
-            //   - Wipes -> CutsceneClean (hides HUD & suppresses raw modal)
+            //   - Black drip-wipes / fades (TopWipeActive || BottomWipeActive ||
+            //     UpperFadeAlpha >= 0.85F) -> CutsceneClean (hides ALL HUD in lockstep!)
             //   - Pause (CommonWindowA or PauseTop_00) -> CoursePauseHideHud
-            //     (hides gameplay HUD in 0-frame lockstep while REAL 3DS Pause renders via AutoModal!)
+            //     (suppresses dark-rim AutoModal, hides upper Coins/Timer/TotalCoins +
+            //      Lives/Score/Reserve/StarCoins, and draws clean rounded Pause card!)
             //   - Active gameplay -> CourseHud
             if (snap.Scene == Nsmb2SceneId::Course) {
-                if (snap.TopWipeActive) {
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    input.UpperFadeAlpha >= 0.85F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
                 if (IsPanelVisible(snap.CommonWindowState) ||
@@ -346,6 +422,9 @@ class Nsmb2NsmbudOverlay {
         }
 
         // Probe-only fallback when guest snapshot is unavailable (non-EUR regions).
+        if (input.UpperFadeAlpha >= 0.85F) {
+            return Nsmb2OverlayMode::CutsceneClean;
+        }
         if (input.LowerHudPresent && !input.LowerScreenShown && !input.HideHud &&
             !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen) {
             return Nsmb2OverlayMode::CourseHud;
@@ -366,7 +445,9 @@ class Nsmb2NsmbudOverlay {
 
     [[nodiscard]] StarboardCtr::TitleOverlayLowerPicture LowerPictureMode() const noexcept {
         return (mMode == Nsmb2OverlayMode::WorldMapHud ||
-                mMode == Nsmb2OverlayMode::WorldMapFullView)
+                mMode == Nsmb2OverlayMode::WorldMapFullView ||
+                mMode == Nsmb2OverlayMode::CoursePauseHideHud ||
+                mMode == Nsmb2OverlayMode::WorldMapPause)
             ? StarboardCtr::TitleOverlayLowerPicture::Fresh
             : StarboardCtr::TitleOverlayLowerPicture::AsShown;
     }
@@ -387,16 +468,51 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] Nsmb2OverlayMode Mode() const noexcept { return mMode; }
     [[nodiscard]] bool Is2PCourse() const noexcept { return mIs2PCourse; }
     [[nodiscard]] const std::array<bool, 3>& CollectedStarCoins() const noexcept { return mCollected; }
+    [[nodiscard]] const std::array<bool, 3>& LiveStarCoins() const noexcept { return mLiveCollected; }
+    [[nodiscard]] const std::array<bool, 3>& SavedStarCoins() const noexcept { return mSavedCollected; }
+    [[nodiscard]] float TitleFadeAlpha() const noexcept { return mTitleFadeAlpha; }
     [[nodiscard]] uint8_t FullWorldMapCursor() const noexcept { return mWorldMapCursor; }
     void SetLanguageOverrideForTest(std::string_view lang) noexcept { mLangOverride = lang; }
     void DisableAssetLoadForTest(bool disable) noexcept { mSkipAssetLoadForTest = disable; }
 
   private:
+    struct PreloadedAssetBundle {
+        std::optional<StarboardCtr::TitleOverlayPixels> StarCoinSlot;
+        std::optional<StarboardCtr::TitleOverlayPixels> StarCoinGold;
+        std::optional<StarboardCtr::TitleOverlayPixels> MoonCoinGold;
+        std::optional<StarboardCtr::TitleOverlayPixels> BubbleIcon;
+        std::optional<StarboardCtr::TitleOverlayPixels> ReserveRing;
+        std::optional<StarboardCtr::TitleOverlayPixels> PauseYellowBar;
+        std::optional<StarboardCtr::TitleOverlayPixels> PauseCardFrame;
+        std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnLeft;
+        std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnCenter;
+        std::optional<StarboardCtr::TitleOverlayPixels> SelectCursorCorner;
+        std::optional<StarboardCtr::TitleOverlayPixels> CoopMarioLuigi;
+        std::optional<StarboardCtr::TitleOverlayPixels> CoopMarioSolo;
+        float MarioLuigiAspect = 1.0F;
+        float MarioSoloAspect = 0.80F;
+    };
+
+    enum class PreloadState : uint8_t {
+        Idle = 0U,
+        Running = 1U,
+        Ready = 2U,
+        Consumed = 3U,
+    };
+
+    [[nodiscard]] static PreloadedAssetBundle BuildPreloadedAssetBundle() noexcept;
+    void StartAssetPreload() noexcept;
+    void JoinPreloadThread() noexcept;
+    void UploadPreloadedBundle(PreloadedAssetBundle& bundle) noexcept;
     void EnsureAssetsLoaded() noexcept;
     void DrawCourseHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapFullView(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
+    void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
+    void DrawTitleFade(StarboardCtr::TitleOverlayCanvas& canvas) noexcept;
+    void RoutePauseCardTouch(const StarboardCtr::TitleOverlayInput& input,
+                             StarboardCtr::TitleOverlayInputResult& res) noexcept;
 
     [[nodiscard]] bool IsWorldUnlocked(uint8_t worldId) const noexcept {
         if (worldId >= 9U) {
@@ -427,7 +543,12 @@ class Nsmb2NsmbudOverlay {
     Nsmb2UiGuestSnapshot mSnap{};
 
     bool mIs2PCourse = false;
+    bool mIsMoonCoinCourse = false;
     std::array<bool, 3> mCollected = {false, false, false};
+    std::array<bool, 3> mLiveCollected = {false, false, false};
+    std::array<bool, 3> mSavedCollected = {false, false, false};
+    std::array<bool, 3> mProbeStarCoinSeen = {false, false, false};
+    float mTitleFadeAlpha = 0.0F;
     bool mFullWorldMapOpen = false;
     uint8_t mWorldMapCursor = 0U;
     bool mCoopActiveForDisplay = false;
@@ -438,17 +559,22 @@ class Nsmb2NsmbudOverlay {
     float mLastCanvasW = 1280.0F;
     float mLastCanvasH = 720.0F;
 
-    // Minimal texture set: native empty/gold Star Coins, native Bubble icon,
-    // 256x256 supersampled SDF Reserve Item medallion ring, and authentic NSMB2
-    // 3DS Pause button/cursor/character textures for World Map 1P <-> 2P toggle.
+    // Minimal texture set preloaded asynchronously on a background worker thread
+    // during Boot/Title so Frame 1 of World Map uploads GPU textures in <1 ms!
+    std::atomic<PreloadState> mPreloadState{PreloadState::Idle};
+    std::thread mPreloadThread{};
+    std::unique_ptr<PreloadedAssetBundle> mPreloadedBundle{};
+
     bool mAssetsLoaded = false;
     bool mSkipAssetLoadForTest = false;
     uint64_t mAssetGeneration = 0ULL;
     uint32_t mTexStarCoinSlot = 0U;
     uint32_t mTexStarCoinGold = 0U;
+    uint32_t mTexMoonCoinGold = 0U;
     uint32_t mTexBubbleIcon = 0U;
     uint32_t mTexReserveRing = 0U;
     uint32_t mTexPauseYellowBar = 0U;
+    uint32_t mTexPauseCardFrame = 0U;
     uint32_t mTexPauseBtnLeft = 0U;
     uint32_t mTexPauseBtnCenter = 0U;
     uint32_t mTexSelectCursorCorner = 0U;

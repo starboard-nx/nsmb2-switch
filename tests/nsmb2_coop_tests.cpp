@@ -169,8 +169,8 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
 }
 
 void TestSignaturesAndProbing() {
-    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 37U,
-            "EUR v0 co-op signature table should hold 37 verified 4-word signatures");
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 42U,
+            "EUR v0 co-op signature table should hold 42 verified 4-word signatures");
 
     // Empty memory -> Unreadable.
     FakeGuestMemory emptyMem;
@@ -209,6 +209,9 @@ void TestSignaturesAndProbing() {
     patched.PutU32(kEurV0CoopAddresses.WipeMgrCalcVtableSlot, kCoopMidFramePreHookPc);
     patched.PutU32(kEurV0CoopAddresses.TitleMatchBeginSlot, kCoopTitleMatchBeginPc);
     patched.PutU32(kEurV0CoopAddresses.TitleMatchExecSlot, kCoopTitleMatchExecPc);
+    patched.PutU32(kEurV0CoopAddresses.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
+    patched.PutU32(kEurV0CoopAddresses.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
+    patched.PutU32(kEurV0CoopAddresses.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
     Require(ProbeEurV0CoopSignatures(patched) == CoopSigProbe::Matched,
             "ProbeEurV0CoopSignatures must accept already-patched hook slots after savestate restore");
 }
@@ -291,13 +294,26 @@ void TestEndToEndCoopHooks() {
     using Off = Nsmb2CoopOffsets;
     constexpr auto kAddr = kEurV0CoopAddresses;
 
-    // 1. Settings row + Switch 2P Npad player cap verification.
+    // 1. Settings rows + Switch 2P Npad player cap verification.
     StarboardTitle::RegisterTitleHooks();
     const auto& titleHooks = StarboardCtr::GetTitleHooks();
-    Require(titleHooks.Settings.Rows.size() == 1U &&
+    Require(titleHooks.Settings.Rows.size() == 2U &&
                 titleHooks.Settings.Rows[0].Key == "coop_enabled" &&
-                titleHooks.Settings.Rows[0].Category == "Controls",
-            "NSMB2 Settings provider must expose coop_enabled under Controls");
+                titleHooks.Settings.Rows[0].Category == "Controls" &&
+                titleHooks.Settings.Rows[1].Key == "coop_player_collision" &&
+                titleHooks.Settings.Rows[1].File == "coop_player_collision" &&
+                titleHooks.Settings.Rows[1].EnvVar == "NSMB2_COOP_PLAYER_COLLISION" &&
+                titleHooks.Settings.Rows[1].Label == "Player collision" &&
+                titleHooks.Settings.Rows[1].Category == "Controls" &&
+                titleHooks.Settings.Rows[1].Options.size() == 2U &&
+                titleHooks.Settings.Rows[1].Options[0].Name == "Off" &&
+                titleHooks.Settings.Rows[1].Options[0].FileValue == "0" &&
+                titleHooks.Settings.Rows[1].Options[1].Name == "Vanilla" &&
+                !titleHooks.Settings.Rows[1].Options[1].FileValue.has_value(),
+            "NSMB2 Settings provider must expose coop_enabled + coop_player_collision (default Vanilla, Off=0)");
+    Require(titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Description.find('&') == std::string_view::npos,
+            "Player collision label and description must contain zero ampersands");
     Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 8U &&
                 StarboardCtr::CoopSupportedNpadPlayers(1U) == 2U,
             "CoopSupportedNpadPlayers(1) must cap Switch pairing to 2 players");
@@ -914,6 +930,165 @@ void TestEndToEndCoopHooks() {
         Require(leaveSettings.Changed && !leaveSettings.CoopActiveAfter &&
                     leaveSettings.SyncSettingsOff && !coop.SettingsEnabled() && !coop.Enabled(),
                 "Leaving Settings-enabled co-op from World Map Pause must sync coop_enabled=0");
+    }
+
+    // 3j. Vertical Menu L-Stick Diagonal Swallowing Filter (ButtonGroup::update 0x0038A5B0):
+    //     On TitleMenu and Pause, pressing Down-Right (|StickY| > |StickX|) strips
+    //     horizontal stick bits from BOTH SyncedPadP1 AND 1P sead::Controller while
+    //     leaving D-pad bits untouched and leaving active unpaused Course untouched!
+    {
+        constexpr uint32_t kCtrlMgrAddr = 0x14008000U;
+        constexpr uint32_t kCtrlArrAddr = 0x14008200U;
+        constexpr uint32_t kCtrlAddr    = 0x14008400U;
+        mem.MapRange(kCtrlMgrAddr, 0x100U, 0U);
+        mem.MapRange(kCtrlArrAddr, 0x10U, 0U);
+        mem.MapRange(kCtrlAddr, 0x140U, 0U);
+        mem.PutU32(kAddr.ControllerMgrPtr, kCtrlMgrAddr);
+        mem.PutU32(kCtrlMgrAddr + Off::kCtrlMgrArrayCountOff, 1U);
+        mem.PutU32(kCtrlMgrAddr + Off::kCtrlMgrArrayPtrOff, kCtrlArrAddr);
+        mem.PutU32(kCtrlArrAddr, kCtrlAddr);
+
+        // TitleMenu: diagonal Down-Right (sx=+0.30, sy=-0.85) with Right+Down+DpadRight.
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x00U, std::bit_cast<uint32_t>(0.30F));
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x04U, std::bit_cast<uint32_t>(-0.85F));
+        const uint32_t diagBits = kSeadStickRight | kSeadStickDown | 0x00080000U; // + D-Pad Right
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, diagBits);
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, diagBits);
+        mem.PutU32(kCtrlAddr + Off::kCtrlStickXOff, std::bit_cast<uint32_t>(0.30F));
+        mem.PutU32(kCtrlAddr + Off::kCtrlStickYOff, std::bit_cast<uint32_t>(-0.85F));
+        mem.PutU32(kCtrlAddr + Off::kCtrlTrigOff, diagBits);
+        mem.PutU32(kCtrlAddr + Off::kCtrlHoldOff, diagBits);
+
+        regs[0] = kWipeTopAddr;
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "TitleMenu diag filter");
+        const uint32_t expectVert = kSeadStickDown | 0x00080000U;
+        Require(mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) == expectVert &&
+                    mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) == expectVert &&
+                    mem.GetU32(kCtrlAddr + Off::kCtrlTrigOff) == expectVert &&
+                    mem.GetU32(kCtrlAddr + Off::kCtrlHoldOff) == expectVert,
+                "TitleMenu |y|>|x| must strip kSeadStickRight while preserving kSeadStickDown and D-Pad");
+
+        // Active unpaused Course: diagonal stick bits must stay 100% untouched!
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mockP1Paused = false;
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, diagBits);
+        mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, diagBits);
+        mem.PutU32(kCtrlAddr + Off::kCtrlTrigOff, diagBits);
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "Course no-filter");
+        Require(mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) == diagBits &&
+                    mem.GetU32(kCtrlAddr + Off::kCtrlTrigOff) == diagBits,
+                "Active unpaused Course must never strip diagonal stick bits");
+
+        // Paused Course: diagonal Down-Right MUST filter again for Pause menu navigation!
+        mockP1Paused = true;
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "Paused Course filter");
+        Require(mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) == expectVert &&
+                    mem.GetU32(kCtrlAddr + Off::kCtrlTrigOff) == expectVert,
+                "Paused Course must strip minor-axis stick bit for clean Pause navigation");
+        mockP1Paused = false;
+    }
+
+    // 3k. Wonder-style Player collision toggle (default Vanilla = 1, Off = 0):
+    //     - Default Vanilla leaves all 3 .rodata slots unpatched.
+    //     - Off patches all 3 .rodata slots + live spawned players' 4 ActivePhysics callbacks.
+    //     - P1 <-> P2 body & attack/carry collisions skip cleanly when mBubbleMask == 0.
+    //     - P1 <-> P2 Co-op Bubble popping (mBubbleMask != 0) STILL passes through to origPc!
+    //     - Player vs Enemy collisions ALWAYS pass through to origPc!
+    //     - Restoring Vanilla reverts all 3 .rodata slots + live player callbacks cleanly!
+    {
+        Require(coop.PlayerCollisionEnabled() && !coop.GetStats().PlayerCollisionHookPatched &&
+                    mem.GetU32(kAddr.PlayerBodyCollideSlot) == kAddr.PlayerBodyCollideOrigPc &&
+                    mem.GetU32(kAddr.PlayerAttackCollideSlot) == kAddr.PlayerAttackCollideOrigPc &&
+                    mem.GetU32(kAddr.PlayerBubbleCollideSlot) == kAddr.PlayerBubbleCollideOrigPc,
+                "Player collision must default to Vanilla (1) with zero patches applied");
+
+        constexpr uint32_t kP1Obj = 0x14200000U;
+        constexpr uint32_t kP2Obj = 0x14210000U;
+        constexpr uint32_t kEnemyObj = 0x14220000U;
+        constexpr uint32_t kEnemyAp = 0x14220088U;
+        mem.MapRange(kP1Obj, 0x4600U, 0U);
+        mem.MapRange(kP2Obj, 0x4600U, 0U);
+        mem.MapRange(kEnemyObj, 0x100U, 0U);
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, kP1Obj);
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 4U, kP2Obj);
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrBubbleMask, 0U);
+
+        // Initialize live players' 4 ActivePhysics structs with original owners & callbacks.
+        for (const uint32_t pObj : {kP1Obj, kP2Obj}) {
+            mem.PutU32(pObj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsOwnerOff, pObj);
+            mem.PutU32(pObj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff, kAddr.PlayerBodyCollideOrigPc);
+            mem.PutU32(pObj + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsOwnerOff, pObj);
+            mem.PutU32(pObj + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff, kAddr.PlayerAttackCollideOrigPc);
+            mem.PutU32(pObj + Off::kPlayerAttackActivePhysics1Off + Off::kActivePhysicsOwnerOff, pObj);
+            mem.PutU32(pObj + Off::kPlayerAttackActivePhysics1Off + Off::kActivePhysicsCallbackOff, kAddr.PlayerAttackCollideOrigPc);
+            mem.PutU32(pObj + Off::kPlayerBubbleActivePhysicsOff + Off::kActivePhysicsOwnerOff, pObj);
+            mem.PutU32(pObj + Off::kPlayerBubbleActivePhysicsOff + Off::kActivePhysicsCallbackOff, kAddr.PlayerBubbleCollideOrigPc);
+        }
+        mem.PutU32(kEnemyAp + Off::kActivePhysicsOwnerOff, kEnemyObj);
+
+        // Switch Player collision -> Off (Wonder-style).
+        coop.SetPlayerCollisionEnabled(false);
+        Require(!coop.PlayerCollisionEnabled() && coop.Update(mem) &&
+                    coop.GetStats().PlayerCollisionHookPatched,
+                "Setting Player collision = Off must patch PlayerObject collision callbacks");
+        Require(mem.GetU32(kAddr.PlayerBodyCollideSlot) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(kAddr.PlayerAttackCollideSlot) == kCoopPlayerAttackCollideHookPc &&
+                    mem.GetU32(kAddr.PlayerBubbleCollideSlot) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(kP2Obj + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff) == kCoopPlayerAttackCollideHookPc,
+                "Both .rodata templates and live spawned players must receive Wonder collision hooks");
+
+        // P1 body <-> P2 body (unbubbled): suppressed (returns directly to LR!).
+        regs[0] = kP1Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[1] = kP2Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[14] = 0x00435380U;
+        Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == 0x00435380U && coop.GetStats().PlayerCollisionsSuppressed == 1U,
+                "Wonder mode must suppress P1<->P2 body bump/stomp/push collision cleanly");
+
+        // P1 attack/carry <-> P2 body (unbubbled): suppressed too!
+        regs[0] = kP1Obj + Off::kPlayerAttackActivePhysics0Off;
+        regs[1] = kP2Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[14] = 0x00435390U;
+        Require(coop.ExecuteHook(kCoopPlayerAttackCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == 0x00435390U && coop.GetStats().PlayerCollisionsSuppressed == 2U,
+                "Wonder mode must suppress P1<->P2 carry/attack collision cleanly");
+
+        // P1 <-> Enemy: ALWAYS passes straight through to origPc!
+        regs[0] = kP1Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[1] = kEnemyAp;
+        regs[14] = 0x004353A0U;
+        Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == kAddr.PlayerBodyCollideOrigPc,
+                "Wonder mode must never suppress Player vs Enemy/Item collisions");
+
+        // P1 <-> P2 when Luigi is in a Co-op Bubble (mBubbleMask bit 1 set): MUST pop bubble!
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrBubbleMask, 0x00000002U);
+        regs[0] = kP1Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[1] = kP2Obj + Off::kPlayerBubbleActivePhysicsOff;
+        regs[14] = 0x004353B0U;
+        Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == kAddr.PlayerBodyCollideOrigPc,
+                "Wonder mode must preserve P1<->P2 Co-op Bubble popping when mBubbleMask != 0");
+
+        // P1 <-> P2 when Mario is in a Co-op Bubble (mBubbleMask bit 0 set): MUST pop bubble!
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrBubbleMask, 0x00000001U);
+        Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == kAddr.PlayerBodyCollideOrigPc,
+                "Wonder mode must preserve P2 popping P1 Co-op Bubble when mBubbleMask bit 0 set");
+
+        // Toggle back to Vanilla (1): reverts all .rodata & live callbacks cleanly!
+        coop.SetPlayerCollisionEnabled(true);
+        Require(coop.Update(mem) && !coop.GetStats().PlayerCollisionHookPatched &&
+                    mem.GetU32(kAddr.PlayerBodyCollideSlot) == kAddr.PlayerBodyCollideOrigPc &&
+                    mem.GetU32(kAddr.PlayerAttackCollideSlot) == kAddr.PlayerAttackCollideOrigPc &&
+                    mem.GetU32(kAddr.PlayerBubbleCollideSlot) == kAddr.PlayerBubbleCollideOrigPc &&
+                    mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) == kAddr.PlayerBodyCollideOrigPc &&
+                    mem.GetU32(kP2Obj + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff) == kAddr.PlayerAttackCollideOrigPc,
+                "Restoring Vanilla (1) must revert all .rodata and live player collision callbacks");
     }
 }
 

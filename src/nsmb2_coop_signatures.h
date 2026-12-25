@@ -40,8 +40,10 @@ inline constexpr uint32_t kCoopMidFramePreHookPc  = 0xFFFF0244U;
 inline constexpr uint32_t kCoopPackPacketPostPc   = 0xFFFF0248U;
 inline constexpr uint32_t kCoopTitleMatchBeginPc  = 0xFFFF024CU;
 inline constexpr uint32_t kCoopTitleMatchExecPc   = 0xFFFF0250U;
-inline constexpr uint32_t kCoopTitleMatchCheckPc  = 0xFFFF0254U;
-inline constexpr uint32_t kCoopTitleMatchFinishPc = 0xFFFF0258U;
+inline constexpr uint32_t kCoopTitleMatchCheckPc        = 0xFFFF0254U;
+inline constexpr uint32_t kCoopTitleMatchFinishPc       = 0xFFFF0258U;
+inline constexpr uint32_t kCoopPlayerBodyCollideHookPc  = 0xFFFF025CU;
+inline constexpr uint32_t kCoopPlayerAttackCollideHookPc = 0xFFFF0260U;
 
 // NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A).
 enum class Nsmb2SceneId : uint16_t {
@@ -88,6 +90,13 @@ inline constexpr uint32_t kSeadBtnL           = 0x00002000U;
 inline constexpr uint32_t kSeadBtnR           = 0x00004000U;
 inline constexpr uint32_t kSeadBtnDown        = 0x00020000U;
 inline constexpr uint32_t kSeadBubbleChord    = kSeadBtnL | kSeadBtnR;
+// sead::Controller left-stick cardinal direction bits (distinct from D-pad 0x000F0000).
+inline constexpr uint32_t kSeadStickUp        = 0x00100000U;
+inline constexpr uint32_t kSeadStickDown      = 0x00200000U;
+inline constexpr uint32_t kSeadStickLeft      = 0x00400000U;
+inline constexpr uint32_t kSeadStickRight     = 0x00800000U;
+inline constexpr uint32_t kSeadStickVertMask  = kSeadStickUp | kSeadStickDown;
+inline constexpr uint32_t kSeadStickHorizMask = kSeadStickLeft | kSeadStickRight;
 
 // Guest struct field offsets (verified from EUR v0 disassembly).
 struct Nsmb2CoopOffsets {
@@ -141,6 +150,24 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kPlayerMgrActiveMask = 0x50U; // uint16_t (bit0=P1, bit1=P2)
     static constexpr uint32_t kPlayerMgrBubbleMask = 0x54U; // uint32_t
 
+    // ActivePhysics & PlayerObject embedded ActivePhysics offsets (verified EUR v0
+    // 0x002635A4..0x002635B8, 0x002667C4..0x002667E8, 0x00435224..0x00435450):
+    static constexpr uint32_t kActivePhysicsOwnerOff        = 0x0CU;   // Actor*
+    static constexpr uint32_t kActivePhysicsCallbackOff     = 0x3CU;   // void (*)(ActivePhysics*, ActivePhysics*)
+    static constexpr uint32_t kPlayerMainActivePhysicsOff   = 0x0088U; // main body hitbox
+    static constexpr uint32_t kPlayerAttackActivePhysics0Off = 0x12E0U; // carry/attack hitbox 0
+    static constexpr uint32_t kPlayerAttackActivePhysics1Off = 0x1398U; // carry/attack hitbox 1
+    static constexpr uint32_t kPlayerBubbleActivePhysicsOff = 0x4588U; // bubble/shell/mega hitbox
+
+    // sead::ControllerMgr & sead::Controller (verified EUR v0 PadMgr::updateSyncedPads
+    // 0x001C78C8..0x001C7918):
+    static constexpr uint32_t kCtrlMgrArrayCountOff = 0x00D0U; // uint32_t
+    static constexpr uint32_t kCtrlMgrArrayPtrOff   = 0x00D8U; // Controller**
+    static constexpr uint32_t kCtrlTrigOff          = 0x0004U; // uint32_t
+    static constexpr uint32_t kCtrlHoldOff          = 0x0110U; // uint32_t
+    static constexpr uint32_t kCtrlStickXOff        = 0x011CU; // float
+    static constexpr uint32_t kCtrlStickYOff        = 0x0120U; // float
+
     // SceneMgr (static struct at SceneMgrStateAddr)
     static constexpr uint32_t kSceneMgrNextId    = 0x08U; // uint16_t
     static constexpr uint32_t kSceneMgrCurrentId = 0x0AU; // uint16_t
@@ -169,6 +196,14 @@ struct Nsmb2CoopAddresses {
     uint32_t TitleMatchBeginOrigPc      = 0x0024A954U;
     uint32_t TitleMatchExecSlot         = 0x00580D60U;
     uint32_t TitleMatchExecOrigPc       = 0x0024A690U;
+    // PlayerObject ActivePhysics template callback slots (.rodata) & targets (.text),
+    // verified EUR v0 0x0057F774..0x0057F7DC, 0x00262464, 0x002731DC:
+    uint32_t PlayerBodyCollideSlot      = 0x0057F794U;
+    uint32_t PlayerBodyCollideOrigPc    = 0x00262464U;
+    uint32_t PlayerAttackCollideSlot    = 0x0057F7B8U;
+    uint32_t PlayerAttackCollideOrigPc  = 0x002731DCU;
+    uint32_t PlayerBubbleCollideSlot    = 0x0057F7DCU;
+    uint32_t PlayerBubbleCollideOrigPc  = 0x00262464U;
     // ScTitleMenu states:
     //   0x0061BB38 = State_TitleModeSelect (Solo / Co-op / Options)
     //   0x0061BB58 = State_FileSelect
@@ -226,6 +261,7 @@ struct Nsmb2CoopAddresses {
     uint32_t WorldMapMgrPtr    = 0x005E4778U;
     uint32_t SceneMgrStateAddr = 0x005EE928U;
     uint32_t SyncBarrierByte   = 0x005E4F98U;
+    uint32_t ControllerMgrPtr  = 0x005F2A58U;
 
     // Native 2P SyncedPad & SyncedTouch buffers (.bss).
     uint32_t SyncedPadP1Addr   = 0x0069C7B0U;
@@ -271,8 +307,9 @@ inline constexpr std::array<OpcodeSig4, 29U> kEurV0CoopSignatures{{
 }};
 
 // Additional verified signatures for scene exit, World Map course entry,
-// BubbleIcon, and Title Co-op entry / state table / ModeSelect close (total: 37).
-inline constexpr std::array<OpcodeSig4, 8U> kEurV0CoopExtraSignatures{{
+// BubbleIcon, Title Co-op entry / state table / ModeSelect close, and
+// PlayerObject ActivePhysics collision callbacks (total: 42).
+inline constexpr std::array<OpcodeSig4, 13U> kEurV0CoopExtraSignatures{{
     {"SceneBase::preDelete",              0x00483D88U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
     {"CourseSelectEnterCourse",           0x002B4410U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
     {"BubbleIcon_00::execute",            0x00354E80U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
@@ -281,6 +318,11 @@ inline constexpr std::array<OpcodeSig4, 8U> kEurV0CoopExtraSignatures{{
     {"ScTitleMenu::enterMatching_begin",  0x0024A954U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
     {"TitleModeLayout::tickOutAnim",      0x00362FF8U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
     {"StateMgr::getCurrentStateId",       0x00485118U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+    {"PlayerBodyAP_cb",                   0x0057F794U, {0x00262464U, 0x00000000U, 0x41000000U, 0x40C00000U}},
+    {"PlayerAtkAP_cb",                    0x0057F7B8U, {0x002731DCU, 0x00000000U, 0x00000000U, 0x41A80000U}},
+    {"PlayerBubAP_cb",                    0x0057F7DCU, {0x00262464U, 0x00000001U, 0x00000002U, 0x00000002U}},
+    {"PlayerObject::onCollide",           0x00262464U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+    {"PlayerObject::onAttackCollide",     0x002731DCU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
 }};
 
 enum class CoopSigProbe : uint8_t {
@@ -355,6 +397,13 @@ template <typename Memory>
                     wordMatches = true;
                 } else if (addr == kEurV0CoopAddresses.TitleMatchExecSlot &&
                            actual == kCoopTitleMatchExecPc) {
+                    wordMatches = true;
+                } else if ((addr == kEurV0CoopAddresses.PlayerBodyCollideSlot ||
+                            addr == kEurV0CoopAddresses.PlayerBubbleCollideSlot) &&
+                           actual == kCoopPlayerBodyCollideHookPc) {
+                    wordMatches = true;
+                } else if (addr == kEurV0CoopAddresses.PlayerAttackCollideSlot &&
+                           actual == kCoopPlayerAttackCollideHookPc) {
                     wordMatches = true;
                 }
             }

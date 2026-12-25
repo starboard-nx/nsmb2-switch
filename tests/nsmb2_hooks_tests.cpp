@@ -73,11 +73,20 @@ struct DrawRect {
 constexpr float kFilterTol = 2.5F;
 
 [[nodiscard]] int MatchUpperRegion(const CtrTitleProfile& p, const DrawRect& d,
-                                   bool lowerHudPresent) noexcept {
+                                   bool lowerHudPresent,
+                                   uint8_t upperProbeMask = 0U) noexcept {
     const float w = d.Width();
     const float h = d.Height();
     for (uint8_t i = 0U; i < p.UpperHudRegionCount; ++i) {
         const auto& r = p.UpperHudRegions[i];
+        if (r.RequireUpperProbeMask != 0U &&
+            (upperProbeMask & r.RequireUpperProbeMask) != r.RequireUpperProbeMask) {
+            continue;
+        }
+        if (r.ExcludeUpperProbeMask != 0U &&
+            (upperProbeMask & r.ExcludeUpperProbeMask) != 0U) {
+            continue;
+        }
         if (r.RequireLowerHudPresent && !lowerHudPresent) {
             continue;
         }
@@ -377,9 +386,18 @@ void TestProfileAndLayoutBounds() {
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");
-    Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
+    Require(profile.UpperHudRegionCount == 14U,
+            "profile should register 10 relocated + 4 pause-suppress UpperHudRegions");
+    Require(profile.UpperDrawProbeCount == 1U,
+            "profile should register 1 UpperDrawProbe for PauseTop_00 dim scrim");
     Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
             "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
+    Require(profile.UpperHudRegions[6].ExcludeUpperProbeMask == (1U << 0U) &&
+                profile.UpperHudRegions[10].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[11].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[13].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
+            "PauseTop_00 UpperDrawProbe 0 must suppress Coins, Timer, P-Meter, and Total Coins on Pause");
     Require(profile.LowerHudRegionCount == 8U,
             "profile should register 8 verified LowerHudRegions (1P + 2P co-op HUD parity)");
     Require(profile.LowerHudRequiresUpper3dScene,
@@ -392,8 +410,15 @@ void TestProfileAndLayoutBounds() {
             "profile should register 3 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin)");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
-    Require(profile.LowerAutoModeRules[0].EnterStreak == 1U,
-            "Rule 0 blank-screen suppression must trigger immediately on fade-to-black");
+    Require(profile.LowerAutoModeRules[0].EnterStreak == 6U,
+            "Rule 0 blank-screen suppression must bridge 4-frame TitleModeSelect -> FileSelect gap");
+    Require(kNsmb2InteractiveMenuLayout.HeightFraction == kNsmb2TitleMenuLayout.HeightFraction &&
+                kNsmb2InteractiveMenuLayout.HeightFraction == 0.42F,
+            "TitleModeSelect and FileSelect must share exact 0.42H height (zero Co-op Play bounce)");
+    Require(profile.LowerAutoModeRules[1].MinTexturedDraws <= 20U &&
+                profile.LowerAutoModeRules[1].CardSpec.CropLeft >= 17U &&
+                profile.LowerAutoModeRules[1].CardSpec.CropRight <= 303U,
+            "Pause fallback rule must match 2-button Course Pause and crop strictly inside P_YellowBase_00");
 
     for (uint8_t i = 0U; i < profile.UpperHudRegionCount; ++i) {
         Require(profile.UpperHudRegions[i].Valid(), "every UpperHudRegion must be valid");
@@ -448,6 +473,14 @@ void TestProfileAndLayoutBounds() {
             "16x16 CoinRushMiiListBGTop corner dot LT must not match UpperHudRegions");
     Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F}, false) == -1,
             "16x16 CoinRushMiiListBGTop corner dot RB must not match UpperHudRegions");
+
+    // During Pause (UpperDrawProbe 0 = PauseTop_00 P_Bg_00 active, lowerHudPresent=false),
+    // Coins, Timer, P-Meter, and bottom-right Total Coins must ALL match Suppress regions 10..13!
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F}, false, 1U) == 10 &&
+                MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F}, false, 1U) == 11 &&
+                MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F}, false, 1U) == 12 &&
+                MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F}, false, 1U) == 13,
+            "PauseTop_00 UpperDrawProbe 0 must drop Coins, Timer, P-Meter, and Total Coins cleanly on Pause");
 
     // Verify exact .bclyt lower-screen gameplay HUD matching:
     //   0 = 1P Score (presence), 1 = 2P Score (presence), 2 = Lives,
@@ -505,9 +538,10 @@ void TestProfileAndLayoutBounds() {
         {38.6F, 69.2F, 281.4F, 114.9F, 8U, 64U},    // Continue button bar
         {41.0F, 115.6F, 279.0F, 160.4F, 8U, 64U},   // Exit Course button bar
     }};
-    Require(ClassifyLowerAutoMode(profile, 58U, coursePauseBottom) == 1 &&
+    // Verify 2-button Course Pause (22 draws) also matches Rule 1 (never falls to Rule 5!).
+    Require(ClassifyLowerAutoMode(profile, 22U, coursePauseBottom) == 1 &&
                 profile.LowerAutoModeRules[1].Action == LowerScreenAutoAction::AutoModal,
-            "In-course Pause (CommonWindowA over StockIcon) must classify as Rule 1 AutoModal");
+            "2-button Course Pause (22 draws) must classify as Rule 1 AutoModal (never uncropped Rule 5)");
 
     // 3. CommonWindowA Yes/No confirmation & wait dialogs (Quick Save Yes/No,
     //    "Please wait...", "Saving...") and SaveConfirmWindow (probed by the

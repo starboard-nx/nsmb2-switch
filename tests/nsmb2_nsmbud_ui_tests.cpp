@@ -7,6 +7,7 @@
 #include "nsmb2_ui_guest_state.h"
 #include "nsmb2_ui_i18n.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -381,21 +382,82 @@ void TestGuestSnapshotReader() {
     Require(csSnap.UnlockedWorldsMask == ((1U << 0U) | (1U << 1U) | (1U << 6U)),
             "GameData +0x4C0 unlocked worlds bitmask decoded accurately");
 
+    // Authoritative Star Coin reader tests (Task 2):
+    //   1. 1P pickup (collector == 0)
+    //   2. 2P Luigi pickup (collector == 1) with NetCoopActive == true
+    //   3. Previously saved coins in GameData (even/odd course nibbles + World Star Moon Coins)
+    //   4. Stage reset (all collectors == -1, saved == 0 -> 0/3)
     courseMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
                       static_cast<uint16_t>(Nsmb2SceneId::Course));
-    constexpr uint32_t kMeter1P = 0x08400000U;
-    constexpr uint32_t kMeter1PState = kMeter1P + 0x0CU;
-    courseMem.Write32(a.PlaySceneInfoMeter1PInstance, kMeter1P);
-    courseMem.Write32(kMeter1P + Nsmb2UiOffsets::kStateMgrCurrentState, kMeter1PState);
-    courseMem.Write32(kMeter1PState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+    constexpr uint32_t kScCourse = 0x08400000U;
+    constexpr uint32_t kCourseInfo = 0x08402000U;
+    constexpr uint32_t kNetMgr = 0x08403000U;
+    courseMem.Write32(a.ScCourseInstance, kScCourse);
+    courseMem.Write32(a.CourseInfoInstance, kCourseInfo);
+    courseMem.Write32(a.NetGameMgrInstance, kNetMgr);
+    courseMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U); // 1P Solo
+    courseMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoWorldOffset, 0U); // World 1
+    courseMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoCourseOffset, 0U); // Course 1-1
+    courseMem.Write8(kGdObj + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + 0U, 0x00U);
+
+    // Stage reset: all 3 collectors == -1 (0xFF), saved == 0 -> 0/3.
     for (uint32_t c = 0U; c < 3U; ++c) {
-        const uint32_t scPtr = 0x08410000U + c * 0x200U;
-        courseMem.Write32(kMeter1P + Nsmb2UiOffsets::kInfoMeter1PStarCoinArray + c * 4U, scPtr);
-        courseMem.Write8(scPtr + Nsmb2UiOffsets::kStarCoinVisibleFlag, 1U);
+        courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + c, 0xFFU);
     }
-    const auto cSnap = ReadNsmb2UiGuestSnapshot(courseMem, a);
-    Require(cSnap.CourseStarCoinsValid && !cSnap.CourseIs2P && cSnap.CourseStarCoinsMask == 0x07U,
-            "PlaySceneInfoMeter_00 StarCoin[0..2]+0x191 reports all 3 coins collected");
+    {
+        const auto resetSnap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+        Require(resetSnap.CourseStarCoinsValid && !resetSnap.CourseIs2P &&
+                    resetSnap.CourseStarCoinsMask == 0U &&
+                    resetSnap.CourseStarCoinsLiveMask == 0U &&
+                    resetSnap.CourseStarCoinsSavedMask == 0U,
+                "Fresh stage with collectors == -1 and saved == 0 must report 0/3 Star Coins");
+    }
+
+    // 1P pickup of Star Coin 0 & 2 (collector == 0) + previously saved Star Coin 1 (bit 1)!
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 0U, 0U);
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 1U, 0xFFU);
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 2U, 0U);
+    courseMem.Write8(kGdObj + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + 0U, 0x02U);
+    {
+        const auto p1Snap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+        Require(p1Snap.CourseStarCoinsValid && !p1Snap.CourseIs2P && !p1Snap.CourseIsMoonCoin &&
+                    p1Snap.CourseStarCoinsLiveMask == 0x05U &&
+                    p1Snap.CourseStarCoinsSavedMask == 0x02U &&
+                    p1Snap.CourseStarCoinsMask == 0x07U,
+                "1P Mario pickup (collector==0) + saved Star Coin 2 must decode live=0x5, saved=0x2, mask=0x7");
+    }
+
+    // 2P Luigi pickup (collector == 1) on odd course index (World 1-2 -> high nibble of byte 0)!
+    courseMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 50U); // 2P Co-op active
+    courseMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoCourseOffset, 1U); // idx=1 -> high nibble
+    courseMem.Write8(kGdObj + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + 0U, 0x42U); // high nibble = 0x4 (coin 3)
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 0U, 0xFFU);
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 1U, 1U); // Luigi collected coin 2!
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 2U, 0xFFU);
+    {
+        const auto p2Snap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+        Require(p2Snap.CourseStarCoinsValid && p2Snap.CourseIs2P &&
+                    p2Snap.CourseStarCoinsLiveMask == 0x02U &&
+                    p2Snap.CourseStarCoinsSavedMask == 0x04U &&
+                    p2Snap.CourseStarCoinsMask == 0x06U,
+                "2P Luigi pickup (collector==1) + saved odd-course nibble must decode live=0x2, saved=0x4, mask=0x6");
+    }
+
+    // World Star (world == 8, course == 1 -> high nibble of GameData + 0x260) Moon Coins!
+    courseMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoWorldOffset, 8U);
+    courseMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoCourseOffset, 1U);
+    courseMem.Write8(kGdObj + Nsmb2UiOffsets::kGameDataSavedStarCoinsW8 + 0U, 0x30U); // coins 1 & 2 saved
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 0U, 0xFFU);
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 1U, 0xFFU);
+    courseMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 2U, 0U);
+    {
+        const auto starSnap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+        Require(starSnap.CourseStarCoinsValid && starSnap.CourseIsMoonCoin &&
+                    starSnap.CourseStarCoinsLiveMask == 0x04U &&
+                    starSnap.CourseStarCoinsSavedMask == 0x03U &&
+                    starSnap.CourseStarCoinsMask == 0x07U,
+                "World Star (world==8) Moon Coins must decode from GameData + 0x260 cleanly");
+    }
 
     // Verify StateIdNull (0x5EC238), StateIdEnd (0x628C44), and StateIdInit (0x628C68)
     // via live mCurrentState -> [state + 0x08] all resolve strictly to Hidden!
@@ -405,22 +467,17 @@ void TestGuestSnapshotReader() {
                         static_cast<uint16_t>(Nsmb2SceneId::Course));
         constexpr uint32_t kCw = 0x08500000U;
         constexpr uint32_t kCwState = kCw + 0x0CU;
-        constexpr uint32_t kMeter2P = 0x08510000U;
-        constexpr uint32_t kMeter2PState = kMeter2P + 0x0CU;
-        constexpr uint32_t kNetMgr = 0x08520000U;
+        constexpr uint32_t kIdleNetMgr = 0x08520000U;
         idleMem.Write32(a.CommonWindowAInstance, kCw);
         idleMem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
         idleMem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdEnd);
-        idleMem.Write32(a.PlaySceneInfoMeter2PInstance, kMeter2P);
-        idleMem.Write32(kMeter2P + Nsmb2UiOffsets::kStateMgrCurrentState, kMeter2PState);
-        idleMem.Write32(kMeter2PState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdInit);
-        idleMem.Write32(a.NetGameMgrInstance, kNetMgr);
-        idleMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U); // Solo!
+        idleMem.Write32(a.NetGameMgrInstance, kIdleNetMgr);
+        idleMem.Write32(kIdleNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U); // Solo!
         const auto idleSnap = ReadNsmb2UiGuestSnapshot(idleMem, a);
         Require(idleSnap.CommonWindowState == Nsmb2PanelLifecycle::Hidden,
                 "CommonWindowA in State_End (0x628C44) must report Hidden");
         Require(!idleSnap.CourseStarCoinsValid && !idleSnap.CourseIs2P,
-                "Idle PlaySceneInfoMeter_2P (0x628C68) in 1P solo must never set CourseIs2P");
+                "Unmapped ScCourse in 1P solo must report CourseStarCoinsValid=false and CourseIs2P=false");
 
         idleMem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdNull);
         const auto nullSnap = ReadNsmb2UiGuestSnapshot(idleMem, a);
@@ -483,7 +540,8 @@ void TestOverlayModesAndRendering() {
     ov.DisableAssetLoadForTest(true);
     ov.SetLanguageOverrideForTest("en");
 
-    // 1. Opening Cutscene (ScOpeningDemo): immediate SuppressAutoModal, zero black box!
+    // 1. Opening Cutscene (ScOpeningDemo) & CourseIn (black WORLD 1-1 intro card):
+    //    immediate SuppressAutoModal, and CourseIn also hides stray Total Coins!
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 1.0;
@@ -494,11 +552,19 @@ void TestOverlayModesAndRendering() {
         Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean, "OpeningDemo -> CutsceneClean");
         Require(res.SuppressAutoModal, "OpeningDemo suppresses raw lower modal");
         Require(!ov.Visible(), "CutsceneClean draws nothing over Peach's Castle");
+
+        snap.Scene = Nsmb2SceneId::CourseIn;
+        const auto ciRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && ciRes.SuppressAutoModal &&
+                    ciRes.HideHud && ciRes.SuppressLowerHud && !ov.Visible(),
+                "CourseIn (black WORLD 1-1 intro card) must set HideHud=true to hide stray 0000000 Total Coins");
     }
 
     // 2. Original 3DS Title Menus (NumberSelect / MarioSelect / FileSelect / Option):
-    //    Suppress ONLY during dark fades/wipes or Opening; once active, return None
-    //    with SuppressAutoModal == false so NSMB2's REAL 3DS UI renders cleanly!
+    //    - Mid-fade (0.01 < UpperFadeAlpha < 0.95): smooth TitleFade scrim (NO abrupt vanish at 0.15!)
+    //    - Full black (UpperFadeAlpha >= 0.95 or Closed wipe): CutsceneClean SuppressAutoModal
+    //    - Peach's Castle attract cutscene (mTitleDemoState != 0): CutsceneClean SuppressAutoModal
+    //    - Active Title menu: None with SuppressAutoModal == false (REAL 3DS UI via AutoModal!)
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 1.9;
@@ -508,10 +574,20 @@ void TestOverlayModesAndRendering() {
         snap.Scene = Nsmb2SceneId::TitleMenu;
         snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
         snap.PlayerSelectCursor = 1;
-        const auto fadeRes = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && fadeRes.SuppressAutoModal &&
-                    fadeRes.SuppressLowerHud && !ov.Visible(),
-                "Title fade-in must suppress raw lower box while fading from black");
+        const auto midFadeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && !midFadeRes.SuppressAutoModal &&
+                    ov.Visible() && std::fabs(ov.TitleFadeAlpha() - 0.70F) < 0.01F,
+                "Title mid-fade (0.70) must fade bottom menu smoothly in lockstep instead of vanishing abruptly");
+        RecordingCanvas titleFadeCanvas(1920.0F, 1080.0F);
+        ov.Draw(titleFadeCanvas, 1.9);
+        Require(titleFadeCanvas.FillRects == 1,
+                "TitleFade must draw smooth black fade scrim aligned with Title bottom menu");
+
+        in.UpperFadeAlpha = 0.96F;
+        const auto fullFadeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && fullFadeRes.SuppressAutoModal &&
+                    fullFadeRes.SuppressLowerHud && !ov.Visible(),
+                "Title full black (>= 0.95) must suppress AutoModal cleanly");
 
         in.Seconds = 1.95;
         in.UpperFadeAlpha = 0.0F;
@@ -527,6 +603,31 @@ void TestOverlayModesAndRendering() {
                     res.SuppressLowerHud && !ov.Visible(),
                 "Active Title Mode Select must let REAL 3DS UI render via AutoModal (zero custom pills!)");
 
+        // Peach's Castle attract cutscene inside TitleMenu (OpeningDemoMgr + 0x6579 != 0):
+        // must keep bottom screen menu 100% hidden until returning to TitleMenu!
+        {
+            const auto& a = kNsmb2UiAddrsEurV0;
+            constexpr uint32_t kDemoMgr = 0x08750000U;
+            MockMemory attractMem;
+            attractMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                               static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+            attractMem.Write32(a.OpeningDemoMgrInstance, kDemoMgr);
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoModeOff, 1U); // Title mode
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 3U); // Attract playing!
+            const auto attractSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            Require(attractSnap.TitleAttractDemoActive,
+                    "OpeningDemoMgr + 0x6579 != 0 on TitleMenu must set TitleAttractDemoActive");
+            const auto attractRes = ov.HandleInput(in, attractSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && attractRes.SuppressAutoModal &&
+                        !ov.Visible(),
+                    "Peach's Castle attract cutscene must keep Title bottom menu 100% hidden");
+
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 0U); // Back to Title!
+            const auto backSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            Require(!backSnap.TitleAttractDemoActive,
+                    "Returning from attract cutscene (mTitleDemoState==0) clears TitleAttractDemoActive");
+        }
+
         // FileSelect and Option on TitleMenu also use REAL 3DS UI via AutoModal!
         snap.PlayerSelectState = Nsmb2PanelLifecycle::Hidden;
         snap.FileSelectState = Nsmb2PanelLifecycle::Active;
@@ -534,12 +635,17 @@ void TestOverlayModesAndRendering() {
         Require(ov.Mode() == Nsmb2OverlayMode::None && !fsRes.SuppressAutoModal && !ov.Visible(),
                 "Active File Select must use REAL 3DS UI via AutoModal (zero custom cards!)");
 
+        // WipeMgr::sTop Closed (faderState == 1, full black) suppresses AutoModal cleanly.
         snap.TopWipeActive = true;
+        snap.TopWipeClosed = true;
+        snap.TopWipeState = Nsmb2UiOffsets::kFaderStateClosed;
         const auto wipeFileRes = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && wipeFileRes.SuppressAutoModal &&
                     !ov.Visible(),
-                "TitleMenu WipeMgr::sTop fade-out must suppress AutoModal during fade to black");
+                "TitleMenu WipeMgr::sTop Closed (black) must suppress AutoModal");
         snap.TopWipeActive = false;
+        snap.TopWipeClosed = false;
+        snap.TopWipeState = Nsmb2UiOffsets::kFaderStateOpen;
 
         snap.FileSelectState = Nsmb2PanelLifecycle::Hidden;
         snap.OptionState = Nsmb2PanelLifecycle::Active;
@@ -628,8 +734,8 @@ void TestOverlayModesAndRendering() {
                 "B closes Full World Map cleanly back to WorldMapHud");
     }
 
-    // 4. Original 3DS Pause: World Map Pause returns None (real 3DS AutoModal),
-    //    and Course Pause returns CoursePauseHideHud (HideHud=true, SuppressAutoModal=false)!
+    // 4. Clean Pause Card (zero darkened PlaySceneInfoMeter bleed, zero dark-rim box,
+    //    upper Coins/Timer/TotalCoins hidden cleanly via SuppressAutoModal + HideHud!):
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 5.0;
@@ -641,7 +747,7 @@ void TestOverlayModesAndRendering() {
         snap.CommonWindowCursor = 0;
         const auto res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal && !ov.Visible(),
-                "World Map Pause must render REAL 3DS CommonWindowA via AutoModal (zero custom card)");
+                "Non-pause World Map CommonWindowA (PauseTop Hidden) uses AutoModal");
 
         snap.Scene = Nsmb2SceneId::Course;
         snap.CommonWindowLayoutType = 2U;
@@ -650,9 +756,21 @@ void TestOverlayModesAndRendering() {
             snap.CommonWindowState = st;
             const auto pRes = ov.HandleInput(in, snap);
             Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud &&
-                        pRes.HideHud && !pRes.SuppressAutoModal,
-                    "CoursePauseHideHud hides HUD in lockstep while letting REAL 3DS Pause render via AutoModal");
+                        pRes.HideHud && pRes.SuppressAutoModal && pRes.SuppressLowerHud,
+                    "CoursePauseHideHud must set HideHud + SuppressAutoModal + SuppressLowerHud for clean Pause");
+            Require(ov.Visible() == (st == Nsmb2PanelLifecycle::Active),
+                    "CoursePauseHideHud must draw Pause ScreenRegion strictly when CommonWindowState == Active");
         }
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas pauseCardCanvas(1920.0F, 1080.0F);
+        ov.Draw(pauseCardCanvas, 5.1);
+        Require(pauseCardCanvas.Regions.size() == 1U &&
+                    pauseCardCanvas.Regions[0].SourceLeft >= 17.0F &&
+                    pauseCardCanvas.Regions[0].SourceRight <= 303.0F &&
+                    pauseCardCanvas.Regions[0].SourceTop >= 16.5F &&
+                    pauseCardCanvas.Regions[0].SourceBottom <= 217.5F,
+                "Clean Pause card must crop strictly inside CommonWindowA P_YellowBase_00");
     }
 
     // 5. Course HUD: Bigger/Tighter Star Coins, Bottom-Right Reserve Medallion,
@@ -738,9 +856,11 @@ void TestOverlayModesAndRendering() {
         const auto releaseRes = ov.HandleInput(in, snap);
         Require(!releaseRes.GuestTouch, "Releasing Minus immediately stops GuestTouch (zero timers)");
 
-        // 6. Symmetric 0-frame Pause-Open & Pause-Resume lockstep with CoursePauseHideHud!
+        // 6. Clean 0-frame Pause-Open & Pause-Resume lockstep with CoursePauseHideHud!
         snap.CourseIs2P = false;
         snap.CourseStarCoinsMask = 0x00U;
+        snap.CourseStarCoinsLiveMask = 0x00U;
+        snap.CourseStarCoinsSavedMask = 0x00U;
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
         (void)ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CourseHud, "Steady CourseHud before Pause Open");
@@ -749,18 +869,16 @@ void TestOverlayModesAndRendering() {
         snap.CommonWindowLayoutType = 2U;
         const auto openF0 = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && openF0.HideHud &&
-                    !openF0.SuppressAutoModal,
-                "Pause Open frame 0 sets HideHud without suppressing real 3DS Pause AutoModal");
-        RecordingCanvas pauseOpenF0(1920.0F, 1080.0F);
-        ov.Draw(pauseOpenF0, 7.0);
-        Require(pauseOpenF0.Glyphs == 1 && pauseOpenF0.Texts.empty(),
-                "Pause Open frame 0 keeps CourseHud chrome intact for 0-frame lockstep");
+                    openF0.SuppressAutoModal && openF0.SuppressLowerHud && !ov.Visible(),
+                "Pause Open frame 0 immediately sets HideHud + SuppressAutoModal + SuppressLowerHud");
 
-        (void)ov.HandleInput(in, snap); // frame 1 in CoursePauseHideHud
-        RecordingCanvas pauseOpenF1(1920.0F, 1080.0F);
-        ov.Draw(pauseOpenF1, 7.02);
-        Require(!ov.Visible() && pauseOpenF1.Glyphs == 0 && pauseOpenF1.Texts.empty(),
-                "Pause Open frame 1 hides all overlay chrome cleanly while real 3DS Pause renders");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas pauseActiveCanvas(1920.0F, 1080.0F);
+        ov.Draw(pauseActiveCanvas, 7.02);
+        Require(ov.Visible() && pauseActiveCanvas.Regions.size() == 1U &&
+                    pauseActiveCanvas.Glyphs == 0 && pauseActiveCanvas.Texts.empty(),
+                "Active CoursePauseHideHud draws ONLY the clean cropped Pause card (zero CourseHud chrome)");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
         (void)ov.HandleInput(in, snap); // frame 0 back in CourseHud
@@ -810,22 +928,27 @@ void TestOverlayModesAndRendering() {
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud,
                     "In-course open state (fader 3) shows CourseHud cleanly");
 
+            // TopWipeActive, BottomWipeActive, and UpperFadeAlpha >= 0.85F all hide ALL HUD in lockstep!
             wipeMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff, 0U); // FadingOut
             auto courseWipeSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
             courseWipeSnap.CourseStarCoinsValid = true;
             Require(courseWipeSnap.TopWipeActive, "Fader state 0 (FadingOut) sets TopWipeActive");
             const auto cw0 = ov.HandleInput(in, courseWipeSnap);
-            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && cw0.HideHud && cw0.SuppressAutoModal,
-                    "In-course pipe/death/exit wipe must suppress CourseHud AND set HideHud=true in lockstep");
-            RecordingCanvas wipeCanvas0(1280.0F, 720.0F);
-            ov.Draw(wipeCanvas0, 2.0);
-            Require(wipeCanvas0.Glyphs == 1,
-                    "Frame 0 of CourseHud->CutsceneClean holds CourseHud chrome in 0-frame lockstep");
-            (void)ov.HandleInput(in, courseWipeSnap);
-            RecordingCanvas wipeCanvas1(1280.0F, 720.0F);
-            ov.Draw(wipeCanvas1, 2.02);
-            Require(!ov.Visible() && wipeCanvas1.Glyphs == 0 && wipeCanvas1.FillRects == 0,
-                    "Frame 1+ of in-course iris wipe draws zero overlay chrome");
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && cw0.HideHud &&
+                        cw0.SuppressLowerHud && cw0.SuppressAutoModal && !ov.Visible(),
+                    "In-course TopWipeActive must immediately hide ALL HUD in exact lockstep");
+            courseWipeSnap.TopWipeActive = false;
+            courseWipeSnap.BottomWipeActive = true;
+            const auto bw0 = ov.HandleInput(in, courseWipeSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && bw0.HideHud &&
+                        bw0.SuppressLowerHud && bw0.SuppressAutoModal && !ov.Visible(),
+                    "In-course BottomWipeActive must immediately hide ALL HUD in lockstep");
+            auto blackFadeIn = in;
+            blackFadeIn.UpperFadeAlpha = 0.90F;
+            const auto bfRes = ov.HandleInput(blackFadeIn, courseOpenSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && bfRes.HideHud &&
+                        bfRes.SuppressLowerHud && bfRes.SuppressAutoModal && !ov.Visible(),
+                    "In-course UpperFadeAlpha >= 0.85 must hide Lives, Score, Reserve, Coins, Timer, StarCoins");
             (void)ov.HandleInput(in, courseOpenSnap);
             RecordingCanvas wipeResume0(1280.0F, 720.0F);
             ov.Draw(wipeResume0, 2.04);
@@ -852,8 +975,8 @@ void TestOverlayModesAndRendering() {
                     "ReadNsmb2UiGuestSnapshot must read PauseTop_00 Closing state via CoursePauseMgr+0x40");
             const auto ptCloseRes = ov.HandleInput(in, pauseTopClosingSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ptCloseRes.HideHud &&
-                        !ptCloseRes.SuppressAutoModal,
-                    "PauseTop_00 fade-out must keep HideHud=true until PAUSE banner finishes closing");
+                        ptCloseRes.SuppressAutoModal && ptCloseRes.SuppressLowerHud,
+                    "PauseTop_00 fade-out must keep HideHud + SuppressAutoModal until PAUSE banner finishes closing");
 
             wipeMem.Write32(kPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdHidden);
             auto pauseTopDoneSnap = ReadNsmb2UiGuestSnapshot(wipeMem, a);
@@ -993,17 +1116,17 @@ void TestOverlayModesAndRendering() {
                     "World Map Pause Menu2 must enter WorldMapPause");
             wpSnap.CommonWindowLayoutType = 3U; // Msg2Btn (Yes/No Quick Save / Quit confirm)
             Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
-                        Nsmb2OverlayMode::None,
-                    "Confirmation dialog (LayoutType 3 Msg2Btn) must hide 3DS Co-op bar");
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Confirmation dialog (LayoutType 3 Msg2Btn) under PauseTop must render clean card without Co-op bar");
             wpSnap.CommonWindowLayoutType = 7U; // MsgOnly (Saving...)
             Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
-                        Nsmb2OverlayMode::None,
-                    "Wait dialog (LayoutType 7 MsgOnly) must hide 3DS Co-op bar");
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Wait dialog (LayoutType 7 MsgOnly) under PauseTop must hide 3DS Co-op bar");
             wpSnap.CommonWindowLayoutType = 1U;
             wpSnap.CommonWindowWaitSpinner = true;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
-                        Nsmb2OverlayMode::None,
-                    "Wait spinner must hide 3DS Co-op bar");
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Wait spinner under PauseTop must hide 3DS Co-op bar");
             wpSnap.CommonWindowWaitSpinner = false;
             wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
@@ -1015,7 +1138,7 @@ void TestOverlayModesAndRendering() {
             ov.SetCoopActiveForDisplay(false);
             ov.SetLanguageOverrideForTest("en");
 
-            // D-Pad, A, B, Plus MUST pass through untouched to NSMB2's native 3DS Pause menu!
+            // D-Pad, A, B, Plus MUST pass through untouched while SuppressAutoModal eliminates dark-rim chrome!
             wpIn.Pressed = StarboardCtr::TitleOverlayButton::Down |
                            StarboardCtr::TitleOverlayButton::Up |
                            StarboardCtr::TitleOverlayButton::A |
@@ -1023,9 +1146,9 @@ void TestOverlayModesAndRendering() {
                            StarboardCtr::TitleOverlayButton::Plus;
             const auto navRes = ov.HandleInput(wpIn, wpSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::WorldMapPause && ov.Visible() &&
-                        !navRes.SuppressAutoModal && navRes.SwallowButtons == 0U &&
+                        navRes.SuppressAutoModal && navRes.HideHud && navRes.SwallowButtons == 0U &&
                         !ov.ConsumeCoopToggleRequested(),
-                    "WorldMapPause must never swallow D-Pad/A/B/+ or suppress CommonWindowA AutoModal");
+                    "WorldMapPause must suppress dark-rim AutoModal, hide upper HUD, and pass D-Pad/A/B/+ untouched");
 
             // Pressing Y swallows Y ONLY and raises ConsumeCoopToggleRequested() once!
             wpIn.Pressed = StarboardCtr::TitleOverlayButton::Y;
@@ -1096,8 +1219,68 @@ void TestOverlayModesAndRendering() {
                 Require(std::string_view(trAdd).find(')') == std::string_view::npos &&
                             std::string_view(trRemove).find(')') == std::string_view::npos,
                         "World Map Pause labels must avoid ')' (Fire Flower glyph in MarioFont32.bcfnt)");
+                const char* trCol = TranslateNsmb2UiText("Player collision", lang);
+                const char* trVan = TranslateNsmb2UiText("Vanilla", lang);
+                const char* trDesc = TranslateNsmb2UiText(
+                    "Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+                    lang);
+                Require(trCol != nullptr && trCol[0] != '\0' &&
+                            trVan != nullptr && trVan[0] != '\0' &&
+                            trDesc != nullptr && trDesc[0] != '\0',
+                        "All 11 languages must translate Player collision, Vanilla, and its description");
             }
             ov.SetLanguageOverrideForTest("");
+        }
+
+        // 9. Fast analytic SDF generators + async background preload verification (Task 1A):
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto ring = Nsmb2NsmbudOverlay::BuildReserveRingPixels();
+            const auto bar = Nsmb2NsmbudOverlay::BuildNsmb2YellowBarPixels();
+            const auto frame = Nsmb2NsmbudOverlay::BuildNsmb2PauseCardFramePixels();
+            const auto t1 = std::chrono::steady_clock::now();
+            const double sdfMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            std::printf("  [bench] Analytic SDF build (ring+bar+pauseFrame): %.2f ms\n", sdfMs);
+
+            Require(ring.Width == 256U && ring.Height == 256U && ring.Rgba8.size() == 256U * 256U * 4U,
+                    "ReserveRing SDF must be 256x256 RGBA8");
+            Require(ring.Rgba8[(128U * 256U + 128U) * 4U + 3U] == 0U &&
+                        ring.Rgba8[(128U * 256U + 232U) * 4U + 3U] == 255U &&
+                        ring.Rgba8[(0U * 256U + 0U) * 4U + 3U] == 0U,
+                    "ReserveRing SDF must keep transparent center & outer corners with opaque golden rim");
+
+            Require(bar.Width == 512U && bar.Height == 92U && bar.Rgba8.size() == 512U * 92U * 4U,
+                    "PauseYellowBar SDF must be 512x92 RGBA8");
+            Require(bar.Rgba8[(46U * 512U + 256U) * 4U + 3U] == 255U &&
+                        bar.Rgba8[(0U * 512U + 0U) * 4U + 3U] == 0U,
+                    "PauseYellowBar SDF must be opaque in center and transparent at outer corners");
+
+            Require(frame.Width == 512U && frame.Height == 364U && frame.Rgba8.size() == 512U * 364U * 4U,
+                    "PauseCardFrame SDF must be 512x364 RGBA8");
+            Require(frame.Rgba8[(182U * 512U + 256U) * 4U + 3U] == 0U &&
+                        frame.Rgba8[(0U * 512U + 0U) * 4U + 3U] == 0U &&
+                        frame.Rgba8[(6U * 512U + 256U) * 4U + 3U] == 255U,
+                    "PauseCardFrame SDF must have transparent interior & outer corners with opaque rounded rim");
+
+            // Async background preload lifecycle (starts on HandleInput, uploads on Draw, joins on Shutdown).
+            Nsmb2NsmbudOverlay asyncOv;
+            StarboardCtr::TitleOverlayInput bootIn{};
+            bootIn.Seconds = 0.5;
+            Nsmb2UiGuestSnapshot bootSnap{};
+            bootSnap.Valid = true;
+            bootSnap.Scene = Nsmb2SceneId::OpeningDemo;
+            (void)asyncOv.HandleInput(bootIn, bootSnap);
+
+            bootSnap.Scene = Nsmb2SceneId::CourseSelect;
+            (void)asyncOv.HandleInput(bootIn, bootSnap);
+            RecordingCanvas asyncCanvas(1920.0F, 1080.0F);
+            const auto d0 = std::chrono::steady_clock::now();
+            asyncOv.Draw(asyncCanvas, 1.0);
+            const auto d1 = std::chrono::steady_clock::now();
+            const double firstDrawMs = std::chrono::duration<double, std::milli>(d1 - d0).count();
+            std::printf("  [bench] Async-preloaded first Draw() GPU upload: %.2f ms\n", firstDrawMs);
+            Require(asyncCanvas.Regions.size() == 1U, "Async-preloaded overlay draws WorldMapHud cleanly");
+            asyncOv.Shutdown();
         }
     }
 

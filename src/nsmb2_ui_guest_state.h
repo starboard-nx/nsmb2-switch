@@ -76,8 +76,14 @@ struct Nsmb2UiAddressTable {
     uint32_t OptionInstance = 0U;
     uint32_t CommonWindowAInstance = 0U;
     uint32_t CourseSelectInstance = 0U;
-    uint32_t PlaySceneInfoMeter1PInstance = 0U;
-    uint32_t PlaySceneInfoMeter2PInstance = 0U;
+
+    // Authoritative in-course Star Coin & Stage singletons (verified EUR v0
+    // StarCoin_00::onEnter 0x0034E8B8..0x0034E968, 0x004AD410, 0x004A1F68):
+    //   - ScCourse::sInstance (+0xB8 + i = int8_t collector player ID, -1 if uncollected)
+    //   - CourseInfo::sInstance (+0x11 = world 0..8, +0x12 = course 0..30)
+    //   - GameData::sInstance (+0x1DC worlds 0..7 nibbles, +0x260 world 8 nibbles)
+    uint32_t ScCourseInstance = 0U;
+    uint32_t CourseInfoInstance = 0U;
 
     // dNetGameMgr::sInstance (+0x10 mState == 50 in active 2P co-op)
     uint32_t NetGameMgrInstance = 0U;
@@ -124,8 +130,8 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EE038U, // Option::sInstance
     0x005EC808U, // CommonWindowA::sInstance
     0x005ECAA0U, // CourseSelect::sInstance (verified 0x0036084C)
-    0x005EE160U, // PlaySceneInfoMeter (1P)::sInstance (verified 0x0037ADD0)
-    0x005EE198U, // PlaySceneInfoMeter_2P::sInstance (verified 0x00382058)
+    0x005E61E8U, // ScCourse::sInstance (+0xB8 + i = live Star Coin collector ID, verified 0x0034E8E4)
+    0x005E6288U, // CourseInfo::sInstance (+0x11 = world, +0x12 = course, verified 0x0034E8B8)
     0x005EEF50U, // dNetGameMgr::sInstance
     0x005EC298U, // GameData::sInstance (+0x4C0 unlocked worlds bitmask, verified 0x0035FE44)
     0x005EC33CU, // SaveMgr::sInstance
@@ -196,13 +202,23 @@ inline constexpr uint32_t kLytPaneFlagsOffset = 0x00B7U;
 // unlocked-worlds bitmask (bit 0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star).
 inline constexpr uint32_t kGameDataUnlockedWorlds = 0x04C0U;
 
-// PlaySceneInfoMeter_00 / _2P_00 StarCoin child arrays (verified 0x0037B4B0, 0x003826F8, 0x0034EBC0):
-//   1P: [obj + 0x308 + i*4] -> StarCoin*
-//   2P: [obj + 0x30C + i*4] -> StarCoin*
-//   StarCoin::draw() renders iff u8 [sc + 0x191] == 1.
-inline constexpr uint32_t kInfoMeter1PStarCoinArray = 0x0308U;
-inline constexpr uint32_t kInfoMeter2PStarCoinArray = 0x030CU;
-inline constexpr uint32_t kStarCoinVisibleFlag = 0x0191U;
+// Authoritative In-Course Star Coin state (verified EUR v0 disassembly):
+//   Live current-run (0x0034E8E4..0x0034E908 -> 0x004AD410):
+//     int8_t [[ScCourseInstance] + 0xB8 + i] != -1 (0=P1 Mario, 1=P2 Luigi, -1=uncollected).
+//   Previously saved (0x0034E8B8..0x0034E8E0 -> 0x004A1F68 -> 0x004A5394 -> 0x004A4C90/0x004A1B84):
+//     world = u8 [[CourseInfoInstance] + 0x11], course = u8 [[CourseInfoInstance] + 0x12].
+//     world <= 7: idx = world * 31 + course, byte = [[GameDataInstance] + 0x1DC + (idx >> 1)],
+//                 nibble = ((idx & 1) == 0) ? (byte & 7) : ((byte >> 4) & 7).
+//     world == 8: byte = [[GameDataInstance] + 0x260 + (course >> 1)],
+//                 nibble = ((course & 1) == 0) ? (byte & 7) : ((byte >> 4) & 7).
+inline constexpr uint32_t kScCourseStarCoinCollectors = 0x00B8U; // int8_t[3] (0x5C + 0x5C)
+inline constexpr uint32_t kCourseInfoWorldOffset = 0x0011U;      // uint8_t (0..8)
+inline constexpr uint32_t kCourseInfoCourseOffset = 0x0012U;     // uint8_t (0..30)
+inline constexpr uint32_t kGameDataSavedStarCoinsW07 = 0x01DCU;  // 0x13C + 0x94 + 0x0C (124 bytes)
+inline constexpr uint32_t kGameDataSavedStarCoinsW8 = 0x0260U;   // 0x13C + 0x11C + 0x08 (16 bytes)
+inline constexpr uint32_t kGameDataWorldCourseStride = 31U;
+inline constexpr uint32_t kGameDataSavedW07Bytes = 124U;
+inline constexpr uint32_t kGameDataSavedW8Bytes = 16U;
 inline constexpr uint32_t kNetMgrStateOffset = 0x0010U;
 inline constexpr uint32_t kNetStateCoopActive = 50U;
 
@@ -216,14 +232,16 @@ inline constexpr uint32_t kSaveSlotWorldOff = 0x0021U;
 inline constexpr uint32_t kSaveSlotStarFlagsOff = 0x0420U;
 inline constexpr uint32_t kSaveSlotExistsOff = 0x0421U;
 
-// OpeningDemoMgr offsets (verified at 0x003A1390, 0x003A5530..0x003A5758):
+// OpeningDemoMgr offsets (verified at 0x003A1390, 0x003A24A8..0x003A2B70, 0x003A5530..0x003A5758):
 //   +0x0010: u8 mode (0 = ScOpeningDemo cutscene, 1 = ScTitleMenu backdrop)
 //   +0x3158: u32 total demo frame counter
 //   +0x6578: u8 endPhase (0 = playing, 1 = countdown to fadeout, 2 = fading out)
+//   +0x6579: u8 titleDemoState (0 = normal Title menu, 1..5 = Peach's Castle attract cutscene)
 //   +0x6590: u32 endDelay countdown before fadeout begins
 inline constexpr uint32_t kOpeningDemoModeOff = 0x0010U;
 inline constexpr uint32_t kOpeningDemoFrameOff = 0x3158U;
 inline constexpr uint32_t kOpeningDemoEndPhaseOff = 0x6578U;
+inline constexpr uint32_t kOpeningDemoTitleStateOff = 0x6579U;
 inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 
@@ -233,6 +251,9 @@ inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 inline constexpr uint32_t kWipeMgrFader0Off = 0x04U;
 inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;
 inline constexpr uint32_t kFaderStateOff = 0x05U;
+inline constexpr uint8_t kFaderStateFadingOut = 0U;
+inline constexpr uint8_t kFaderStateClosed = 1U;
+inline constexpr uint8_t kFaderStateFadingIn = 2U;
 inline constexpr uint8_t kFaderStateOpen = 3U;
 
 // CoursePauseMgr / MapPauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
@@ -292,20 +313,29 @@ struct Nsmb2UiGuestSnapshot {
     uint16_t UnlockedWorldsMask = 0x0001U; // W1 always unlocked by default
     int32_t CourseSelectSelectedWorld = -1;
 
-    // Verified live In-Course Star Coin visibility mask (bits 0..2) from
-    // PlaySceneInfoMeter_00 / _2P_00 StarCoin[0..2] + 0x191 (eliminates probe overflow!).
+    // Authoritative In-Course Star/Moon Coin state (bits 0..2) from ScCourse + 0xB8
+    // (live current-run collector ID != -1) and GameData (+0x1DC / +0x260 saved nibbles).
     bool CourseStarCoinsValid = false;
     bool CourseIs2P = false;
-    uint8_t CourseStarCoinsMask = 0U;
+    bool CourseIsMoonCoin = false;
+    uint8_t CourseStarCoinsMask = 0U;      // LiveMask | SavedMask
+    uint8_t CourseStarCoinsLiveMask = 0U;  // Collected during this run (1P or 2P)
+    uint8_t CourseStarCoinsSavedMask = 0U; // Previously saved in GameData
 
-    // Verified live OpeningDemoMgr state for safe native Opening Cutscene skip.
+    // Verified live OpeningDemoMgr state for safe native Opening Cutscene skip
+    // and Title Screen Peach's Castle attract cutscene auto-hide.
     bool OpeningDemoActive = false;
     bool OpeningDemoReadyToSkip = false;
     uint8_t OpeningDemoEndPhase = 0U;
+    bool TitleAttractDemoActive = false;
 
-    // Verified live WipeMgr::sTop / sBottom iris/circle/fade wipe activity.
+    // Verified live WipeMgr::sTop / sBottom iris/circle/fade wipe activity & fader state.
     bool TopWipeActive = false;
     bool BottomWipeActive = false;
+    bool TopWipeClosed = false;
+    bool BottomWipeClosed = false;
+    uint8_t TopWipeState = Nsmb2UiOffsets::kFaderStateOpen;
+    uint8_t BottomWipeState = Nsmb2UiOffsets::kFaderStateOpen;
 
     // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in
     // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
@@ -660,81 +690,116 @@ template <typename Memory>
         }
     }
 
-    // In-course Star Coin collected state directly from PlaySceneInfoMeter_00 / _2P_00
-    // (100% immune to LowerDrawProbe quad budget overflow on Star Coin 3).
-    const auto readStarCoinsFromMeter = [&](uint32_t meterInstanceAddr, uint32_t arrOffset,
-                                            bool is2P) -> bool {
-        if (meterInstanceAddr == 0U) {
-            return false;
+    // Authoritative In-Course Star/Moon Coin collected state (both 1P and 2P!):
+    //   - Live current-run: int8_t [[ScCourseInstance] + 0xB8 + i] != -1
+    //     (0 = P1 Mario, 1 = P2 Luigi, -1 = uncollected in this run).
+    //   - Previously saved: GameData nibble bitmask for (world, course) from
+    //     [CourseInfoInstance] + 0x11/+0x12 and [GameDataInstance] + 0x1DC/+0x260.
+    (void)netMgrReadable;
+    if (snap.Scene == Nsmb2SceneId::Course && addrs.ScCourseInstance != 0U) {
+        uint32_t scCoursePtr = 0U;
+        if (memory.Read32(addrs.ScCourseInstance, &scCoursePtr) &&
+            ui_detail::IsValidGuestPtr(scCoursePtr)) {
+            uint8_t liveMask = 0U;
+            bool allLiveRead = true;
+            for (uint32_t c = 0U; c < 3U; ++c) {
+                uint8_t rawCollector = 0xFFU;
+                if (!memory.Read8(scCoursePtr + Nsmb2UiOffsets::kScCourseStarCoinCollectors + c,
+                                  &rawCollector)) {
+                    allLiveRead = false;
+                    break;
+                }
+                const int8_t collector = static_cast<int8_t>(rawCollector);
+                if (collector != -1) {
+                    liveMask |= static_cast<uint8_t>(1U << c);
+                }
+            }
+
+            uint8_t savedMask = 0U;
+            bool isMoonCoin = false;
+            uint32_t courseInfoPtr = 0U;
+            if (addrs.CourseInfoInstance != 0U && ui_detail::IsValidGuestPtr(gdPtr) &&
+                memory.Read32(addrs.CourseInfoInstance, &courseInfoPtr) &&
+                ui_detail::IsValidGuestPtr(courseInfoPtr)) {
+                uint8_t world = 0xFFU;
+                uint8_t course = 0xFFU;
+                if (memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoWorldOffset, &world) &&
+                    memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoCourseOffset, &course) &&
+                    course < Nsmb2UiOffsets::kGameDataWorldCourseStride) {
+                    if (world <= 7U) {
+                        const uint32_t idx = static_cast<uint32_t>(world) *
+                                                 Nsmb2UiOffsets::kGameDataWorldCourseStride +
+                                             static_cast<uint32_t>(course);
+                        const uint32_t byteIdx = idx >> 1U;
+                        uint8_t packed = 0U;
+                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW07Bytes &&
+                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + byteIdx,
+                                         &packed)) {
+                            savedMask = ((idx & 1U) == 0U)
+                                ? static_cast<uint8_t>(packed & 0x07U)
+                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
+                        }
+                    } else if (world == 8U) {
+                        isMoonCoin = true;
+                        const uint32_t byteIdx = static_cast<uint32_t>(course) >> 1U;
+                        uint8_t packed = 0U;
+                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW8Bytes &&
+                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW8 + byteIdx,
+                                         &packed)) {
+                            savedMask = ((course & 1U) == 0U)
+                                ? static_cast<uint8_t>(packed & 0x07U)
+                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
+                        }
+                    }
+                }
+            }
+
+            if (allLiveRead) {
+                snap.CourseStarCoinsValid = true;
+                snap.CourseIs2P = netCoopActive;
+                snap.CourseIsMoonCoin = isMoonCoin;
+                snap.CourseStarCoinsLiveMask = liveMask;
+                snap.CourseStarCoinsSavedMask = savedMask;
+                snap.CourseStarCoinsMask = static_cast<uint8_t>(liveMask | savedMask);
+            }
         }
-        uint32_t meterPtr = 0U;
-        if (!memory.Read32(meterInstanceAddr, &meterPtr) || !ui_detail::IsValidGuestPtr(meterPtr)) {
-            return false;
-        }
-        const auto lc = ui_detail::ReadPanelLifecycle(memory, meterPtr, addrs);
-        // Verified 0x0037B440 & 0x00382640: PlaySceneInfoMeter_00/_2P_00 draw in
-        // their own subclass states (SubState) and hide on State_Hidden / State_Init.
-        if (!IsPanelVisible(lc)) {
-            return false;
-        }
-        uint8_t coinMask = 0U;
-        bool anyChild = false;
-        for (uint32_t c = 0U; c < 3U; ++c) {
-            uint32_t scPtr = 0U;
-            uint8_t vis = 0U;
-            if (memory.Read32(meterPtr + arrOffset + c * 4U, &scPtr) &&
-                ui_detail::IsValidGuestPtr(scPtr) &&
-                memory.Read8(scPtr + Nsmb2UiOffsets::kStarCoinVisibleFlag, &vis)) {
-                anyChild = true;
-                if (vis == 1U) {
-                    coinMask |= static_cast<uint8_t>(1U << c);
+    }
+
+    if (addrs.OpeningDemoMgrInstance != 0U) {
+        uint32_t demoPtr = 0U;
+        uint8_t mode = 0xFFU;
+        if (memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) &&
+            ui_detail::IsValidGuestPtr(demoPtr) &&
+            memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoModeOff, &mode)) {
+            if (snap.Scene == Nsmb2SceneId::OpeningDemo && mode == 0U) {
+                uint32_t frame = 0U;
+                uint8_t endPhase = 0xFFU;
+                if (memory.Read32(demoPtr + Nsmb2UiOffsets::kOpeningDemoFrameOff, &frame) &&
+                    memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, &endPhase) &&
+                    endPhase <= 2U) {
+                    snap.OpeningDemoActive = true;
+                    snap.OpeningDemoEndPhase = endPhase;
+                    snap.OpeningDemoReadyToSkip =
+                        (frame >= Nsmb2UiOffsets::kOpeningDemoSkipReadyMinFrame && endPhase == 0U);
+                }
+            } else if (snap.Scene == Nsmb2SceneId::TitleMenu && mode == 1U) {
+                uint8_t titleState = 0U;
+                if (memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, &titleState)) {
+                    snap.TitleAttractDemoActive = (titleState != 0U);
                 }
             }
         }
-        if (anyChild) {
-            snap.CourseStarCoinsValid = true;
-            snap.CourseIs2P = is2P;
-            snap.CourseStarCoinsMask = coinMask;
-            return true;
-        }
-        return false;
-    };
-    if (snap.Scene == Nsmb2SceneId::Course) {
-        const bool try2P = !netMgrReadable || netCoopActive;
-        if (!try2P || !readStarCoinsFromMeter(addrs.PlaySceneInfoMeter2PInstance,
-                                              Nsmb2UiOffsets::kInfoMeter2PStarCoinArray, true)) {
-            (void)readStarCoinsFromMeter(addrs.PlaySceneInfoMeter1PInstance,
-                                         Nsmb2UiOffsets::kInfoMeter1PStarCoinArray, false);
-        }
     }
 
-    if (snap.Scene == Nsmb2SceneId::OpeningDemo && addrs.OpeningDemoMgrInstance != 0U) {
-        uint32_t demoPtr = 0U;
-        uint8_t mode = 0xFFU;
-        uint32_t frame = 0U;
-        uint8_t endPhase = 0xFFU;
-        if (memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) &&
-            ui_detail::IsValidGuestPtr(demoPtr) &&
-            memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoModeOff, &mode) &&
-            mode == 0U &&
-            memory.Read32(demoPtr + Nsmb2UiOffsets::kOpeningDemoFrameOff, &frame) &&
-            memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, &endPhase) &&
-            endPhase <= 2U) {
-            snap.OpeningDemoActive = true;
-            snap.OpeningDemoEndPhase = endPhase;
-            snap.OpeningDemoReadyToSkip =
-                (frame >= Nsmb2UiOffsets::kOpeningDemoSkipReadyMinFrame && endPhase == 0U);
-        }
-    }
-
-    const auto readWipeActive = [&](uint32_t wipeMgrPtrAddr) noexcept -> bool {
+    const auto readWipeState = [&](uint32_t wipeMgrPtrAddr) noexcept -> uint8_t {
         if (wipeMgrPtrAddr == 0U) {
-            return false;
+            return Nsmb2UiOffsets::kFaderStateOpen;
         }
         uint32_t mgrPtr = 0U;
         if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
-            return false;
+            return Nsmb2UiOffsets::kFaderStateOpen;
         }
+        uint8_t bestState = Nsmb2UiOffsets::kFaderStateOpen;
         for (const uint32_t slotOff :
              {Nsmb2UiOffsets::kWipeMgrFader0Off, Nsmb2UiOffsets::kWipeMgrFader1Off}) {
             uint32_t faderPtr = 0U;
@@ -743,13 +808,24 @@ template <typename Memory>
                 ui_detail::IsValidGuestPtr(faderPtr) &&
                 memory.Read8(faderPtr + Nsmb2UiOffsets::kFaderStateOff, &faderState) &&
                 faderState < Nsmb2UiOffsets::kFaderStateOpen) {
-                return true;
+                // Prioritize Closed (1) > FadingOut (0) > FadingIn (2) > Open (3).
+                if (faderState == Nsmb2UiOffsets::kFaderStateClosed) {
+                    return Nsmb2UiOffsets::kFaderStateClosed;
+                }
+                if (bestState == Nsmb2UiOffsets::kFaderStateOpen ||
+                    faderState == Nsmb2UiOffsets::kFaderStateFadingOut) {
+                    bestState = faderState;
+                }
             }
         }
-        return false;
+        return bestState;
     };
-    snap.TopWipeActive = readWipeActive(addrs.WipeMgrTopInstance);
-    snap.BottomWipeActive = readWipeActive(addrs.WipeMgrBottomInstance);
+    snap.TopWipeState = readWipeState(addrs.WipeMgrTopInstance);
+    snap.BottomWipeState = readWipeState(addrs.WipeMgrBottomInstance);
+    snap.TopWipeActive = (snap.TopWipeState < Nsmb2UiOffsets::kFaderStateOpen);
+    snap.BottomWipeActive = (snap.BottomWipeState < Nsmb2UiOffsets::kFaderStateOpen);
+    snap.TopWipeClosed = (snap.TopWipeState == Nsmb2UiOffsets::kFaderStateClosed);
+    snap.BottomWipeClosed = (snap.BottomWipeState == Nsmb2UiOffsets::kFaderStateClosed);
 
     const uint32_t pauseMgrAddr =
         (snap.Scene == Nsmb2SceneId::Course) ? addrs.CoursePauseMgrInstance

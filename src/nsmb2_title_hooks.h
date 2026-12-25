@@ -56,9 +56,11 @@ inline constexpr Sm3dl::Renderer::UiOverlayLayoutSpec kNsmb2PauseMenuLayout = {
     Sm3dl::Renderer::UiOverlayAnchor::Center, 0.48F, 0.025F, 0.020F, 0.00F, true, 0.72F, 0.0F};
 
 // Other original 3DS interactive bottom menus (File Select / Options / Shop /
-// Coin Rush Mii Select): bright undimmed 44% height below the lifted 3D logo.
+// Coin Rush Mii Select): matched to 0.42F height with kNsmb2TitleMenuLayout so
+// transitioning TitleModeSelect -> FileSelect (including Co-op Play) has zero
+// enlarge/shrink bounce!
 inline constexpr Sm3dl::Renderer::UiOverlayLayoutSpec kNsmb2InteractiveMenuLayout = {
-    Sm3dl::Renderer::UiOverlayAnchor::Center, 0.44F, 0.025F, 0.020F, 0.00F, true, 0.89F, 0.0F};
+    Sm3dl::Renderer::UiOverlayAnchor::Center, 0.42F, 0.025F, 0.020F, 0.00F, true, 0.89F, 0.0F};
 
 inline constexpr std::array<std::string_view, 14U> kNsmb2NsmbudButtonMapLabels = {
     "A (Jump)",
@@ -225,6 +227,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.76F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.ExcludeUpperProbeMask = (1U << 0U);
         p.AddUpperHudRegion(r);
     }
 
@@ -247,6 +250,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.76F;
         r.WideSide = 1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.ExcludeUpperProbeMask = (1U << 0U);
         p.AddUpperHudRegion(r);
     }
 
@@ -269,6 +273,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.76F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.ExcludeUpperProbeMask = (1U << 0U);
         p.AddUpperHudRegion(r);
     }
 
@@ -291,6 +296,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
         r.SuppressDuringWideOverlay = false;
+        r.ExcludeUpperProbeMask = (1U << 0U);
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
@@ -355,6 +361,88 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.56F;
         r.WideSide = 0.0F;
         r.SuppressDuringWideOverlay = true;
+        p.AddUpperHudRegion(r);
+    }
+
+    // UpperDrawProbe 0: PauseTop_00 P_Bg_00 (420x260 fullscreen 8x8 dim scrim on
+    // Course Pause & World Map Pause). Gated Suppress regions 10..13 drop Coins,
+    // Timer, P-Meter, and bottom-right Total Coins cleanly on Pause even after
+    // LowerHudPresence clears (zero lingering x2 50 / Timer / 0000348 on Pause!).
+    {
+        CtrTitleProfile::UpperDrawProbe pauseScrimProbe{};
+        pauseScrimProbe.SrcLeft = -16.0F;
+        pauseScrimProbe.SrcTop = -16.0F;
+        pauseScrimProbe.SrcRight = 416.0F;
+        pauseScrimProbe.SrcBottom = 256.0F;
+        pauseScrimProbe.MinDrawWidth = 398.0F;
+        pauseScrimProbe.MaxDrawWidth = 432.0F;
+        pauseScrimProbe.MinDrawHeight = 238.0F;
+        pauseScrimProbe.MaxDrawHeight = 272.0F;
+        pauseScrimProbe.RequiredTextureWidth = 8U;
+        pauseScrimProbe.RequiredTextureHeight = 8U;
+        p.AddUpperDrawProbe(pauseScrimProbe);
+    }
+    // Region 10: Suppress Course Coins during PauseTop_00.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = -24.0F;
+        r.SrcTop = -24.0F;
+        r.SrcRight = 116.0F;
+        r.SrcBottom = 64.0F;
+        r.MaxDrawWidth = 116.0F;
+        r.MaxDrawHeight = 72.0F;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
+        r.RequireUpperProbeMask = (1U << 0U);
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
+        p.AddUpperHudRegion(r);
+    }
+    // Region 11: Suppress Course Timer during PauseTop_00.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 320.0F;
+        r.SrcTop = 2.0F;
+        r.SrcRight = 400.0F;
+        r.SrcBottom = 36.0F;
+        r.MaxDrawWidth = 80.0F;
+        r.MaxDrawHeight = 34.0F;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
+        r.RequireUpperProbeMask = (1U << 0U);
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
+        p.AddUpperHudRegion(r);
+    }
+    // Region 12: Suppress Course P-Meter during PauseTop_00.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 4.0F;
+        r.SrcTop = 210.0F;
+        r.SrcRight = 140.0F;
+        r.SrcBottom = 250.0F;
+        r.MaxDrawWidth = 136.0F;
+        r.MaxDrawHeight = 38.0F;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
+        r.RequireUpperProbeMask = (1U << 0U);
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
+        p.AddUpperHudRegion(r);
+    }
+    // Region 13: Suppress bottom-right Total Coins ribbon during PauseTop_00.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 218.0F;
+        r.SrcTop = 200.0F;
+        r.SrcRight = 406.0F;
+        r.SrcBottom = 244.0F;
+        r.MinDrawWidth = 6.0F;
+        r.MaxDrawWidth = 186.0F;
+        r.MinDrawHeight = 18.0F;
+        r.MaxDrawHeight = 42.0F;
+        r.OffscreenSlideMargin = 48.0F;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
+        r.RequireUpperProbeMask = (1U << 0U);
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -630,26 +718,30 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // LOWER-SCREEN AUTO-MODE CLASSIFIER RULES (ACTIVE FROM FRAME 1!)
     // =========================================================================
 
-    // Rule 0: Immediately suppress blank / striped / black-fade bottom screens
-    // (EnterStreak = 1U) -> guarantees ZERO black rectangle on Peach's Castle!
+    // Rule 0: Suppress blank / striped / black-fade bottom screens with
+    // EnterStreak = 6U to bridge the 4-frame blank gap between TitleModeSelect
+    // closing and FileSelect opening (preventing Co-op Play blink). OpeningDemo,
+    // Boot, CourseIn, and Title attract cutscenes are suppressed on Frame 1 by
+    // Nsmb2OverlayMode::CutsceneClean.
     {
         CtrTitleProfile::LowerScreenAutoModeRule suppress{};
         suppress.Action = LowerScreenAutoAction::SuppressOverlay;
         suppress.MinTexturedDraws = 0U;
         suppress.MaxTexturedDraws = 3U;
         suppress.RequireNoLowerHudMatch = true;
-        suppress.EnterStreak = 1U;
+        suppress.EnterStreak = 6U;
         suppress.ExitStreak = 2U;
         p.AddLowerAutoModeRule(suppress);
     }
 
-    // Rule 1: Original 3DS Pause menu (CommonWindowA over Course or World Map).
-    // Cropped cleanly inside W_Fuchi_00 ([15..305, 15..219]) with DimAlphaScale=0
-    // (PauseTop_00 already draws the dim scrim) cleanly beneath lifted yellow PAUSE!
+    // Rule 1: Original 3DS Pause menu fallback (non-EUR builds without guest
+    // snapshot). Cropped strictly inside P_YellowBase_00 ([17..303, 17..217])
+    // with MinTexturedDraws=18U and EnterStreak=2U so 2-button Course Pause
+    // never falls through to Rule 5's uncropped bottom screen.
     {
         CtrTitleProfile::LowerScreenAutoModeRule pauseModal{};
         pauseModal.Action = LowerScreenAutoAction::AutoModal;
-        pauseModal.MinTexturedDraws = 40U;
+        pauseModal.MinTexturedDraws = 18U;
         pauseModal.MaxTexturedDraws = 0xFFFFFFFFU;
         pauseModal.RequireNoLowerHudMatch = false;
         pauseModal.ProbeLeft = 34.0F;
@@ -661,15 +753,15 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         pauseModal.RequiredTextureWidth = 8U;
         pauseModal.RequiredTextureHeight = 64U;
         pauseModal.ModalLayout = kNsmb2PauseMenuLayout;
-        pauseModal.CardSpec = {15U, 15U, 305U, 219U, 0.0F, false, false, 0U, false};
-        pauseModal.EnterStreak = 3U;
+        pauseModal.CardSpec = {17U, 17U, 303U, 217U, 0.0F, false, false, 0U, false};
+        pauseModal.EnterStreak = 2U;
         pauseModal.ExitStreak = 2U;
         p.AddLowerAutoModeRule(pauseModal);
     }
 
     // Rule 2: First-Launch Welcome / SpotPass / Saving / Confirmation dialogs
     // (CommonWindowA_00 / SaveConfirmWindow_00) -> BIG, DEAD-CENTER 0.56H card
-    // cropped cleanly inside W_Fuchi_00.
+    // cropped strictly inside P_YellowBase_00 ([17..303, 17..217]).
     {
         CtrTitleProfile::LowerScreenAutoModeRule commonDialog{};
         commonDialog.Action = LowerScreenAutoAction::AutoModal;
@@ -685,7 +777,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         commonDialog.RequiredTextureWidth = 16U;
         commonDialog.RequiredTextureHeight = 16U;
         commonDialog.ModalLayout = kNsmb2CenteredDialogLayout;
-        commonDialog.CardSpec = {15U, 15U, 305U, 219U, 0.0F, false, false, 0U, false};
+        commonDialog.CardSpec = {17U, 17U, 303U, 217U, 0.0F, false, false, 0U, false};
         commonDialog.EnterStreak = 3U;
         commonDialog.ExitStreak = 2U;
         p.AddLowerAutoModeRule(commonDialog);

@@ -27,6 +27,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_de[] = {
     {"Select (- Reserve Item / Map)", "Select (- Reserve-Item / Karte)"},
     {"Add Player 2", "Spieler 2 hinzuf\xC3\xBC""gen"},
     {"Remove Player 2", "Spieler 2 entfernen"},
+    {"Player collision", "Spielerkollision"},
+    {"Vanilla", "Original"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Original beh\xC3\xA4""lt Zusammenst\xC3\xB6\xC3\x9F""e bei; Aus l\xC3\xA4""sst Spieler durcheinander laufen (Blasen platzen weiter)"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
@@ -45,6 +49,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
     {"Select (- Reserve Item / Map)", "Select (- Objet / Carte)"},
     {"Add Player 2", "Ajouter Joueur 2"},
     {"Remove Player 2", "Retirer Joueur 2"},
+    {"Player collision", "Collision des joueurs"},
+    {"Vanilla", "Classique"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Classique garde les chocs entre joueurs ; Non permet de se traverser tout en \xC3\xA9""clatant les bulles"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
@@ -63,6 +71,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
     {"Select (- Reserve Item / Map)", "Select (- Reserva / Mapa)"},
     {"Add Player 2", "A\xC3\xB1""adir Jugador 2"},
     {"Remove Player 2", "Quitar Jugador 2"},
+    {"Player collision", "Colisi\xC3\xB3""n entre jugadores"},
+    {"Vanilla", "Original"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Original mantiene empujones y rebotes; No deja atravesarse sin dejar de reventar burbujas"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
@@ -81,6 +93,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
     {"Select (- Reserve Item / Map)", "Select (- Riserva / Mappa)"},
     {"Add Player 2", "Aggiungi Giocatore 2"},
     {"Remove Player 2", "Rimuovi Giocatore 2"},
+    {"Player collision", "Collisione giocatori"},
+    {"Vanilla", "Classica"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Classica mantiene urti e rimbalzi; Off lascia attraversarsi continuando a scoppiare le bolle"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
@@ -99,6 +115,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
     {"Select (- Reserve Item / Map)", "Select (- Reserve-item / Kaart)"},
     {"Add Player 2", "Speler 2 toevoegen"},
     {"Remove Player 2", "Speler 2 verwijderen"},
+    {"Player collision", "Spelerbotsing"},
+    {"Vanilla", "Origineel"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Origineel behoudt botsingen en sprongen; Uit laat spelers door elkaar lopen (bellen knappen wel)"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
@@ -117,6 +137,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
     {"Select (- Reserve Item / Map)", "Select (- Reserva / Mapa)"},
     {"Add Player 2", "Adicionar Jogador 2"},
     {"Remove Player 2", "Remover Jogador 2"},
+    {"Player collision", "Colis\xC3\xA3""o entre jogadores"},
+    {"Vanilla", "Original"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "Original mant\xC3\xA9""m empurr\xC3\xB5""es e saltos; Desligado permite atravessar sem deixar de rebentar bolhas"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
@@ -143,6 +167,12 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
      "\xD0\x94\xD0\xBE\xD0\xB1\xD0\xB0\xD0\xB2\xD0\xB8\xD1\x82\xD1\x8C \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0 2"},
     {"Remove Player 2",
      "\xD0\xA3\xD0\xB1\xD1\x80\xD0\xB0\xD1\x82\xD1\x8C \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0 2"},
+    {"Player collision",
+     "\xD0\xA1\xD1\x82\xD0\xBE\xD0\xBB\xD0\xBA\xD0\xBD\xD0\xBE\xD0\xB2\xD0\xB5\xD0\xBD\xD0\xB8\xD0\xB5 \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xBE\xD0\xB2"},
+    {"Vanilla",
+     "\xD0\x9E\xD1\x80\xD0\xB8\xD0\xB3\xD0\xB8\xD0\xBD\xD0\xB0\xD0\xBB"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "\xD0\x9E\xD1\x80\xD0\xB8\xD0\xB3\xD0\xB8\xD0\xBD\xD0\xB0\xD0\xBB \xD1\x81\xD0\xBE\xD1\x85\xD1\x80\xD0\xB0\xD0\xBD\xD1\x8F\xD0\xB5\xD1\x82 \xD1\x82\xD0\xBE\xD0\xBB\xD1\x87\xD0\xBA\xD0\xB8; \xD0\x92\xD1\x8B\xD0\xBA\xD0\xBB. \xD0\xBF\xD0\xBE\xD0\xB7\xD0\xB2\xD0\xBE\xD0\xBB\xD1\x8F\xD0\xB5\xD1\x82 \xD0\xBF\xD1\x80\xD0\xBE\xD1\x85\xD0\xBE\xD0\xB4\xD0\xB8\xD1\x82\xD1\x8C \xD1\x81\xD0\xBA\xD0\xB2\xD0\xBE\xD0\xB7\xD1\x8C \xD0\xB4\xD1\x80\xD1\x83\xD0\xB3 \xD0\xB4\xD1\x80\xD1\x83\xD0\xB3\xD0\xB0"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
@@ -170,6 +200,12 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
      "2P\xE3\x82\x92\xE5\x8F\x82\xE5\x8A\xA0\xE3\x81\x95\xE3\x81\x9B\xE3\x82\x8B"},
     {"Remove Player 2",
      "2P\xE3\x82\x92\xE5\xA4\x96\xE3\x81\x99"},
+    {"Player collision",
+     "\xE3\x83\x97\xE3\x83\xAC\xE3\x82\xA4\xE3\x83\xA4\xE3\x83\xBC\xE5\x90\x8C\xE5\xA3\xAB\xE3\x81\xAE\xE6\x8E\xA5\xE8\xA7\xA6"},
+    {"Vanilla",
+     "\xE3\x82\xAA\xE3\x83\xAA\xE3\x82\xB8\xE3\x83\x8A\xE3\x83\xAB"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "\xE3\x82\xAA\xE3\x83\xAA\xE3\x82\xB8\xE3\x83\x8A\xE3\x83\xAB\xE3\x81\xAF\xE6\x8E\xA5\xE8\xA7\xA6\xE3\x81\x82\xE3\x82\x8A\xE3\x80\x81\xE3\x82\xAA\xE3\x83\x95\xE3\x81\xAF\xE3\x81\x99\xE3\x82\x8A\xE6\x8A\x9C\xE3\x81\x91\xEF\xBC\x88\xE3\x82\xB7\xE3\x83\xA3\xE3\x83\x9C\xE3\x83\xB3\xE8\xA7\xA3\xE9\x99\xA4\xE3\x81\xAF\xE6\x9C\x89\xE5\x8A\xB9\xEF\xBC\x89"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
@@ -193,6 +229,12 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
      "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4 2 \xEC\xB6\x94\xEA\xB0\x80"},
     {"Remove Player 2",
      "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4 2 \xEC\xA0\x9C\xEA\xB1\xB0"},
+    {"Player collision",
+     "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4 \xEC\xB6\xA9\xEB\x8F\x8C"},
+    {"Vanilla",
+     "\xEA\xB8\xB0\xEB\xB3\xB8"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "\xEA\xB8\xB0\xEB\xB3\xB8\xEC\x9D\x80 \xEC\xB6\xA9\xEB\x8F\x8C \xEC\x9C\xA0\xEC\xA7\x80, \xEB\x81\x84\xEA\xB8\xB0\xEB\x8A\x94 \xEC\x84\x9C\xEB\xA1\x9C \xED\x86\xB5\xEA\xB3\xBC (\xEB\xB9\x84\xEB\x88\x84\xEB\xB0\xA9\xEC\x9A\xB8 \xEA\xB5\xAC\xEC\xB6\x9C \xEC\x9C\xA0\xEC\xA7\x80)"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
@@ -218,6 +260,12 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
      "\xE6\xB7\xBB\xE5\x8A\xA0\xE7\x8E\xA9\xE5\xAE\xB6 2"},
     {"Remove Player 2",
      "\xE7\xA7\xBB\xE9\x99\xA4\xE7\x8E\xA9\xE5\xAE\xB6 2"},
+    {"Player collision",
+     "\xE7\x8E\xA9\xE5\xAE\xB6\xE7\xA2\xB0\xE6\x92\x9E"},
+    {"Vanilla",
+     "\xE5\x8E\x9F\xE7\x89\x88"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "\xE5\x8E\x9F\xE7\x89\x88\xE4\xBF\x9D\xE7\x95\x99\xE7\x8E\xA9\xE5\xAE\xB6\xE7\xA2\xB0\xE6\x92\x9E\xE5\xBC\xB9\xE8\xB7\xB3\xEF\xBC\x9B\xE5\x85\xB3\xE9\x97\xAD\xE5\x8F\xAF\xE4\xBA\x92\xE7\x9B\xB8\xE7\xA9\xBF\xE8\xBF\x87\xE4\xB8\x94\xE4\xBB\x8D\xE5\x8F\xAF\xE6\x88\xB3\xE7\xA0\xB4\xE6\xB3\xA1\xE6\xB3\xA1"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
@@ -243,6 +291,12 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
      "\xE6\x96\xB0\xE5\xA2\x9E\xE7\x8E\xA9\xE5\xAE\xB6 2"},
     {"Remove Player 2",
      "\xE7\xA7\xBB\xE9\x99\xA4\xE7\x8E\xA9\xE5\xAE\xB6 2"},
+    {"Player collision",
+     "\xE7\x8E\xA9\xE5\xAE\xB6\xE7\xA2\xB0\xE6\x92\x9E"},
+    {"Vanilla",
+     "\xE5\x8E\x9F\xE7\x89\x88"},
+    {"Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "\xE5\x8E\x9F\xE7\x89\x88\xE4\xBF\x9D\xE7\x95\x99\xE7\x8E\xA9\xE5\xAE\xB6\xE7\xA2\xB0\xE6\x92\x9E\xE5\xBD\x88\xE8\xB7\xB3\xEF\xBC\x9B\xE9\x97\x9C\xE9\x96\x89\xE5\x8F\xAF\xE4\xBA\x92\xE7\x9B\xB8\xE7\xA9\xBF\xE9\x81\x8E\xE4\xB8\x94\xE4\xBB\x8D\xE5\x8F\xAF\xE6\x88\xB3\xE7\xA0\xB4\xE6\xB3\xA1\xE6\xB3\xA1"},
 };
 
 inline constexpr StarboardCtr::TitleUiLanguageTables kNsmb2UiTables{

@@ -38,13 +38,26 @@
 
 namespace StarboardTitle {
 
-inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 1U> kNsmb2CoopSettingsRows{{
+inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2PlayerCollisionOptions{{
+    {"Off", "0"},
+    {"Vanilla", std::nullopt},
+}};
+
+inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 2U> kNsmb2CoopSettingsRows{{
     {"coop_enabled",
      "coop_enabled",
      "NSMB2_COOP",
      "Two-player co-op",
      "Mario & Luigi local co-op (connect 2 controllers via Co-op Play)",
      {},
+     "Controls",
+     false},
+    {"coop_player_collision",
+     "coop_player_collision",
+     "NSMB2_COOP_PLAYER_COLLISION",
+     "Player collision",
+     "Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     kNsmb2PlayerCollisionOptions,
      "Controls",
      false},
 }};
@@ -70,6 +83,7 @@ class Nsmb2CoopHooks {
         bool RootTaskPatched = false;
         bool WipeMgrPatched = false;
         bool TitleMatchPatched = false;
+        bool PlayerCollisionHookPatched = false;
         uint32_t UnreadableChecks = 0U;
         uint32_t LastNetState = 0U;
         uint16_t LastSceneId = 0U;
@@ -89,6 +103,8 @@ class Nsmb2CoopHooks {
         uint64_t TitleCoopRedirects = 0U;
         uint64_t TitleCoopCancellations = 0U;
         uint64_t WorldMapCoopToggles = 0U;
+        uint64_t PlayerCollisionsSuppressed = 0U;
+        uint64_t MenuDiagonalSticksFiltered = 0U;
         uint64_t ChainFaults = 0U;
     };
 
@@ -208,6 +224,14 @@ class Nsmb2CoopHooks {
         }
     }
 
+    void SetPlayerCollisionEnabled(bool enabled) noexcept {
+        mPlayerCollisionEnabled.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool PlayerCollisionEnabled() const noexcept {
+        return mPlayerCollisionEnabled.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
     [[nodiscard]] bool SettingsEnabled() const noexcept {
         return mSettingsEnabled.load(std::memory_order_acquire);
@@ -276,7 +300,7 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.WipeMgrPatched || EffectiveEnabled() || mStats.RootTaskPatched ||
-               mGuestCoopActive;
+               mGuestCoopActive || !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -286,7 +310,9 @@ class Nsmb2CoopHooks {
                pc == nsmb2_coop::kCoopTitleMatchBeginPc ||
                pc == nsmb2_coop::kCoopTitleMatchExecPc ||
                pc == nsmb2_coop::kCoopTitleMatchCheckPc ||
-               pc == nsmb2_coop::kCoopTitleMatchFinishPc;
+               pc == nsmb2_coop::kCoopTitleMatchFinishPc ||
+               pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc ||
+               pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc;
     }
 
     [[nodiscard]] const char* CurrentModeMarker() const noexcept {
@@ -334,6 +360,7 @@ class Nsmb2CoopHooks {
         mStats.RootTaskPatched = false;
         mStats.WipeMgrPatched = false;
         mStats.TitleMatchPatched = false;
+        mStats.PlayerCollisionHookPatched = false;
     }
 
     // Returns true whenever build support or hook patch state changes (for concise logging).
@@ -342,6 +369,7 @@ class Nsmb2CoopHooks {
         const BuildSupport prevSupport = mSupport;
         const bool prevPatched = HooksPatched();
         const bool prevTitlePatched = mStats.TitleMatchPatched;
+        const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
 
         if (mSupport == BuildSupport::NotChecked) {
             const auto probe = nsmb2_coop::ProbeEurV0CoopSignatures(memory);
@@ -396,8 +424,48 @@ class Nsmb2CoopHooks {
             mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
         }
 
+        // Wonder-style Player collision toggle (default: Vanilla / enabled).
+        // When Off, patch the 3 PlayerObject ActivePhysics .rodata template
+        // callbacks AND live spawned players' 4 ActivePhysics + 0x3C callbacks
+        // so toggling takes effect immediately mid-course; when Vanilla, revert
+        // cleanly for zero runtime overhead.
+        const bool wantCollisionBypass = !PlayerCollisionEnabled();
+        const auto bodySpec = PlayerBodyCollideSlotSpec();
+        const auto atkSpec = PlayerAttackCollideSlotSpec();
+        const auto bubSpec = PlayerBubbleCollideSlotSpec();
+        if (wantCollisionBypass) {
+            const auto c1 = starboard::coop::ApplySlotPatch(memory, bodySpec);
+            const auto c2 = starboard::coop::ApplySlotPatch(memory, atkSpec);
+            const auto c3 = starboard::coop::ApplySlotPatch(memory, bubSpec);
+            mStats.PlayerCollisionHookPatched =
+                (c1 == starboard::coop::SlotState::Patched &&
+                 c2 == starboard::coop::SlotState::Patched &&
+                 c3 == starboard::coop::SlotState::Patched);
+            if (!mStats.PlayerCollisionHookPatched) {
+                if (c1 == starboard::coop::SlotState::Patched) {
+                    (void)starboard::coop::RevertSlotPatch(memory, bodySpec);
+                }
+                if (c2 == starboard::coop::SlotState::Patched) {
+                    (void)starboard::coop::RevertSlotPatch(memory, atkSpec);
+                }
+                if (c3 == starboard::coop::SlotState::Patched) {
+                    (void)starboard::coop::RevertSlotPatch(memory, bubSpec);
+                }
+            }
+            SyncLivePlayerCollisionCallbacks(memory, mStats.PlayerCollisionHookPatched);
+        } else {
+            if (mStats.PlayerCollisionHookPatched) {
+                (void)starboard::coop::RevertSlotPatch(memory, bodySpec);
+                (void)starboard::coop::RevertSlotPatch(memory, atkSpec);
+                (void)starboard::coop::RevertSlotPatch(memory, bubSpec);
+                mStats.PlayerCollisionHookPatched = false;
+            }
+            SyncLivePlayerCollisionCallbacks(memory, false);
+        }
+
         return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
-               (mStats.TitleMatchPatched != prevTitlePatched);
+               (mStats.TitleMatchPatched != prevTitlePatched) ||
+               (mStats.PlayerCollisionHookPatched != prevCollisionPatched);
     }
 
     template <typename GuestState, typename Memory>
@@ -420,6 +488,12 @@ class Nsmb2CoopHooks {
             target = OnTitleMatchCheck(state.r);
         } else if (pc == nsmb2_coop::kCoopTitleMatchFinishPc) {
             target = OnTitleMatchFinish(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc) {
+            target = OnPlayerCollideHook(
+                state.r, memory, nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideOrigPc);
+        } else if (pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc) {
+            target = OnPlayerCollideHook(
+                state.r, memory, nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideOrigPc);
         }
         if (target == 0U) {
             return false;
@@ -497,6 +571,187 @@ class Nsmb2CoopHooks {
             nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecOrigPc,
             nsmb2_coop::kCoopTitleMatchExecPc,
         };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec PlayerBodyCollideSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideSlot,
+            nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideOrigPc,
+            nsmb2_coop::kCoopPlayerBodyCollideHookPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec PlayerAttackCollideSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideSlot,
+            nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideOrigPc,
+            nsmb2_coop::kCoopPlayerAttackCollideHookPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec PlayerBubbleCollideSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.PlayerBubbleCollideSlot,
+            nsmb2_coop::kEurV0CoopAddresses.PlayerBubbleCollideOrigPc,
+            nsmb2_coop::kCoopPlayerBodyCollideHookPc,
+        };
+    }
+
+    template <typename Memory>
+    static void SyncLivePlayerCollisionCallbacks(Memory& mem, bool hookActive) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        uint32_t playerMgr = 0U;
+        if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr)) {
+            return;
+        }
+        struct SlotPair {
+            uint32_t ApOff;
+            uint32_t OrigPc;
+            uint32_t HookPc;
+        };
+        constexpr std::array<SlotPair, 4U> kSlots{{
+            {Off::kPlayerMainActivePhysicsOff,    kAddr.PlayerBodyCollideOrigPc,   nsmb2_coop::kCoopPlayerBodyCollideHookPc},
+            {Off::kPlayerAttackActivePhysics0Off, kAddr.PlayerAttackCollideOrigPc, nsmb2_coop::kCoopPlayerAttackCollideHookPc},
+            {Off::kPlayerAttackActivePhysics1Off, kAddr.PlayerAttackCollideOrigPc, nsmb2_coop::kCoopPlayerAttackCollideHookPc},
+            {Off::kPlayerBubbleActivePhysicsOff,  kAddr.PlayerBubbleCollideOrigPc, nsmb2_coop::kCoopPlayerBodyCollideHookPc},
+        }};
+        for (uint32_t pIdx = 0U; pIdx < 2U; ++pIdx) {
+            uint32_t playerPtr = 0U;
+            if (!mem.Read32(playerMgr + Off::kPlayerMgrPlayers + pIdx * 4U, &playerPtr) ||
+                !ValidGuestPtr(playerPtr)) {
+                continue;
+            }
+            for (const auto& s : kSlots) {
+                const uint32_t cbAddr = playerPtr + s.ApOff + Off::kActivePhysicsCallbackOff;
+                uint32_t cur = 0U;
+                if (!mem.Read32(cbAddr, &cur)) {
+                    continue;
+                }
+                const uint32_t want = hookActive ? s.HookPc : s.OrigPc;
+                if (cur != want && (cur == s.OrigPc || cur == s.HookPc)) {
+                    (void)mem.Write32(cbAddr, want);
+                }
+            }
+        }
+    }
+
+    // Wonder-style player collision bypass: suppresses P1 <-> P2 bump, head-stomp,
+    // push-apart, and carry-grab when Player collision == Off, while leaving all
+    // enemy/item/world collisions AND P1 <-> P2 Co-op Bubble popping 100% intact!
+    template <typename Memory>
+    uint32_t OnPlayerCollideHook(uint32_t* r, Memory& mem, uint32_t origPc) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (PlayerCollisionEnabled()) {
+            return origPc;
+        }
+        const uint32_t selfAp = r[0];
+        const uint32_t otherAp = r[1];
+        if (!ValidGuestPtr(selfAp) || !ValidGuestPtr(otherAp)) {
+            return origPc;
+        }
+        uint32_t selfActor = 0U;
+        uint32_t otherActor = 0U;
+        if (!mem.Read32(selfAp + Off::kActivePhysicsOwnerOff, &selfActor) ||
+            !mem.Read32(otherAp + Off::kActivePhysicsOwnerOff, &otherActor) ||
+            !ValidGuestPtr(selfActor) || !ValidGuestPtr(otherActor) ||
+            selfActor == otherActor) {
+            return origPc;
+        }
+        uint32_t playerMgr = 0U;
+        uint32_t p1 = 0U;
+        uint32_t p2 = 0U;
+        if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr) ||
+            !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 0U, &p1) ||
+            !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 4U, &p2) ||
+            !ValidGuestPtr(p1) || !ValidGuestPtr(p2) || p1 == p2) {
+            return origPc;
+        }
+        const bool isPlayerVsPlayer =
+            (selfActor == p1 && otherActor == p2) || (selfActor == p2 && otherActor == p1);
+        if (!isPlayerVsPlayer) {
+            return origPc;
+        }
+        uint32_t bubbleMask = 0U;
+        if (mem.Read32(playerMgr + Off::kPlayerMgrBubbleMask, &bubbleMask) &&
+            (bubbleMask & 0x00000003U) != 0U) {
+            // Preserve native P1 <-> P2 Co-op Bubble popping whenever either player
+            // is currently inside a bubble!
+            return origPc;
+        }
+        ++mStats.PlayerCollisionsSuppressed;
+        return r[14];
+    }
+
+    // Strips minor-axis analog stick cardinal bits (leaving D-pad untouched) on
+    // NSMB2 ButtonGroup menus so ButtonGroup::update (0x0038A5B0, which tests
+    // Right/Left before Up/Down and exits early when neighbor == NULL) never
+    // swallows diagonal Down/Up presses on vertical menus like TitleModeSelect!
+    [[nodiscard]] static constexpr bool IsMenuDiagonalFilterScene(
+        nsmb2_coop::Nsmb2SceneId scene) noexcept {
+        return scene == nsmb2_coop::Nsmb2SceneId::TitleMenu ||
+               scene == nsmb2_coop::Nsmb2SceneId::CoinRushMenu ||
+               scene == nsmb2_coop::Nsmb2SceneId::Shop ||
+               scene == nsmb2_coop::Nsmb2SceneId::PackSelect ||
+               scene == nsmb2_coop::Nsmb2SceneId::GameOver;
+    }
+
+    [[nodiscard]] static uint32_t MinorAxisStickStripMask(float stickX, float stickY) noexcept {
+        const float ax = std::fabs(stickX);
+        const float ay = std::fabs(stickY);
+        if (ay > ax && ay > 0.05F) {
+            return nsmb2_coop::kSeadStickHorizMask;
+        }
+        if (ax > ay && ax > 0.05F) {
+            return nsmb2_coop::kSeadStickVertMask;
+        }
+        return 0U;
+    }
+
+    template <typename Memory>
+    void FilterMenuDiagonalStick(Memory& mem, nsmb2_coop::Nsmb2SceneId scene) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (!IsMenuDiagonalFilterScene(scene) && !IsCoursePaused()) {
+            return;
+        }
+
+        // 1. Filter SyncedPadP1 (used by ButtonGroup::update when isSyncReady() != 0).
+        nsmb2_coop::Nsmb2SyncedPad p1Pad{};
+        if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
+            const uint32_t strip = MinorAxisStickStripMask(p1Pad.StickX, p1Pad.StickY);
+            if (strip != 0U && (((p1Pad.Trig | p1Pad.Hold) & strip) != 0U)) {
+                p1Pad.Trig &= ~strip;
+                p1Pad.Hold &= ~strip;
+                WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                ++mStats.MenuDiagonalSticksFiltered;
+            }
+        }
+
+        // 2. Filter 1P sead::Controller (used by ButtonGroup::update when isSyncReady() == 0).
+        uint32_t ctrlMgr = 0U;
+        uint32_t ctrlCount = 0U;
+        uint32_t ctrlArr = 0U;
+        uint32_t ctrl = 0U;
+        if (ReadGuestPtr(mem, kAddr.ControllerMgrPtr, &ctrlMgr) &&
+            mem.Read32(ctrlMgr + Off::kCtrlMgrArrayCountOff, &ctrlCount) && ctrlCount > 0U &&
+            mem.Read32(ctrlMgr + Off::kCtrlMgrArrayPtrOff, &ctrlArr) && ValidGuestPtr(ctrlArr) &&
+            mem.Read32(ctrlArr, &ctrl) && ValidGuestPtr(ctrl)) {
+            uint32_t sxBits = 0U, syBits = 0U, trig = 0U, hold = 0U;
+            if (mem.Read32(ctrl + Off::kCtrlStickXOff, &sxBits) &&
+                mem.Read32(ctrl + Off::kCtrlStickYOff, &syBits) &&
+                mem.Read32(ctrl + Off::kCtrlTrigOff, &trig) &&
+                mem.Read32(ctrl + Off::kCtrlHoldOff, &hold)) {
+                const uint32_t strip = MinorAxisStickStripMask(
+                    std::bit_cast<float>(sxBits), std::bit_cast<float>(syBits));
+                if (strip != 0U && (((trig | hold) & strip) != 0U)) {
+                    (void)mem.Write32(ctrl + Off::kCtrlTrigOff, trig & ~strip);
+                    (void)mem.Write32(ctrl + Off::kCtrlHoldOff, hold & ~strip);
+                    ++mStats.MenuDiagonalSticksFiltered;
+                }
+            }
+        }
     }
 
     // Title Menu "Co-op Play" begin: skip wireless flag/fade and start NSMB2's
@@ -866,6 +1121,7 @@ class Nsmb2CoopHooks {
             uint16_t rawSceneId = 0U;
             if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId)) {
                 const auto scene = static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId);
+                FilterMenuDiagonalStick(mem, scene);
                 const bool onCourse = (scene == nsmb2_coop::Nsmb2SceneId::Course);
                 const bool onWorldMap = (scene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
                 if (onCourse || onWorldMap) {
@@ -906,6 +1162,7 @@ class Nsmb2CoopHooks {
         ++mStats.MidFrameSyncs;
 
         const auto curScene = static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId);
+        FilterMenuDiagonalStick(mem, curScene);
         const bool inCourse = (curScene == nsmb2_coop::Nsmb2SceneId::Course);
         const bool onWorldMap = (curScene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
         const bool allowP1Zr = inCourse || onWorldMap;
@@ -1174,6 +1431,7 @@ class Nsmb2CoopHooks {
     }
 
     std::atomic<bool> mSettingsEnabled{false};
+    std::atomic<bool> mPlayerCollisionEnabled{true}; // Default: Vanilla (1)
     std::atomic<bool> mTitleCoopSelected{false};
     std::atomic<bool> mWorldMapCoopSelected{false};
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
