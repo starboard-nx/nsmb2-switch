@@ -149,6 +149,13 @@ struct Nsmb2CoopOffsets {
     // ScCourse (*[ScCoursePtr])
     static constexpr uint32_t kScCourseIsCoop   = 0x186U; // uint8_t
     static constexpr uint32_t kScCourseIsClient = 0x187U; // uint8_t
+
+    // WorldMapMgr (*[WorldMapMgrPtr], 0x005E4778)
+    // +0x1C holds the active World Map event ID (39 = idle, 35 = Pause menu,
+    // 0 = enter course). Toggling dNetGameMgr::mState strictly when idle prevents
+    // switching MapPlayer between solo_enter and coop_enter mid-event.
+    static constexpr uint32_t kWorldMapMgrCurrentEvent = 0x1CU; // uint32_t
+    static constexpr uint32_t kWorldMapEventIdle       = 39U;
 };
 
 // All verified guest addresses for EUR v0 (CTR-P-ABEP).
@@ -216,6 +223,7 @@ struct Nsmb2CoopAddresses {
     uint32_t WipeMgrBottomPtr  = 0x005EC254U;
     uint32_t CourseViewRectPtr = 0x005E64C0U;
     uint32_t TitleModeLayoutPtr = 0x005EE008U;
+    uint32_t WorldMapMgrPtr    = 0x005E4778U;
     uint32_t SceneMgrStateAddr = 0x005EE928U;
     uint32_t SyncBarrierByte   = 0x005E4F98U;
 
@@ -481,9 +489,14 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
 // Pure state-machine transition helper for Hook 1 (RootTask::calc pre-hook).
 // Advances NSMB2's dNetGameMgr::mState across scene-exit/entry and disconnect
 // barriers in 1 frame with zero nwm::UDS / nn::pia calls.
+// On CourseSelect (World Map), courseSelectIdle must be true (WorldMapMgr
+// currentEvent == 39) before toggling 0 <-> 50 so an in-progress World Map
+// event (such as Event 35 Pause or Event 0 Course Entry) finishes cleanly in
+// the same solo/co-op handler that started it.
 [[nodiscard]] constexpr uint32_t AdvanceBypassedNetState(uint32_t currentState,
                                                          bool wantCoopActive,
-                                                         Nsmb2SceneId sceneId) noexcept {
+                                                         Nsmb2SceneId sceneId,
+                                                         bool courseSelectIdle = true) noexcept {
     // Handle explicit game-initiated teardown (Quit to Title, Game Over, Credits).
     if (currentState == kNetStateDisconnectHost ||
         currentState == kNetStateDisconnectClient ||
@@ -502,8 +515,10 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
     if (sceneId == Nsmb2SceneId::Course || sceneId == Nsmb2SceneId::CourseIn) {
         return currentState;
     }
-    // On safe lobby/map scenes (TitleMenu / CourseSelect), reflect P2 join state.
-    if (sceneId == Nsmb2SceneId::TitleMenu || sceneId == Nsmb2SceneId::CourseSelect) {
+    // On safe lobby/map scenes (TitleMenu, or CourseSelect when WorldMapMgr is idle),
+    // reflect P2 join state.
+    if (sceneId == Nsmb2SceneId::TitleMenu ||
+        (sceneId == Nsmb2SceneId::CourseSelect && courseSelectIdle)) {
         if (wantCoopActive && currentState == kNetStateSolo) {
             return kNetStateCoopActive;
         }

@@ -88,7 +88,15 @@ class Nsmb2CoopHooks {
         uint64_t P2Pauses = 0U;
         uint64_t TitleCoopRedirects = 0U;
         uint64_t TitleCoopCancellations = 0U;
+        uint64_t WorldMapCoopToggles = 0U;
         uint64_t ChainFaults = 0U;
+    };
+
+    struct WorldMapCoopToggleResult {
+        bool CoopActiveAfter = false;
+        bool LaunchedApplet = false;
+        bool Changed = false;
+        bool SyncSettingsOff = false;
     };
 
     using Port1SourceFn = StarboardCtr::CoopPortInput (*)(void* context) noexcept;
@@ -120,22 +128,96 @@ class Nsmb2CoopHooks {
     Nsmb2CoopHooks() noexcept = default;
 
     void SetEnabled(bool enabled) noexcept {
-        mSettingsEnabled = enabled;
-        if (!enabled) {
-            mTitleCoopSelected = false;
+        mSettingsEnabled.store(enabled, std::memory_order_release);
+        if (enabled) {
+            mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+        } else {
+            mTitleCoopSelected.store(false, std::memory_order_release);
+            mWorldMapCoopSelected.store(false, std::memory_order_release);
         }
         mStats.Enabled = EffectiveEnabled();
     }
 
+    // Seamless World Map Pause 1P <-> 2P Couch Co-op session toggle.
+    // Enabling arms local 2P co-op on CourseSelect (0 -> 50 once Pause closes
+    // and WorldMapMgr returns to idle) for the active save file without changing
+    // persistent disk settings; disabling cleanly exits 2P co-op (50 -> 0 once
+    // Pause closes) regardless of whether co-op began from Title, World Map, or
+    // Settings.
+    void SetWorldMapCoopEnabled(bool enabled) noexcept {
+        if (enabled) {
+            mWorldMapCoopSelected.store(true, std::memory_order_release);
+            mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+        } else {
+            mWorldMapCoopSelected.store(false, std::memory_order_release);
+            mTitleCoopSelected.store(false, std::memory_order_release);
+            mSettingsEnabled.store(false, std::memory_order_release);
+            mWorldMapCoopDisabledPending.store(true, std::memory_order_release);
+        }
+        ++mStats.WorldMapCoopToggles;
+        mStats.Enabled = EffectiveEnabled();
+    }
+
+    // Returns the live desired 2P co-op state for World Map Pause UI display and
+    // toggling, accounting for a pending 2P -> 1P teardown while Pause is still
+    // closing (before WorldMapMgr returns to idle and mState flips 50 -> 0).
+    [[nodiscard]] bool DesiredCoopActive(bool guestNetCoopActive) const noexcept {
+        if (EffectiveEnabled()) {
+            return true;
+        }
+        return guestNetCoopActive &&
+               !mWorldMapCoopDisabledPending.load(std::memory_order_acquire);
+    }
+
+    // Executes the complete World Map Pause 1P <-> 2P toggle handshake using the
+    // configured two-controller link check and an injected native applet runner
+    // (purely host-side, zero timed input injection, unit-testable on host).
+    template <typename AppletFn>
+    [[nodiscard]] WorldMapCoopToggleResult ToggleWorldMapCoop(
+        bool guestNetCoopActive, AppletFn&& runControllerApplet) noexcept {
+        WorldMapCoopToggleResult out{};
+        const bool currentlyCoop = DesiredCoopActive(guestNetCoopActive);
+        if (!currentlyCoop) {
+            bool paired = HasTwoControllersLinked();
+            if (!paired) {
+                out.LaunchedApplet = true;
+                paired = runControllerApplet();
+            }
+            if (paired) {
+                SetWorldMapCoopEnabled(true);
+                out.CoopActiveAfter = true;
+                out.Changed = true;
+            } else {
+                out.CoopActiveAfter = false;
+                out.Changed = false;
+            }
+            return out;
+        }
+        out.SyncSettingsOff = mSettingsEnabled.load(std::memory_order_acquire);
+        SetWorldMapCoopEnabled(false);
+        out.CoopActiveAfter = false;
+        out.Changed = true;
+        return out;
+    }
+
     void NotifyTitleModeSelectVisible() noexcept {
-        if (mTitleCoopSelected) {
-            mTitleCoopSelected = false;
+        mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+        if (mTitleCoopSelected.exchange(false, std::memory_order_acq_rel) ||
+            mWorldMapCoopSelected.exchange(false, std::memory_order_acq_rel)) {
             mStats.Enabled = EffectiveEnabled();
         }
     }
 
     [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
-    [[nodiscard]] bool TitleCoopSelected() const noexcept { return mTitleCoopSelected; }
+    [[nodiscard]] bool SettingsEnabled() const noexcept {
+        return mSettingsEnabled.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool TitleCoopSelected() const noexcept {
+        return mTitleCoopSelected.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool WorldMapCoopSelected() const noexcept {
+        return mWorldMapCoopSelected.load(std::memory_order_acquire);
+    }
     [[nodiscard]] BuildSupport Support() const noexcept { return mSupport; }
     [[nodiscard]] bool HooksPatched() const noexcept {
         return mStats.RootTaskPatched && mStats.WipeMgrPatched;
@@ -241,7 +323,9 @@ class Nsmb2CoopHooks {
         mP2ChordLatched = false;
         mPrevP1ZrHeld = false;
         mPrevP1ZlBit = 0U;
-        mTitleCoopSelected = false;
+        mTitleCoopSelected.store(false, std::memory_order_release);
+        mWorldMapCoopSelected.store(false, std::memory_order_release);
+        mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
         mPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
         mSupport = BuildSupport::NotChecked;
@@ -529,7 +613,7 @@ class Nsmb2CoopHooks {
     uint32_t FinishTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
         constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
         ++mStats.TitleCoopRedirects;
-        mTitleCoopSelected = true;
+        mTitleCoopSelected.store(true, std::memory_order_release);
         mStats.Enabled = EffectiveEnabled();
         StarboardCtr::SetCoopExtraPorts(WantExtraPorts());
 
@@ -549,7 +633,7 @@ class Nsmb2CoopHooks {
     uint32_t CancelTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
         constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
         ++mStats.TitleCoopCancellations;
-        mTitleCoopSelected = false;
+        mTitleCoopSelected.store(false, std::memory_order_release);
         mStats.Enabled = EffectiveEnabled();
         StarboardCtr::SetCoopExtraPorts(WantExtraPorts());
 
@@ -651,22 +735,39 @@ class Nsmb2CoopHooks {
 
         mLastPort1 = (mPort1Source != nullptr) ? mPort1Source(mPort1Context)
                                                : StarboardCtr::CoopPortInput{};
+        const bool sessionSelected =
+            mTitleCoopSelected.load(std::memory_order_acquire) ||
+            mWorldMapCoopSelected.load(std::memory_order_acquire);
         const bool wantCoopActive =
             EffectiveEnabled() &&
-            (mTitleCoopSelected || mLastPort1.Joined || HasTwoControllersLinked());
+            (sessionSelected || mLastPort1.Joined || HasTwoControllersLinked());
         if (wantCoopActive) {
             ++mStats.P2JoinedFrames;
         }
 
         // Fast-path passthrough when completely solo and not requesting co-op.
         if (currentState == nsmb2_coop::kNetStateSolo && !wantCoopActive) {
+            mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
             mGuestCoopActive = false;
             mStats.LastNetState = currentState;
             return kAddr.RootTaskCalcOrigPc;
         }
 
-        const uint32_t nextState =
-            nsmb2_coop::AdvanceBypassedNetState(currentState, wantCoopActive, sceneId);
+        // On CourseSelect (World Map), defer 0 <-> 50 transitions until
+        // WorldMapMgr::currentEvent == 39 (idle) so an open Pause menu (Event 35)
+        // finishes in the exact solo/co-op MapPlayer handler that started it.
+        bool courseSelectIdle = true;
+        if (sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect) {
+            uint32_t wmMgr = 0U;
+            uint32_t currentEvent = Off::kWorldMapEventIdle;
+            if (ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &wmMgr) &&
+                mem.Read32(wmMgr + Off::kWorldMapMgrCurrentEvent, &currentEvent)) {
+                courseSelectIdle = (currentEvent == Off::kWorldMapEventIdle);
+            }
+        }
+
+        const uint32_t nextState = nsmb2_coop::AdvanceBypassedNetState(
+            currentState, wantCoopActive, sceneId, courseSelectIdle);
 
         uint32_t errMgr = 0U;
         if (ReadGuestPtr(mem, kAddr.NetGameErrMgrPtr, &errMgr)) {
@@ -689,6 +790,7 @@ class Nsmb2CoopHooks {
             if (hasFlagMgr) {
                 (void)mem.Write8(flagMgr + Off::kFlagMgrDisconnectFlag, 0U);
             }
+            mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
             mGuestCoopActive = false;
             mStats.LastNetState = nsmb2_coop::kNetStateSolo;
             return kAddr.RootTaskCalcOrigPc;
@@ -1066,11 +1168,15 @@ class Nsmb2CoopHooks {
     }
 
     [[nodiscard]] bool EffectiveEnabled() const noexcept {
-        return mSettingsEnabled || mTitleCoopSelected;
+        return mSettingsEnabled.load(std::memory_order_acquire) ||
+               mTitleCoopSelected.load(std::memory_order_acquire) ||
+               mWorldMapCoopSelected.load(std::memory_order_acquire);
     }
 
-    bool mSettingsEnabled = false;
-    bool mTitleCoopSelected = false;
+    std::atomic<bool> mSettingsEnabled{false};
+    std::atomic<bool> mTitleCoopSelected{false};
+    std::atomic<bool> mWorldMapCoopSelected{false};
+    std::atomic<bool> mWorldMapCoopDisabledPending{false};
     std::atomic<PairingState> mPairingState{PairingState::Idle};
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;

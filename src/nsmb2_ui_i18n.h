@@ -25,6 +25,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_de[] = {
     {"ZR (Spin / World Next)", "ZR (Drehen / N\xC3\xA4""chste Welt)"},
     {"Start (+ Pause)", "Start (+ Pause)"},
     {"Select (- Reserve Item / Map)", "Select (- Reserve-Item / Karte)"},
+    {"Add Player 2", "Spieler 2 hinzuf\xC3\xBC""gen"},
+    {"Remove Player 2", "Spieler 2 entfernen"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
@@ -41,6 +43,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
     {"ZR (Spin / World Next)", "ZR (Tournoiement / Monde suiv.)"},
     {"Start (+ Pause)", "Start (+ Pause)"},
     {"Select (- Reserve Item / Map)", "Select (- Objet / Carte)"},
+    {"Add Player 2", "Ajouter Joueur 2"},
+    {"Remove Player 2", "Retirer Joueur 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
@@ -57,6 +61,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
     {"ZR (Spin / World Next)", "ZR (Giro / Mundo sig.)"},
     {"Start (+ Pause)", "Start (+ Pausa)"},
     {"Select (- Reserve Item / Map)", "Select (- Reserva / Mapa)"},
+    {"Add Player 2", "A\xC3\xB1""adir Jugador 2"},
+    {"Remove Player 2", "Quitar Jugador 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
@@ -73,6 +79,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
     {"ZR (Spin / World Next)", "ZR (Piroetta / Mondo succ.)"},
     {"Start (+ Pause)", "Start (+ Pausa)"},
     {"Select (- Reserve Item / Map)", "Select (- Riserva / Mappa)"},
+    {"Add Player 2", "Aggiungi Giocatore 2"},
+    {"Remove Player 2", "Rimuovi Giocatore 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
@@ -89,6 +97,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
     {"ZR (Spin / World Next)", "ZR (Draai / Volgende wereld)"},
     {"Start (+ Pause)", "Start (+ Pauze)"},
     {"Select (- Reserve Item / Map)", "Select (- Reserve-item / Kaart)"},
+    {"Add Player 2", "Speler 2 toevoegen"},
+    {"Remove Player 2", "Speler 2 verwijderen"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
@@ -105,6 +115,8 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
     {"ZR (Spin / World Next)", "ZR (Giro / Mundo seg.)"},
     {"Start (+ Pause)", "Start (+ Pausa)"},
     {"Select (- Reserve Item / Map)", "Select (- Reserva / Mapa)"},
+    {"Add Player 2", "Adicionar Jogador 2"},
+    {"Remove Player 2", "Remover Jogador 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
@@ -127,6 +139,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
     {"Start (+ Pause)", "Start (+ \xD0\x9F\xD0\xB0\xD1\x83\xD0\xB7\xD0\xB0)"},
     {"Select (- Reserve Item / Map)",
      "Select (- \xD0\x9F\xD1\x80\xD0\xB5\xD0\xB4\xD0\xBC\xD0\xB5\xD1\x82 / \xD0\x9A\xD0\xB0\xD1\x80\xD1\x82\xD0\xB0)"},
+    {"Add Player 2",
+     "\xD0\x94\xD0\xBE\xD0\xB1\xD0\xB0\xD0\xB2\xD0\xB8\xD1\x82\xD1\x8C \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0 2"},
+    {"Remove Player 2",
+     "\xD0\xA3\xD0\xB1\xD1\x80\xD0\xB0\xD1\x82\xD1\x8C \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
@@ -150,6 +166,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
     {"Start (+ Pause)", "Start\xEF\xBC\x88\xEF\xBC\x8B\xE3\x83\x9D\xE3\x83\xBC\xE3\x82\xBA\xEF\xBC\x89"},
     {"Select (- Reserve Item / Map)",
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE3\x82\xB9\xE3\x83\x88\xE3\x83\x83\xE3\x82\xAF\xEF\xBC\x8F\xE3\x83\x9E\xE3\x83\x83\xE3\x83\x97\xEF\xBC\x89"},
+    {"Add Player 2",
+     "2P\xE3\x82\x92\xE5\x8F\x82\xE5\x8A\xA0\xE3\x81\x95\xE3\x81\x9B\xE3\x82\x8B"},
+    {"Remove Player 2",
+     "2P\xE3\x82\x92\xE5\xA4\x96\xE3\x81\x99"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
@@ -169,6 +189,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
      "ZR (\xEC\x8A\xA4\xED\x95\x80 / \xEB\x8B\xA4\xEC\x9D\x8C \xEC\x9B\x94\xEB\x93\x9C)"},
     {"Start (+ Pause)", "Start (+ \xEC\x9D\xBC\xEC\x8B\x9C \xEC\xA0\x95\xEC\xA7\x80)"},
     {"Select (- Reserve Item / Map)", "Select (- \xEC\x8A\xA4\xED\x86\xA1 / \xEB\xA7\xB5)"},
+    {"Add Player 2",
+     "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4 2 \xEC\xB6\x94\xEA\xB0\x80"},
+    {"Remove Player 2",
+     "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4 2 \xEC\xA0\x9C\xEA\xB1\xB0"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
@@ -190,6 +214,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
     {"Start (+ Pause)", "Start\xEF\xBC\x88\xEF\xBC\x8B\xE6\x9A\x82\xE5\x81\x9C\xEF\xBC\x89"},
     {"Select (- Reserve Item / Map)",
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE5\x82\xA8\xE5\xA4\x87\xE9\x81\x93\xE5\x85\xB7\xEF\xBC\x8F\xE5\x9C\xB0\xE5\x9B\xBE\xEF\xBC\x89"},
+    {"Add Player 2",
+     "\xE6\xB7\xBB\xE5\x8A\xA0\xE7\x8E\xA9\xE5\xAE\xB6 2"},
+    {"Remove Player 2",
+     "\xE7\xA7\xBB\xE9\x99\xA4\xE7\x8E\xA9\xE5\xAE\xB6 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
@@ -211,6 +239,10 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
     {"Start (+ Pause)", "Start\xEF\xBC\x88\xEF\xBC\x8B\xE6\x9A\xAB\xE5\x81\x9C\xEF\xBC\x89"},
     {"Select (- Reserve Item / Map)",
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE5\x84\xB2\xE5\x82\x99\xE9\x81\x93\xE5\x85\xB7\xEF\xBC\x8F\xE5\x9C\xB0\xE5\x9C\x96\xEF\xBC\x89"},
+    {"Add Player 2",
+     "\xE6\x96\xB0\xE5\xA2\x9E\xE7\x8E\xA9\xE5\xAE\xB6 2"},
+    {"Remove Player 2",
+     "\xE7\xA7\xBB\xE9\x99\xA4\xE7\x8E\xA9\xE5\xAE\xB6 2"},
 };
 
 inline constexpr StarboardCtr::TitleUiLanguageTables kNsmb2UiTables{

@@ -5,6 +5,7 @@
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
+#include "nsmb2_ui_i18n.h"
 
 #include <cmath>
 #include <cstdio>
@@ -929,6 +930,174 @@ void TestOverlayModesAndRendering() {
             ov.Draw(setCanvas, 2.12);
             Require(setCanvas.Glyphs == 1,
                     "CourseHud draws intact chrome under Settings dim scrim");
+        }
+
+        // 8. Authentic 3DS World Map Pause 1P <-> 2P Couch Co-op Toggle bar:
+        //    geometry, mode classification, zero D-pad/A/B desync, Y + touch trigger,
+        //    snapshot NetCoopActive, and all 11 localized i18n language tables!
+        {
+            // Geometry at 1080p and 720p: pixel-exact alignment with CommonWindowA Pause card.
+            for (const auto [cw, ch] : std::array<std::pair<float, float>, 2>{{{1920.0F, 1080.0F}, {1280.0F, 720.0F}}}) {
+                const auto lay = Nsmb2NsmbudOverlay::ComputeWorldMapPauseCoopLayout(cw, ch);
+                Require(lay.PauseCardRect.Valid() && lay.OuterBarRect.Valid() && lay.PillRect.Valid(),
+                        "World Map Pause Co-op layout rects must be valid");
+                const float barCenter = lay.OuterBarRect.X + lay.OuterBarRect.W * 0.5F;
+                const float cardCenter = lay.PauseCardRect.X + lay.PauseCardRect.W * 0.5F;
+                Require(std::fabs(barCenter - cardCenter) < 0.01F &&
+                            std::fabs(lay.OuterBarRect.W - lay.PauseCardRect.W) < 0.01F,
+                        "3DS Co-op bar must align pixel-for-pixel with CommonWindowA Pause card width");
+                Require(lay.OuterBarRect.Y > lay.PauseCardRect.Y + lay.PauseCardRect.H + 5.0F &&
+                            lay.OuterBarRect.Y + lay.OuterBarRect.H < ch - 20.0F,
+                        "3DS Co-op bar must sit cleanly below CommonWindowA with safe bottom margin");
+                const float expectedPillW = lay.PauseCardRect.W * 0.945F;
+                Require(std::fabs(lay.PillRect.W - expectedPillW) < 0.5F &&
+                            lay.PillRect.X > lay.OuterBarRect.X &&
+                            lay.PillRect.X + lay.PillRect.W < lay.OuterBarRect.X + lay.OuterBarRect.W,
+                        "3DS Co-op pill must match CommonWindowA button width centered inside bar");
+            }
+
+            // NetCoopActive snapshot check (dNetGameMgr::mState == 50 vs 0).
+            const auto& a = kNsmb2UiAddrsEurV0;
+            MockMemory netMem;
+            constexpr uint32_t kNetMgr = 0x08900000U;
+            netMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                           static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+            netMem.Write32(a.NetGameMgrInstance, kNetMgr);
+            netMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U);
+            Require(!ReadNsmb2UiGuestSnapshot(netMem, a).NetCoopActive,
+                    "dNetGameMgr::mState==0 must report NetCoopActive=false");
+            netMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 50U);
+            Require(ReadNsmb2UiGuestSnapshot(netMem, a).NetCoopActive,
+                    "dNetGameMgr::mState==50 must report NetCoopActive=true");
+
+            // Mode classification: ONLY World Map Pause Menu2/Menu3/Menu4 (never confirm dialogs!).
+            Nsmb2UiGuestSnapshot wpSnap{};
+            wpSnap.Valid = true;
+            wpSnap.Scene = Nsmb2SceneId::CourseSelect;
+            wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+            wpSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+            wpSnap.CommonWindowLayoutType = 1U; // Menu3 (Continue / Quick Save / Quit)
+            wpSnap.CommonWindowWaitSpinner = false;
+
+            StarboardCtr::TitleOverlayInput wpIn{};
+            wpIn.LowerScreenShown = true;
+            wpIn.LowerHudPresent = false;
+            wpIn.Seconds = 10.0;
+
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::WorldMapPause,
+                    "World Map Pause Menu3 with AutoModal live must enter WorldMapPause");
+            wpSnap.CommonWindowLayoutType = 2U; // Menu2
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::WorldMapPause,
+                    "World Map Pause Menu2 must enter WorldMapPause");
+            wpSnap.CommonWindowLayoutType = 3U; // Msg2Btn (Yes/No Quick Save / Quit confirm)
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::None,
+                    "Confirmation dialog (LayoutType 3 Msg2Btn) must hide 3DS Co-op bar");
+            wpSnap.CommonWindowLayoutType = 7U; // MsgOnly (Saving...)
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::None,
+                    "Wait dialog (LayoutType 7 MsgOnly) must hide 3DS Co-op bar");
+            wpSnap.CommonWindowLayoutType = 1U;
+            wpSnap.CommonWindowWaitSpinner = true;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::None,
+                    "Wait spinner must hide 3DS Co-op bar");
+            wpSnap.CommonWindowWaitSpinner = false;
+            wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
+                        Nsmb2OverlayMode::None,
+                    "Non-pause World Map dialogs (PauseTop Hidden) must hide 3DS Co-op bar");
+
+            // Restore active World Map Pause Menu3 and verify input & zero cursor desync!
+            wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+            ov.SetCoopActiveForDisplay(false);
+            ov.SetLanguageOverrideForTest("en");
+
+            // D-Pad, A, B, Plus MUST pass through untouched to NSMB2's native 3DS Pause menu!
+            wpIn.Pressed = StarboardCtr::TitleOverlayButton::Down |
+                           StarboardCtr::TitleOverlayButton::Up |
+                           StarboardCtr::TitleOverlayButton::A |
+                           StarboardCtr::TitleOverlayButton::B |
+                           StarboardCtr::TitleOverlayButton::Plus;
+            const auto navRes = ov.HandleInput(wpIn, wpSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapPause && ov.Visible() &&
+                        !navRes.SuppressAutoModal && navRes.SwallowButtons == 0U &&
+                        !ov.ConsumeCoopToggleRequested(),
+                    "WorldMapPause must never swallow D-Pad/A/B/+ or suppress CommonWindowA AutoModal");
+
+            // Pressing Y swallows Y ONLY and raises ConsumeCoopToggleRequested() once!
+            wpIn.Pressed = StarboardCtr::TitleOverlayButton::Y;
+            const auto yRes = ov.HandleInput(wpIn, wpSnap);
+            Require(yRes.SwallowButtons == StarboardCtr::TitleOverlayButton::Y &&
+                        ov.ConsumeCoopToggleRequested() && !ov.ConsumeCoopToggleRequested(),
+                    "Pressing Y on WorldMapPause must swallow Y only and emit one toggle request");
+
+            // Render 1P Solo bar ("Add Player 2") + 2P Co-op bar ("Leave Co-op (1P)") + toggle flash!
+            RecordingCanvas c1p(1920.0F, 1080.0F);
+            ov.Draw(c1p, 10.1);
+            bool sawAddP2 = false;
+            for (const auto& t : c1p.Texts) {
+                if (t == "Add Player 2") {
+                    sawAddP2 = true;
+                }
+            }
+            Require(sawAddP2 && c1p.Glyphs == 1,
+                    "1P Solo WorldMapPause must draw 'Add Player 2' and [Y] badge");
+
+            ov.SetCoopActiveForDisplay(true);
+            ov.NotifyCoopToggleFlash(10.12);
+            RecordingCanvas c2p(1920.0F, 1080.0F);
+            ov.Draw(c2p, 10.15);
+            bool sawRemoveP2 = false;
+            for (const auto& t : c2p.Texts) {
+                if (t == "Remove Player 2") {
+                    sawRemoveP2 = true;
+                }
+            }
+            Require(sawRemoveP2 && c2p.Glyphs == 1 && c2p.StrokeRects >= 1,
+                    "2P Co-op WorldMapPause must draw 'Remove Player 2', [Y] badge, and toggle flash");
+
+            // Rising-edge touch inside OuterBarRect triggers toggle once; held touch does not repeat!
+            const auto lay1080 = Nsmb2NsmbudOverlay::ComputeWorldMapPauseCoopLayout(1920.0F, 1080.0F);
+            wpIn.Pressed = 0U;
+            wpIn.PointerDown = true;
+            wpIn.PointerX = (lay1080.OuterBarRect.X + lay1080.OuterBarRect.W * 0.5F) / 1920.0F;
+            wpIn.PointerY = (lay1080.OuterBarRect.Y + lay1080.OuterBarRect.H * 0.5F) / 1080.0F;
+            const auto tap0 = ov.HandleInput(wpIn, wpSnap);
+            Require(tap0.SwallowPointer && ov.ConsumeCoopToggleRequested(),
+                    "Rising-edge tap on 3DS Co-op bar must swallow pointer and trigger toggle");
+            const auto tap1 = ov.HandleInput(wpIn, wpSnap);
+            Require(tap1.SwallowPointer && !ov.ConsumeCoopToggleRequested(),
+                    "Sustained touch hold on 3DS Co-op bar must not repeat toggle");
+            wpIn.PointerDown = false;
+            (void)ov.HandleInput(wpIn, wpSnap);
+
+            // SettingsMenuOpen blocks Y and touch cleanly without eating Settings input!
+            wpIn.SettingsMenuOpen = true;
+            wpIn.Blocked = true;
+            wpIn.Pressed = StarboardCtr::TitleOverlayButton::Y;
+            const auto blkRes = ov.HandleInput(wpIn, wpSnap);
+            Require(blkRes.SwallowButtons == 0U && !ov.ConsumeCoopToggleRequested(),
+                    "SettingsMenuOpen over WorldMapPause must not trigger Co-op toggle");
+
+            // All 11 localized language tables must provide non-empty translated labels for BOTH strings!
+            const std::array<std::string_view, 11> kLangs = {
+                "de", "fr", "es", "it", "nl", "pt", "ru", "ja", "ko", "zh-Hans", "zh-Hant",
+            };
+            for (const std::string_view lang : kLangs) {
+                const char* trAdd = TranslateNsmb2UiText("Add Player 2", lang);
+                const char* trRemove = TranslateNsmb2UiText("Remove Player 2", lang);
+                Require(trAdd != nullptr && trAdd[0] != '\0' && std::string_view(trAdd) != "Add Player 2",
+                        "All 11 languages must translate 'Add Player 2'");
+                Require(trRemove != nullptr && trRemove[0] != '\0' && std::string_view(trRemove) != "Remove Player 2",
+                        "All 11 languages must translate 'Remove Player 2'");
+                Require(std::string_view(trAdd).find(')') == std::string_view::npos &&
+                            std::string_view(trRemove).find(')') == std::string_view::npos,
+                        "World Map Pause labels must avoid ')' (Fire Flower glyph in MarioFont32.bcfnt)");
+            }
+            ov.SetLanguageOverrideForTest("");
         }
     }
 

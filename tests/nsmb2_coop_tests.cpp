@@ -807,6 +807,114 @@ void TestEndToEndCoopHooks() {
                 mem.GetU32(kAddr.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
                 mem.GetU32(kAddr.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc,
             "Reverted RootTask slot must match original while TitleMatch & WipeMgr stay active");
+
+    // 3i. Seamless World Map Pause 1P <-> 2P Couch Co-op toggle (exact same save file!):
+    //     - < 2 controllers + applet cancel -> stays 1P Solo (mState=0, zero broken state)
+    //     - < 2 controllers + applet confirm -> enables 2P Co-op -> CourseSelect mState 0 -> 50
+    //     - 2P -> 1P toggle -> tears down CourseSelect mState 50 -> 0 cleanly
+    //     - >= 2 controllers already linked -> enables 2P without redundant applet launch
+    //     - Settings-enabled 2P -> World Map toggle off requests SyncSettingsOff
+    //     - Returning to Title Mode Select clears WorldMapCoopSelected cleanly
+    {
+        bool twoLinked = false;
+        coop.SetTwoControllersLinkedSource(
+            [](void* ctx) noexcept -> bool { return *static_cast<const bool*>(ctx); },
+            &twoLinked);
+
+        int appletCalls = 0;
+        bool appletConfirm = false;
+        const auto runApplet = [&]() noexcept -> bool {
+            ++appletCalls;
+            if (appletConfirm) {
+                twoLinked = true;
+            }
+            return appletConfirm;
+        };
+
+        // 1P + <2 controllers + cancel applet -> stays cleanly 1P Solo!
+        const auto cancelRes = coop.ToggleWorldMapCoop(false, runApplet);
+        Require(appletCalls == 1 && cancelRes.LaunchedApplet && !cancelRes.Changed &&
+                    !cancelRes.CoopActiveAfter && !coop.Enabled() && !coop.WorldMapCoopSelected(),
+                "Cancelling Switch Controller Applet on World Map Pause must keep 1P Solo cleanly");
+        Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
+                "Cancelled World Map co-op toggle must keep dNetGameMgr::mState == 0");
+
+        // 1P + <2 controllers + confirm applet -> arms 2P Co-op!
+        // While WorldMapMgr is busy on Event 35 (Pause open), mState MUST stay 0 so
+        // MapPlayer::solo_enter finishes closing Pause cleanly; once WorldMapMgr returns
+        // to Event 39 (Idle), next frame transitions mState 0 -> 50 immediately!
+        constexpr uint32_t kWmMgrAddr = 0x14007700U;
+        mem.PutU32(kAddr.WorldMapMgrPtr, kWmMgrAddr);
+        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, 35U); // Event 35 = Pause open
+
+        Require(AdvanceBypassedNetState(kNetStateSolo, true, Nsmb2SceneId::CourseSelect, false) ==
+                    kNetStateSolo &&
+                AdvanceBypassedNetState(kNetStateCoopActive, false, Nsmb2SceneId::CourseSelect, false) ==
+                    kNetStateCoopActive,
+                "AdvanceBypassedNetState must defer 0 <-> 50 on CourseSelect while WorldMapMgr event is active");
+
+        appletConfirm = true;
+        const auto joinRes = coop.ToggleWorldMapCoop(false, runApplet);
+        Require(appletCalls == 2 && joinRes.LaunchedApplet && joinRes.Changed &&
+                    joinRes.CoopActiveAfter && coop.Enabled() && coop.WorldMapCoopSelected() &&
+                    !coop.SettingsEnabled() && coop.DesiredCoopActive(false),
+                "Confirming Switch Controller Applet must enable session World Map 2P Co-op");
+        Require(coop.Update(mem) && coop.HooksPatched(),
+                "Enabling World Map 2P Co-op must patch RootTask::calc cleanly");
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
+                "While World Map Pause (ev=35) is still open, mState must stay 0 until Pause finishes closing");
+
+        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 0 -> 50!
+        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+                "World Map 1P -> 2P toggle must transition dNetGameMgr::mState 0 -> 50 once Pause closes (ev=39)");
+
+        // 2P -> 1P toggle while World Map Pause (ev=35) is open:
+        // DesiredCoopActive(true) immediately becomes false so UI updates instantly and
+        // toggling back ON works cleanly, while mState stays 50 until Pause closes (ev=39)!
+        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, 35U);
+        const auto leaveRes = coop.ToggleWorldMapCoop(true, runApplet);
+        Require(appletCalls == 2 && !leaveRes.LaunchedApplet && leaveRes.Changed &&
+                    !leaveRes.CoopActiveAfter && !leaveRes.SyncSettingsOff &&
+                    !coop.Enabled() && !coop.WorldMapCoopSelected() &&
+                    !coop.DesiredCoopActive(true),
+                "Toggling 2P -> 1P on World Map Pause must immediately update DesiredCoopActive=false");
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+                "While 2P World Map Pause (ev=35) is still open, mState must stay 50 until Pause finishes closing");
+
+        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 50 -> 0!
+        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
+                "World Map 2P -> 1P toggle must transition dNetGameMgr::mState 50 -> 0 once Pause closes (ev=39)");
+        Require(coop.Update(mem) && !coop.HooksPatched(),
+                "World Map 2P -> 1P teardown must revert RootTask::calc cleanly");
+
+        // 1P with 2 controllers ALREADY linked -> immediate 2P toggle with ZERO applet launch!
+        twoLinked = true;
+        const auto instantJoin = coop.ToggleWorldMapCoop(false, runApplet);
+        Require(appletCalls == 2 && !instantJoin.LaunchedApplet && instantJoin.Changed &&
+                    instantJoin.CoopActiveAfter && coop.WorldMapCoopSelected(),
+                "World Map 1P -> 2P with 2 controllers already linked must skip redundant applet");
+
+        // Returning to Title Mode Select clears session WorldMapCoopSelected cleanly!
+        coop.NotifyTitleModeSelectVisible();
+        Require(!coop.WorldMapCoopSelected() && !coop.Enabled(),
+                "NotifyTitleModeSelectVisible must clear WorldMapCoopSelected so Solo Play stays 1P");
+
+        // Settings-enabled 2P -> World Map Pause toggle off must clear Settings & request SyncSettingsOff!
+        coop.SetEnabled(true);
+        Require(coop.SettingsEnabled() && coop.Enabled(), "Settings-enabled co-op active");
+        const auto leaveSettings = coop.ToggleWorldMapCoop(true, runApplet);
+        Require(leaveSettings.Changed && !leaveSettings.CoopActiveAfter &&
+                    leaveSettings.SyncSettingsOff && !coop.SettingsEnabled() && !coop.Enabled(),
+                "Leaving Settings-enabled co-op from World Map Pause must sync coop_enabled=0");
+    }
 }
 
 class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {

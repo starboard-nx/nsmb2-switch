@@ -15,6 +15,9 @@
 //   - WorldMapHud: native CourseSelect_00 P_MapBace overview strip + compact (-) hint.
 //   - WorldMapFullView: full real 3DS CourseSelect_00 world graph via ScreenRegion
 //     with golden cursor ring + D-Pad/A/B controller travel & 1:1 touch mapping.
+//   - WorldMapPause: authentic NSMB2 3DS yellow-striped companion bar docked
+//     directly beneath CommonWindowA Pause for 1P Solo <-> 2P Co-op toggle on
+//     the same save file using NSMB2's real .bclim button & Mario/Luigi art.
 //   - CourseHud: bigger/tighter Star Coin empty rings (and 2P collected Star Coins),
 //     silky-smooth 256x256 supersampled SDF circular Reserve Item medallion in
 //     Bottom-Right with [-] Switch badge + Minus (-) player-driven pass-through
@@ -37,6 +40,13 @@ enum class Nsmb2OverlayMode : uint8_t {
     WorldMapHud = 3U,        // Native CourseSelect_00 overview strip + (-) badge
     WorldMapFullView = 4U,   // Full real 3DS CourseSelect_00 world graph on Minus (-)
     CourseHud = 5U,          // Star Coin slots + smooth Reserve Item medallion + [-] drop + 2P Bubble
+    WorldMapPause = 6U,      // Authentic 3DS 1P <-> 2P Co-op bar docked under World Map Pause
+};
+
+struct Nsmb2WorldMapPauseCoopLayout {
+    StarboardCtr::TitleOverlayRect PauseCardRect{};
+    StarboardCtr::TitleOverlayRect OuterBarRect{};
+    StarboardCtr::TitleOverlayRect PillRect{};
 };
 
 struct Nsmb2StarCoinSlotRect {
@@ -195,6 +205,59 @@ class Nsmb2NsmbudOverlay {
         return {(canvasWidth - mapW) * 0.5F, (canvasHeight - mapH) * 0.45F, mapW, mapH};
     }
 
+    // Exact screen geometry for NSMB2's CommonWindowA Pause card (matching
+    // kNsmb2PauseMenuLayout + CardSpec [15..305, 15..219] = 290x204) and the
+    // authentic 3DS 1P <-> 2P Co-op toggle bar docked seamlessly beneath it.
+    [[nodiscard]] static constexpr Nsmb2WorldMapPauseCoopLayout ComputeWorldMapPauseCoopLayout(
+        float canvasWidth, float canvasHeight) noexcept {
+        Nsmb2WorldMapPauseCoopLayout out{};
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return out;
+        }
+        constexpr float kLogicalW = 290.0F;
+        constexpr float kLogicalH = 204.0F;
+        constexpr float kHeightFrac = 0.48F;
+        constexpr float kVerticalBias = 0.72F;
+        // tt_WhiteButtonB_L/C_00.bclim includes ~12px transparent outer margin
+        // around its rounded pill caps, so 0.945 * cardW yields a visible pill
+        // closely matching Continue / Quick Save / Quit directly above.
+        constexpr float kBtnWidthFrac = 0.945F;
+
+        float cardH = canvasHeight * kHeightFrac;
+        float cardW = cardH * (kLogicalW / kLogicalH);
+        const float maxW = canvasWidth - 2.0F * canvasHeight * 0.04F;
+        if (cardW > maxW && maxW > 1.0F) {
+            cardW = maxW;
+            cardH = cardW * (kLogicalH / kLogicalW);
+        }
+        const float vMargin = canvasHeight * 0.032F;
+        const float availY = (canvasHeight - cardH - 2.0F * vMargin) > 0.0F
+            ? (canvasHeight - cardH - 2.0F * vMargin) : 0.0F;
+        const float cardX = (canvasWidth - cardW) * 0.5F;
+        const float cardY = vMargin + availY * kVerticalBias;
+        out.PauseCardRect = {cardX, cardY, cardW, cardH};
+
+        const float s = canvasHeight / 720.0F;
+        const float gap = 11.0F * s;
+        const float barH = cardH * (46.0F / kLogicalH);
+        const float barY = cardY + cardH + gap;
+        // Align outer width pixel-for-pixel with CommonWindowA (cardX..cardX+cardW).
+        out.OuterBarRect = {cardX, barY, cardW, barH};
+
+        const float pillW = cardW * kBtnWidthFrac;
+        const float pillH = barH * 0.84F;
+        // Offset pill slightly downward (+5.5% of barH) to compensate for the drop
+        // shadow baked into the bottom ~12% of tt_WhiteButtonB_L/C_00.bclim, giving
+        // symmetric top and bottom yellow striped margins around the visible white pill.
+        out.PillRect = {
+            cardX + (cardW - pillW) * 0.5F,
+            barY + (barH - pillH) * 0.5F + barH * 0.055F,
+            pillW,
+            pillH,
+        };
+        return out;
+    }
+
     // Determines active overlay mode strictly from live guest snapshot + probes.
     // All game menus (Title Mode Select, Mario Select, File Select, Options,
     // World Map Pause, Course Pause, Dialogs) use NSMB2's REAL 3DS UI via AutoModal!
@@ -229,18 +292,35 @@ class Nsmb2NsmbudOverlay {
                 return Nsmb2OverlayMode::None;
             }
 
-            // World Map: let real 3DS CommonWindowA Pause & Dialogs render via AutoModal
-            // (return None); otherwise show clean native CourseSelect_00 overview strip
-            // or full 3DS CourseSelect_00 world graph on Minus (-)!
-            if (snap.Scene == Nsmb2SceneId::CourseSelect && !input.LowerScreenShown &&
-                !input.HideHud && !IsPanelVisible(snap.CommonWindowState)) {
-                if (snap.TopWipeActive || snap.BottomWipeActive ||
-                    IsPanelVisible(snap.CoursePauseTopState) ||
-                    input.UpperFadeAlpha >= 0.05F) {
-                    return Nsmb2OverlayMode::CutsceneClean;
+            // World Map:
+            //   - World Map Pause main menu (CommonWindowA Menu2/Menu3/Menu4 with
+            //     PauseTop_00 visible and AutoModal live) -> WorldMapPause so our
+            //     authentic 3DS 1P <-> 2P Co-op bar docks cleanly beneath CommonWindowA
+            //     (never on Save/Quit/StarCoin confirmation or Saving wait dialogs!).
+            //   - Other CommonWindowA dialogs -> return None (real 3DS AutoModal only).
+            //   - Otherwise show clean native CourseSelect_00 overview strip or full
+            //     3DS CourseSelect_00 world graph on Minus (-)!
+            if (snap.Scene == Nsmb2SceneId::CourseSelect) {
+                const bool worldMapPauseMenu =
+                    input.LowerScreenShown && !input.HideHud &&
+                    IsPanelVisible(snap.CoursePauseTopState) &&
+                    (snap.CommonWindowState == Nsmb2PanelLifecycle::Active ||
+                     snap.CommonWindowState == Nsmb2PanelLifecycle::Opening) &&
+                    snap.CommonWindowLayoutType <= 2U &&
+                    !snap.CommonWindowWaitSpinner;
+                if (worldMapPauseMenu) {
+                    return Nsmb2OverlayMode::WorldMapPause;
                 }
-                return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
-                                        : Nsmb2OverlayMode::WorldMapHud;
+                if (!input.LowerScreenShown && !input.HideHud &&
+                    !IsPanelVisible(snap.CommonWindowState)) {
+                    if (snap.TopWipeActive || snap.BottomWipeActive ||
+                        IsPanelVisible(snap.CoursePauseTopState) ||
+                        input.UpperFadeAlpha >= 0.05F) {
+                        return Nsmb2OverlayMode::CutsceneClean;
+                    }
+                    return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
+                                            : Nsmb2OverlayMode::WorldMapHud;
+                }
             }
 
             // In-Course:
@@ -294,6 +374,15 @@ class Nsmb2NsmbudOverlay {
     void Draw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void Shutdown() noexcept;
 
+    void SetCoopActiveForDisplay(bool coopActive) noexcept { mCoopActiveForDisplay = coopActive; }
+    [[nodiscard]] bool CoopActiveForDisplay() const noexcept { return mCoopActiveForDisplay; }
+    [[nodiscard]] bool ConsumeCoopToggleRequested() noexcept {
+        const bool requested = mCoopToggleRequested;
+        mCoopToggleRequested = false;
+        return requested;
+    }
+    void NotifyCoopToggleFlash(double seconds) noexcept { mCoopToggleFlashAt = seconds; }
+
     // Inspection accessors for host unit tests.
     [[nodiscard]] Nsmb2OverlayMode Mode() const noexcept { return mMode; }
     [[nodiscard]] bool Is2PCourse() const noexcept { return mIs2PCourse; }
@@ -307,6 +396,7 @@ class Nsmb2NsmbudOverlay {
     void DrawCourseHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapFullView(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
+    void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
 
     [[nodiscard]] bool IsWorldUnlocked(uint8_t worldId) const noexcept {
         if (worldId >= 9U) {
@@ -340,12 +430,17 @@ class Nsmb2NsmbudOverlay {
     std::array<bool, 3> mCollected = {false, false, false};
     bool mFullWorldMapOpen = false;
     uint8_t mWorldMapCursor = 0U;
+    bool mCoopActiveForDisplay = false;
+    bool mCoopToggleRequested = false;
+    bool mPrevPointerDown = false;
+    double mCoopToggleFlashAt = -10.0;
 
     float mLastCanvasW = 1280.0F;
     float mLastCanvasH = 720.0F;
 
     // Minimal texture set: native empty/gold Star Coins, native Bubble icon,
-    // and 256x256 supersampled SDF Reserve Item medallion ring.
+    // 256x256 supersampled SDF Reserve Item medallion ring, and authentic NSMB2
+    // 3DS Pause button/cursor/character textures for World Map 1P <-> 2P toggle.
     bool mAssetsLoaded = false;
     bool mSkipAssetLoadForTest = false;
     uint64_t mAssetGeneration = 0ULL;
@@ -353,6 +448,14 @@ class Nsmb2NsmbudOverlay {
     uint32_t mTexStarCoinGold = 0U;
     uint32_t mTexBubbleIcon = 0U;
     uint32_t mTexReserveRing = 0U;
+    uint32_t mTexPauseYellowBar = 0U;
+    uint32_t mTexPauseBtnLeft = 0U;
+    uint32_t mTexPauseBtnCenter = 0U;
+    uint32_t mTexSelectCursorCorner = 0U;
+    uint32_t mTexCoopMarioLuigi = 0U;
+    uint32_t mTexCoopMarioSolo = 0U;
+    float mMarioLuigiAspect = 1.0F;
+    float mMarioSoloAspect = 0.80F;
 
     std::string_view mLangOverride{};
 };

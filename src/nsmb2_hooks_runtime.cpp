@@ -377,7 +377,32 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
         (void)Nsmb2CutsceneSkipTrigger(nullptr);
     }
 
-    const auto res = NsmbudOverlay().HandleInput(input, snap);
+    NsmbudOverlay().SetCoopActiveForDisplay(
+        CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive));
+    auto res = NsmbudOverlay().HandleInput(input, snap);
+    if (NsmbudOverlay().ConsumeCoopToggleRequested()) {
+        const auto toggle = CoopHooks().ToggleWorldMapCoop(
+            snap.Valid && snap.NetCoopActive,
+            []() noexcept { return LaunchSwitchCoopControllerApplet(); });
+        SyncNsmb2CoopExtraPorts();
+        NsmbudOverlay().SetCoopActiveForDisplay(toggle.CoopActiveAfter);
+        if (toggle.Changed) {
+            NsmbudOverlay().NotifyCoopToggleFlash(input.Seconds);
+            res.SoundEffect = StarboardCtr::UiSfxEvent::Confirm;
+            if (toggle.SyncSettingsOff) {
+                res.SettingKey = "coop_enabled";
+                res.SettingValue = 0;
+            }
+        } else {
+            res.SoundEffect = StarboardCtr::UiSfxEvent::Cancel;
+        }
+        if (toggle.LaunchedApplet) {
+            res.HoldsGuest = true;
+            res.SwallowButtons = 0xFFFFFFFFU;
+            res.SwallowSticks = true;
+            res.SwallowPointer = true;
+        }
+    }
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
     const bool zrHeld = !input.Blocked && !input.SettingsMenuOpen &&
                         (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::R |

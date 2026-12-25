@@ -311,6 +311,9 @@ struct Nsmb2UiGuestSnapshot {
     // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
     Nsmb2PanelLifecycle CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
 
+    // Live dNetGameMgr::mState == 50 (2P Co-op active in guest RAM).
+    bool NetCoopActive = false;
+
     // Live Reserve Item state from GameInfo (+0x93 P1, +0x94 P2; 9 = None).
     bool ReserveItemValid = false;
     uint8_t ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
@@ -653,6 +656,7 @@ template <typename Memory>
             memory.Read32(netPtr + Nsmb2UiOffsets::kNetMgrStateOffset, &netState)) {
             netMgrReadable = true;
             netCoopActive = (netState == Nsmb2UiOffsets::kNetStateCoopActive);
+            snap.NetCoopActive = netCoopActive;
         }
     }
 
