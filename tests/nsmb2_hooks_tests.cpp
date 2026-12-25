@@ -1,5 +1,6 @@
 #include "nsmb2_build_signatures.h"
 #include "nsmb2_runtime_hooks.h"
+#include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
 
 #include <array>
@@ -311,10 +312,19 @@ void TestProfileAndLayoutBounds() {
     Require(profile.ZlZrAsShoulders, "Old3DS title should map ZL/ZR to L/R");
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
+    Require(profile.OverlayModalDarkRim,
+            "modals must use dark rim so black fades and native metal bezels never show an orange frame");
     Require(profile.UpperHudRegionCount == 10U, "profile should register 10 verified UpperHudRegions");
-    Require(profile.LowerHudRegionCount == 7U, "profile should register 7 verified LowerHudRegions");
+    Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
+            "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
+    Require(profile.LowerHudRegionCount == 6U,
+            "profile should register 6 verified LowerHudRegions (transparent Star Coin slots use NativeOverlay)");
+    Require(profile.LowerDrawProbeCount == 2U,
+            "profile should register 2 LowerDrawProbes (collected Star Coins + 1P Score gate)");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
+    Require(profile.LowerAutoModeRules[0].EnterStreak == 1U,
+            "Rule 0 blank-screen suppression must trigger immediately on fade-to-black");
 
     for (uint8_t i = 0U; i < profile.UpperHudRegionCount; ++i) {
         Require(profile.UpperHudRegions[i].Valid(), "every UpperHudRegion must be valid");
@@ -397,38 +407,12 @@ void TestProfileAndLayoutBounds() {
             "StarCoin_00 slot 0 (Coin Rush 1P) must match LowerHudRegion 4 (Star Coins CoinRush)");
     Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, true) == 5,
             "PlaySceneInfoMeter T_ScoreNumber_00 must match LowerHudRegion 5 (Score digits)");
-    // Empty Star Coin slots are baked into the 320x240 P_Back_00 backdrop (512x256).
-    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true) == 6,
-            "PlaySceneInfoMeter P_Back_00 backdrop must match LowerHudRegion 6 (empty Star Coin slots)");
-    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, false) == -1,
-            "Star Coin slot backdrop lift must stay gated on in-course HUD presence");
-    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 256U, 256U}, true) == -1,
-            "non-InfoMeter full-screen backdrops must never match the Star Coin slot region");
-    {
-        const auto& slots = profile.LowerHudRegions[6];
-        const auto& coins = profile.LowerHudRegions[3];
-        Require(slots.ClipToSourceRegion && slots.HasClipRect() && slots.ClipLeft <= 25.0F &&
-                    slots.ClipRight >= 167.0F && slots.ClipTop <= 99.0F && slots.ClipBottom >= 139.0F,
-                "Star Coin slot clip must cover all three 40x40 slots");
-        Require(!slots.YieldToUpperUi && !slots.CountsForHudPresence && slots.RequireHudPresence,
-                "Star Coin slot backdrop must not yield on its full-screen Src rect or count as presence");
-        Require(slots.RequireMatchedRegionMask == static_cast<uint8_t>(1U << 5U) &&
-                    profile.LowerHudRegions[5].SrcTop - 2.5F > 145.0F,
-                "Star Coin slot backdrop must require 1P Score digits (absent in Coin Rush, whose slots sit at y=165)");
-        // 2P Co-op N_ItemSetP_00 is scaled 0.70x (W_Item_00 halves ~81x59), so it
-        // must never establish HUD presence (its slots at x 110/160/210 would leak).
-        Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false) == -1,
-                "2P 0.70x Reserve Item frame must not satisfy the Region 0 presence anchor");
-        Require(slots.AnchorX == coins.AnchorX && slots.AnchorY == coins.AnchorY &&
-                    slots.TargetX == coins.TargetX && slots.TargetY == coins.TargetY &&
-                    slots.Scale == coins.Scale && slots.WideSide == coins.WideSide,
-                "collected Star Coins must land exactly inside the lifted empty slots");
-        const float slotTop = slots.TargetY + (slots.ClipTop - slots.AnchorY) * slots.Scale;
-        const float slotLeft = slots.TargetX + (slots.ClipLeft - slots.AnchorX) * slots.Scale;
-        const auto& timer = profile.UpperHudRegions[1];
-        Require(slotTop >= timer.TargetY + 14.0F && slotLeft > 340.0F && slotLeft < 352.0F,
-                "Star Coin slots must sit right-aligned directly beneath the Timer without overlap");
-    }
+    // Full-screen opaque PlaySceneInfoMeter P_Back_00 backdrop must NOT be lifted
+    // (empty Star Coin slots are drawn transparently by Nsmb2StarCoinSlotsOverlay).
+    Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true) == -1,
+            "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
+    Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, false) == -1,
+            "2P 0.70x Reserve Item frame must not satisfy the Region 0 presence anchor");
     // Non-gameplay CourseSelect_00 64x64 world bubble shadow must NOT trigger Region 0.
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false) == -1,
             "CourseSelect_00 64x64 P_IconShadow must not match ReserveItem presence");
@@ -822,13 +806,168 @@ void TestRuntimeTileCullHook() {
     }
 }
 
+class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
+  public:
+    float W = 1920.0F;
+    float H = 1080.0F;
+    int Circles = 0;
+    int Strokes = 0;
+    int Images = 0;
+
+    float Width() const noexcept override { return W; }
+    float Height() const noexcept override { return H; }
+    void FillRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float) override {}
+    void StrokeRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float, float) override {}
+    void FillCircle(float, float, float, uint32_t) override { ++Circles; }
+    void StrokeCircle(float, float, float, uint32_t, float) override { ++Strokes; }
+    void FillTriangle(float, float, float, float, float, float, uint32_t) override {}
+    StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float, std::string_view) override {
+        return {};
+    }
+    void Text(StarboardCtr::TitleOverlayFont, float, float, float, uint32_t, std::string_view, float) override {}
+    void Image(uint32_t, const StarboardCtr::TitleOverlayRect&, float, float, float, float, uint32_t) override {
+        ++Images;
+    }
+    void ButtonGlyph(uint32_t, float, float, float, float) override {}
+    void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion&) override {}
+};
+
+void TestStarCoinSlotsOverlayAndDecoders() {
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    Require(hooks.NativeOverlay.Enabled() && !hooks.NativeOverlay.NeedsLowerScreen,
+            "NSMB2 must wire transparent Star Coin slot NativeOverlay without needing lower screen");
+
+    // Verify 1080p and 720p slot alignment matches LowerHudRegion 3 (collected Star Coins)
+    // directly beneath the Timer at top-right without overlap.
+    const auto s0 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(0U, 1920.0F, 1080.0F);
+    const auto s1 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(1U, 1920.0F, 1080.0F);
+    const auto s2 = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(2U, 1920.0F, 1080.0F);
+    Require(s0.Diameter > 53.0F && s0.Diameter < 55.0F,
+            "1080p Star Coin slot diameter must match 40*0.30*4.5 = 54 px");
+    Require(s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX &&
+                s2.CenterX + s2.Diameter * 0.5F < 1900.0F,
+            "Star Coin slots must order left-to-right cleanly inside top-right edge");
+    Require(s0.CenterY - s0.Diameter * 0.5F >= 106.0F,
+            "Star Coin slots must sit cleanly below top-right Timer (bottom ~90 px at 1080p)");
+    const auto s0h = Nsmb2StarCoinSlotsOverlay::ComputeSlotGeometry(0U, 1280.0F, 720.0F);
+    Require(s0h.Diameter > 35.0F && s0h.Diameter < 37.0F,
+            "720p Star Coin slot diameter must match 40*0.30*3.0 = 36 px");
+
+    // Verify visibility gating and per-slot collection hiding.
+    Nsmb2StarCoinSlotsOverlay overlay;
+    StarboardCtr::TitleOverlayInput in{};
+    in.LowerHudPresent = true;
+    in.LowerMarks[0] = {Nsmb2StarCoinSlotsOverlay::kProbeScore1P, 31.7F, 169.0F, 165.4F, 195.6F};
+    in.LowerMarkCount = 1U;
+    (void)overlay.HandleInput(in);
+    Require(overlay.Visible(), "uncollected 1P course must show all 3 empty Star Coin slots");
+    {
+        RecordingCanvas canvas;
+        overlay.Draw(canvas, 0.0);
+        Require(canvas.Circles == 3 && canvas.Strokes == 3,
+                "3 uncollected slots should draw 3 subtle circles + fallback rings when no RomFS");
+    }
+
+    // Collect slot 1 (middle Star Coin at lower X=96): only slots 0 and 2 remain drawn.
+    in.LowerMarks[1] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 76.0F, 99.0F, 116.0F, 139.0F};
+    in.LowerMarkCount = 2U;
+    (void)overlay.HandleInput(in);
+    Require(overlay.Visible() && !overlay.Collected()[0] && overlay.Collected()[1] && !overlay.Collected()[2],
+            "collecting middle Star Coin must mark slot 1 collected");
+    {
+        RecordingCanvas canvas;
+        overlay.Draw(canvas, 0.0);
+        Require(canvas.Circles == 2 && canvas.Strokes == 2,
+                "only the 2 uncollected slots should draw");
+    }
+
+    // All 3 collected -> overlay hides completely.
+    in.LowerMarks[2] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 25.0F, 99.0F, 65.0F, 139.0F};
+    in.LowerMarks[3] = {Nsmb2StarCoinSlotsOverlay::kProbeStarCoin, 127.0F, 99.0F, 167.0F, 139.0F};
+    in.LowerMarkCount = 4U;
+    (void)overlay.HandleInput(in);
+    Require(!overlay.Visible(), "collecting all 3 Star Coins must hide empty slot overlay");
+
+    // Coin Rush (no 1P Score mark), Pause (LowerScreenShown), Fade, and HideHud all hide.
+    in.LowerMarkCount = 0U;
+    (void)overlay.HandleInput(in);
+    Require(!overlay.Visible(), "absent 1P Score mark (Coin Rush) must hide 1P Star Coin slots");
+    in.LowerMarks[0] = {Nsmb2StarCoinSlotsOverlay::kProbeScore1P, 31.7F, 169.0F, 165.4F, 195.6F};
+    in.LowerMarkCount = 1U;
+    in.LowerScreenShown = true;
+    (void)overlay.HandleInput(in);
+    Require(!overlay.Visible(), "LowerScreenShown (Pause/Modal) must hide Star Coin slots");
+    in.LowerScreenShown = false;
+    in.UpperFadeAlpha = 0.5F;
+    (void)overlay.HandleInput(in);
+    Require(!overlay.Visible(), "UpperFadeAlpha must hide Star Coin slots during transitions");
+
+    // Verify synthetic darc + CLIM LA4 decoding (8x8 Morton tile).
+    std::vector<uint8_t> clim(64U + 0x28U, 0U);
+    clim[0] = 0xF8U; // Morton pixel (0,0) -> outY = 7, outX = 0: L=255, A=136
+    const size_t f = 64U;
+    std::memcpy(clim.data() + f, "CLIM", 4U);
+    clim[f + 4U] = 0xFFU;
+    clim[f + 5U] = 0xFEU;
+    std::memcpy(clim.data() + f + 0x14U, "imag", 4U);
+    clim[f + 0x1CU] = 8U; // width
+    clim[f + 0x1EU] = 8U; // height
+    clim[f + 0x20U] = 2U; // LA4
+    const auto decoded = DecodeNsmb2ClimLa4(clim);
+    Require(decoded.has_value() && decoded->Width == 8U && decoded->Height == 8U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 0U] == 255U &&
+                decoded->Rgba8[(7U * 8U + 0U) * 4U + 3U] == 136U,
+            "DecodeNsmb2ClimLa4 must decode Morton LA4 with bottom-up CLIM Y-flip");
+
+    // Wrap that CLIM in a minimal valid 2-entry darc (root + "icon.bclim").
+    const std::string_view fname = "icon.bclim";
+    std::vector<uint8_t> darc;
+    const uint32_t tableOff = 0x1CU;
+    const uint32_t namesOff = tableOff + 2U * 12U;
+    const uint32_t nameBytes = 2U + static_cast<uint32_t>((fname.size() + 1U) * 2U);
+    const uint32_t dataOff = (namesOff + nameBytes + 3U) & ~3U;
+    darc.resize(dataOff + clim.size(), 0U);
+    std::memcpy(darc.data(), "darc", 4U);
+    darc[4] = 0xFFU;
+    darc[5] = 0xFEU;
+    darc[0x10] = static_cast<uint8_t>(tableOff);
+    const uint32_t tableLen = dataOff - tableOff;
+    darc[0x14] = static_cast<uint8_t>(tableLen);
+    // Entry 0 (root dir): flags=0x01000000, count=2
+    darc[tableOff + 3U] = 0x01U;
+    darc[tableOff + 8U] = 2U;
+    // Entry 1 (file): nameRel=2, dataOff, dataLen
+    darc[tableOff + 12U] = 2U;
+    darc[tableOff + 16U] = static_cast<uint8_t>(dataOff);
+    darc[tableOff + 20U] = static_cast<uint8_t>(clim.size());
+    for (size_t i = 0U; i < fname.size(); ++i) {
+        darc[namesOff + 2U + i * 2U] = static_cast<uint8_t>(fname[i]);
+    }
+    std::memcpy(darc.data() + dataOff, clim.data(), clim.size());
+    const auto found = FindNsmb2DarcFile(darc, fname);
+    Require(found.has_value() && found->size() == clim.size() &&
+                std::memcmp(found->data(), clim.data(), clim.size()) == 0,
+            "FindNsmb2DarcFile must locate named file inside uncompressed darc archive");
+    Require(!FindNsmb2DarcFile(darc, "missing.bclim").has_value(),
+            "FindNsmb2DarcFile must return nullopt for absent files");
+    overlay.Shutdown();
+}
+
 } // namespace
+
+namespace StarboardCtr {
+uint32_t RegisterTitleOverlayTexture(uint32_t, std::span<const uint8_t>, uint32_t, uint32_t) { return 0U; }
+uint32_t RegisterTitleOverlayTextureMove(uint32_t, std::vector<uint8_t>&&, uint32_t, uint32_t) { return 0U; }
+void UnregisterTitleOverlayTexture(uint32_t) {}
+std::optional<std::vector<uint8_t>> ReadTitleGameFile(std::string_view) { return std::nullopt; }
+} // namespace StarboardCtr
 
 int main() {
     TestIdentityAndHooks();
     TestBuildSignaturesAllRegions();
     TestProfileAndLayoutBounds();
     TestRuntimeTileCullHook();
+    TestStarCoinSlotsOverlayAndDecoders();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);

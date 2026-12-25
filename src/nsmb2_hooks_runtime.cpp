@@ -1,6 +1,7 @@
 #include "nsmb2_hooks_entry.h"
 
 #include "nsmb2_runtime_hooks.h"
+#include "nsmb2_star_coin_slots.h"
 
 #include <cstdio>
 
@@ -11,6 +12,28 @@ namespace {
 Nsmb2RuntimeHooks& RuntimeHooks() noexcept {
     static Nsmb2RuntimeHooks hooks;
     return hooks;
+}
+
+Nsmb2StarCoinSlotsOverlay& StarCoinSlotsOverlay() noexcept {
+    static Nsmb2StarCoinSlotsOverlay overlay;
+    return overlay;
+}
+
+StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
+    const StarboardCtr::TitleOverlayInput& input) noexcept {
+    return StarCoinSlotsOverlay().HandleInput(input);
+}
+
+void Nsmb2OverlayDraw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept {
+    StarCoinSlotsOverlay().Draw(canvas, seconds);
+}
+
+bool Nsmb2OverlayVisible() noexcept {
+    return StarCoinSlotsOverlay().Visible();
+}
+
+void Nsmb2OverlayShutdown() noexcept {
+    StarCoinSlotsOverlay().Shutdown();
 }
 
 void LogBuildSignature(const Nsmb2RuntimeHooks& hooks) noexcept {
@@ -91,6 +114,16 @@ StarboardCtr::TitleCheatsProvider MakeNsmb2CheatsProvider() noexcept {
     provider.HandlesPc = &Nsmb2CheatsHandlesPc;
     provider.ExecuteHook = &Nsmb2CheatsExecuteHook;
     provider.FormatPerfMetrics = &Nsmb2CheatsFormatPerfMetrics;
+    return provider;
+}
+
+StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept {
+    StarboardCtr::TitleNativeOverlayProvider provider{};
+    provider.HandleInput = &Nsmb2OverlayHandleInput;
+    provider.Draw = &Nsmb2OverlayDraw;
+    provider.Visible = &Nsmb2OverlayVisible;
+    provider.Shutdown = &Nsmb2OverlayShutdown;
+    provider.NeedsLowerScreen = false;
     return provider;
 }
 

@@ -74,7 +74,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.OverlayBaseLayout = {UiOverlayAnchor::Center, 0.54F, 0.025F, 0.020F, 0.58F, false, 0.62F, 0.0F};
     p.OverlayStartOpensModal = false;
     p.OverlayStyledModalChrome = true;
-    p.OverlayModalDarkRim = false;
+    p.OverlayModalDarkRim = true;
     p.OverlayHideTouchCursorHint = true;
     p.OverlayDisableVirtualCursor = true;
     p.ZlZrAsShoulders = true;
@@ -244,6 +244,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 240.0F;
         r.Scale = 0.60F;
         r.WideSide = 1.0F;
+        r.OffscreenSlideMargin = 48.0F;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
     }
@@ -477,50 +478,30 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Region 6: Empty Star/Moon Coin slot silhouettes. NSMB2 never draws the
-    // uncollected slots as separate quads: they are baked into the full-screen
-    // PlaySceneInfoMeter_00 P_Back_00 backdrop (tr_PlaySceneInfoBack1P_00,
-    // 320x240 quad, 512x256 texture). Lift that backdrop scissor-clipped to the
-    // 3 slot circles [24..168, 98..140] (40x40 slots centered (45,119)/(96,119)/(147,119);
-    // tight clip so no pale backdrop margin frames the slots)
-    // with the exact Region 3 anchor/target/scale, so collected coins land
-    // pixel-exactly inside their NSMBUD-style slots under the Timer. Yield is
-    // disabled because the yield test uses the full Src rect (which would always
-    // overlap the Timer); presence gating keeps it off every menu/map screen.
-    // Layout gate: Coin Rush (PlaySceneInfoMeterCoin1P_00, slots at y=165) and
-    // StreetPass Coin Rush reuse the same 320x240 / 512x256 backdrop size but
-    // have no Score pane, so RequireMatchedRegionMask on Region 5 (1P Score
-    // digits) keeps the slot-free [24..168, 98..140] strip from leaking there.
-    // 2P Co-op (slots at x 110/160/210) never reaches this: its 0.70x item box
-    // (~81x59 halves) fails Region 0's >=100x74 presence anchor.
+    // -------------------------------------------------------------------------
+    // Lower-screen draw probes feeding Nsmb2StarCoinSlotsOverlay:
+    //   Probe 0: Collected StarCoin_00 sprites (40x40..50x50) so uncollected
+    //            transparent slots hide cleanly the instant each coin is taken.
+    //   Probe 1: 1P T_ScoreNumber_00 digits (256x512 atlas, 10..140 x 14..32)
+    //            so transparent 1P slots never leak onto Coin Rush or menus.
+    // -------------------------------------------------------------------------
     {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 0.0F;
-        r.SrcTop = 0.0F;
-        r.SrcRight = 320.0F;
-        r.SrcBottom = 240.0F;
-        r.MinDrawWidth = 316.0F;
-        r.MaxDrawWidth = 324.0F;
-        r.MinDrawHeight = 236.0F;
-        r.MaxDrawHeight = 244.0F;
-        r.RequiredTextureWidth = 512U;
-        r.RequiredTextureHeight = 256U;
-        r.ClipToSourceRegion = true;
-        r.ClipLeft = 24.0F;
-        r.ClipTop = 98.0F;
-        r.ClipRight = 168.0F;
-        r.ClipBottom = 140.0F;
-        r.AnchorX = 172.0F;
-        r.AnchorY = 99.0F;
-        r.TargetX = 392.0F;
-        r.TargetY = 24.0F;
-        r.Scale = 0.30F;
-        r.WideSide = 1.0F;
-        r.YieldToUpperUi = false;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = static_cast<uint8_t>(1U << 5U);
-        p.AddLowerHudRegion(r);
+        CtrTitleProfile::LowerDrawProbe starCoinProbe{};
+        starCoinProbe.MinWidth = 36.0F;
+        starCoinProbe.MaxWidth = 54.0F;
+        starCoinProbe.MinHeight = 36.0F;
+        starCoinProbe.MaxHeight = 54.0F;
+        p.AddLowerDrawProbe(starCoinProbe);
+    }
+    {
+        CtrTitleProfile::LowerDrawProbe score1PProbe{};
+        score1PProbe.TextureWidth = 256U;
+        score1PProbe.TextureHeight = 512U;
+        score1PProbe.MinWidth = 10.0F;
+        score1PProbe.MaxWidth = 140.0F;
+        score1PProbe.MinHeight = 14.0F;
+        score1PProbe.MaxHeight = 32.0F;
+        p.AddLowerDrawProbe(score1PProbe);
     }
 
     // -------------------------------------------------------------------------
@@ -528,14 +509,15 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // -------------------------------------------------------------------------
     // Rule 0: Suppress blank / striped backdrop-only bottom screens (Title
     // BgGrassland_00/01 = 2 draws, CoinRushBg_00 = 2, CoinRushResultBG = 1,
-    // NgHome_00 = 1) so the Title screen and transitions stay completely clear.
+    // NgHome_00 = 1) immediately (EnterStreak=1) so black transitions never
+    // leave an empty modal box on screen.
     {
         CtrTitleProfile::LowerScreenAutoModeRule suppress{};
         suppress.Action = LowerScreenAutoAction::SuppressOverlay;
         suppress.MinTexturedDraws = 0U;
         suppress.MaxTexturedDraws = 3U;
         suppress.RequireNoLowerHudMatch = true;
-        suppress.EnterStreak = 3U;
+        suppress.EnterStreak = 1U;
         suppress.ExitStreak = 3U;
         p.AddLowerAutoModeRule(suppress);
     }
@@ -740,6 +722,7 @@ inline void RegisterTitleHooks() noexcept {
     };
     h.Settings = MakeNsmb2SettingsProvider();
     h.Cheats = MakeNsmb2CheatsProvider();
+    h.NativeOverlay = MakeNsmb2NativeOverlayProvider();
     StarboardCtr::SetTitleHooks(h);
 }
 
