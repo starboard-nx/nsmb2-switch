@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <unordered_map>
 
 namespace {
@@ -230,8 +231,14 @@ void TestIdentityAndHooks() {
             "NSMB2 Settings > Reset must keep crisp grade defaults (post_bloom=0, post_ao=0)");
     Require(hooks.UpscaleUnmipmappedWorldTextures,
             "NSMB2 must opt in to async 2D-world smart texture upscaling");
-    Require(hooks.DefaultConfigFiles.empty(),
-            "NSMB2 must NOT hardcode gl_texture_budget_mb=256 so HD texture packs get starboard-ctr's full 512 MiB budget automatically");
+    Require(hooks.GpuScaleForceWorldTextures,
+            "NSMB2 must opt in to Maxwell GPU 2x ScaleForce world & dynamic-atlas upscaling");
+    Require(hooks.InstallGraphicsDefaults != nullptr,
+            "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
+    Require(hooks.DefaultConfigFiles.size() == 1U &&
+                hooks.DefaultConfigFiles[0].Filename == "fxaa" &&
+                hooks.DefaultConfigFiles[0].Contents == "0\n",
+            "NSMB2 DefaultConfigFiles must seed fxaa=0 and must NOT hardcode gl_texture_budget_mb");
     Require(hooks.DspHaptics.size() == 97U,
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
     Require(hooks.DspMusicWaveHashes.size() == 2U,
@@ -1142,6 +1149,86 @@ void TestTitleLogoScaleHook() {
             "TitleLogo pre-hook must stay idempotent and never compound scale across frames");
 }
 
+void TestGraphicsDefaultsAndMigration() {
+    char tmpl[] = "/tmp/nsmb2_v2_mig_XXXXXX";
+    const char* root = mkdtemp(tmpl);
+    Require(root != nullptr, "mkdtemp for NSMB2 v2 migration test");
+    if (root == nullptr) {
+        return;
+    }
+    const std::filesystem::path dir(root);
+    const auto writeFile = [](const std::filesystem::path& p, std::string_view s) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+    const auto readFile = [](const std::filesystem::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+
+    // 1. Legacy Switch SD config (fxaa=1 + stale gl_texture_budget_mb=256):
+    //    migration upgrades fxaa -> 0, removes stale budget cap, writes .nsmb2_v2_1080p.
+    writeFile(dir / "fxaa", "1\n");
+    writeFile(dir / "gl_texture_budget_mb", "256\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "first v2 migration must run when .nsmb2_v2_1080p marker is absent");
+    Require(readFile(dir / "fxaa") == "0\n" &&
+                !std::filesystem::exists(dir / "gl_texture_budget_mb") &&
+                std::filesystem::exists(dir / ".nsmb2_v2_1080p"),
+            "v2 migration must upgrade fxaa=1->0, remove stale gl_texture_budget_mb=256, and write marker");
+
+    // 2. Idempotency: user re-enabling fxaa=1 or setting custom budget AFTER migration
+    //    must survive subsequent boots untouched.
+    writeFile(dir / "fxaa", "1\n");
+    writeFile(dir / "gl_texture_budget_mb", "192\n");
+    Require(!Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "subsequent boot with .nsmb2_v2_1080p marker must be a no-op");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "gl_texture_budget_mb") == "192\n",
+            "v2 marker must prevent re-migrating user edits after migration");
+
+    // 3. Pre-migration SD with custom higher budget (512 MiB) & missing fxaa:
+    //    must seed fxaa=0 while preserving gl_texture_budget_mb=512.
+    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
+    std::filesystem::remove(dir / "fxaa");
+    writeFile(dir / "gl_texture_budget_mb", "512\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "pre-migration dir without marker must run migration");
+    Require(readFile(dir / "fxaa") == "0\n" &&
+                readFile(dir / "gl_texture_budget_mb") == "512\n",
+            "v2 migration must seed missing fxaa=0 and preserve custom 512 MiB budget");
+
+    // 4. Pre-migration SD with custom higher budget (1024 MiB) & fxaa=1:
+    //    must upgrade fxaa=1->0 while preserving gl_texture_budget_mb=1024.
+    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
+    writeFile(dir / "fxaa", "1\n");
+    writeFile(dir / "gl_texture_budget_mb", "1024\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "pre-migration dir with custom 1024 MiB budget must run migration");
+    Require(readFile(dir / "fxaa") == "0\n" &&
+                readFile(dir / "gl_texture_budget_mb") == "1024\n",
+            "v2 migration must preserve custom 1024 MiB budget");
+
+    // 5. Pre-migration SD with stale lower budget (128 MiB) & empty fxaa file:
+    //    must remove stale <=256 MiB budget and set fxaa=0.
+    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
+    writeFile(dir / "fxaa", "");
+    writeFile(dir / "gl_texture_budget_mb", " 128 \n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "pre-migration dir with stale 128 MiB budget must run migration");
+    Require(readFile(dir / "fxaa") == "0\n" &&
+                !std::filesystem::exists(dir / "gl_texture_budget_mb"),
+            "v2 migration must clear stale <=256 MiB budget and normalize empty fxaa to 0");
+
+    // 6. Null / empty dir path safety.
+    Require(!Nsmb2MigrateGraphicsDefaultsInDir(nullptr) &&
+                !Nsmb2MigrateGraphicsDefaultsInDir(""),
+            "null or empty configDir must safely return false");
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1163,6 +1250,7 @@ int main() {
     TestProfileAndLayoutBounds();
     TestRuntimeTileCullHook();
     TestTitleLogoScaleHook();
+    TestGraphicsDefaultsAndMigration();
     TestStarCoinSlotsOverlayAndDecoders();
 
     if (gFailures != 0) {

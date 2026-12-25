@@ -7,8 +7,10 @@
 #include "nsmb2_ui_i18n.h"
 
 #if defined(__SWITCH__)
+#include "fast/backends/gfx_deko3d.h"
 #include "sm3dl_hang_watchdog.h"
 #include "sm3dl_native_hid_edge_capture.h"
+#include "sm3dl_switch_loading_screen.h"
 #include "starboard_hd_rumble.h"
 #include <switch.h>
 #endif
@@ -17,6 +19,9 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <fstream>
+#include <string>
+#include <sys/stat.h>
 
 namespace StarboardTitle {
 
@@ -630,6 +635,81 @@ StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept {
     provider.HiddenUntilPressed = true;
     provider.AccentRgba32 = StarboardCtr::kCutsceneSkipAccentWarmGold;
     return provider;
+}
+
+bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
+    if (configDir == nullptr || configDir[0] == '\0') {
+        return false;
+    }
+    // One-time safe migration for existing Switch SD cards upgrading from prior
+    // defaults (fxaa=1 blur over 2D sprites/tiles and stale <=256 MiB texture
+    // budget caps). Preserves custom >256 MiB budgets and writes a marker so
+    // subsequent user changes in Settings are always respected.
+    const std::string dir(configDir);
+    const std::string markerPath = dir + "/.nsmb2_v2_1080p";
+    struct stat markerSt {};
+    if (stat(markerPath.c_str(), &markerSt) == 0) {
+        return false;
+    }
+    const auto readTrimmed = [](const std::string& path, std::string& out) noexcept -> bool {
+        std::ifstream f(path, std::ios::in | std::ios::binary);
+        if (!f.good()) {
+            return false;
+        }
+        out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        size_t start = 0U;
+        while (start < out.size() && (out[start] == ' ' || out[start] == '\t' ||
+                                      out[start] == '\r' || out[start] == '\n')) {
+            ++start;
+        }
+        if (start > 0U) {
+            out.erase(0U, start);
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' ||
+                                out.back() == ' ' || out.back() == '\t')) {
+            out.pop_back();
+        }
+        return true;
+    };
+    const auto writeAtomic = [](const std::string& path, std::string_view contents) noexcept {
+        std::ofstream f(path, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (f.good()) {
+            f.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+            f.flush();
+        }
+    };
+
+    std::string cur;
+    const std::string fxaaPath = dir + "/fxaa";
+    if (!readTrimmed(fxaaPath, cur) || cur.empty() || cur == "1") {
+        writeAtomic(fxaaPath, "0\n");
+    }
+
+    const std::string budgetPath = dir + "/gl_texture_budget_mb";
+    if (readTrimmed(budgetPath, cur)) {
+        uint64_t megabytes = 0U;
+        size_t digits = 0U;
+        while (digits < cur.size() && cur[digits] >= '0' && cur[digits] <= '9' &&
+               digits < 5U) {
+            megabytes = megabytes * 10U + static_cast<uint64_t>(cur[digits] - '0');
+            ++digits;
+        }
+        if (digits > 0U && megabytes <= 256U) {
+            (void)std::remove(budgetPath.c_str());
+        }
+    }
+
+    writeAtomic(markerPath, "1\n");
+    return true;
+}
+
+void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
+#if defined(__SWITCH__)
+    if (Nsmb2MigrateGraphicsDefaultsInDir("sdmc:/switch/nsmb2/config")) {
+        Sm3dlNativeGame::InvalidateSwitchBootConfigDirIndex();
+        Fast::Deko3d::InvalidateConfigDirIndex();
+    }
+#endif
 }
 
 } // namespace StarboardTitle

@@ -844,6 +844,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     return p;
 }
 
+inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1U> kNsmb2DefaultConfigFiles{{
+    {"fxaa", "0\n"},
+}};
+
 inline void RegisterTitleHooks() noexcept {
     StarboardCtr::TitleHooks h{};
     h.Identity.Slug = "nsmb2";
@@ -904,6 +908,7 @@ inline void RegisterTitleHooks() noexcept {
     h.MenuTheme.TitleDropShadow = true;
 
     h.SelectProfile = &SelectProfile;
+    h.InstallGraphicsDefaults = &Nsmb2InstallGraphicsDefaultsOutOfLine;
     h.EnableRightEyeSkip = false;
     h.EnableWidescreenFrustum = false;
     h.Native60Hz = true;
@@ -917,6 +922,8 @@ inline void RegisterTitleHooks() noexcept {
     h.DefaultPostBloomOff = true;
     h.DefaultPostAoOff = true;
     h.UpscaleUnmipmappedWorldTextures = true;
+    h.GpuScaleForceWorldTextures = true;
+    h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = kNsmb2NsmbudButtonMapLabels;
 

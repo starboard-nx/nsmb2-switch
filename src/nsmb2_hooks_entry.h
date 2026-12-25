@@ -102,4 +102,10 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
+// One-time safe migration of stale Switch SD graphics defaults (.nsmb2_v2_1080p):
+// disables legacy FXAA blur (fxaa=1 -> 0) and removes stale gl_texture_budget_mb
+// files <= 256 MiB so HD texture packs inherit Starboard's full residency budget.
+bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
+void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
+
 } // namespace StarboardTitle

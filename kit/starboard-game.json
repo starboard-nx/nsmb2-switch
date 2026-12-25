@@ -39,7 +39,7 @@
   "default_config": {
     "deko3d_swapchain_images": "3\n",
     "fps60": "0\n",
-    "fxaa": "1\n",
+    "fxaa": "0\n",
     "gpu_raw_copies": "1\n",
     "gx_worker": "1\n",
     "post_ao": "0\n",
