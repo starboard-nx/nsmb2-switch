@@ -9,8 +9,9 @@
 //   - Host frame thread reads the latest lock-free snapshot via
 //     LoadNsmb2UiGuestSnapshot() inside HandleInput() / Draw().
 
+#include "starboard_guest_channel.h"
+
 #include <array>
-#include <atomic>
 #include <cstdint>
 
 namespace StarboardTitle {
@@ -241,7 +242,6 @@ struct Nsmb2SaveSlotSummary {
 
 struct Nsmb2UiGuestSnapshot {
     bool Valid = false;
-    uint32_t Generation = 0U;
     Nsmb2SceneId Scene = Nsmb2SceneId::Unknown;
     Nsmb2SceneId PrevScene = Nsmb2SceneId::Unknown;
 
@@ -772,31 +772,8 @@ template <typename Memory>
     return memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, 1U);
 }
 
-// Lock-free double-buffered snapshot bridge (game thread writer -> host thread reader).
-class Nsmb2UiGuestBridge {
-  public:
-    void Publish(Nsmb2UiGuestSnapshot snap) noexcept {
-        const uint32_t nextIdx = 1U - mActiveIndex.load(std::memory_order_relaxed);
-        snap.Generation = mGeneration.load(std::memory_order_relaxed) + 1U;
-        mSlots[nextIdx] = snap;
-        mActiveIndex.store(nextIdx, std::memory_order_release);
-        mGeneration.store(snap.Generation, std::memory_order_release);
-    }
-
-    [[nodiscard]] Nsmb2UiGuestSnapshot Load() const noexcept {
-        const uint32_t idx = mActiveIndex.load(std::memory_order_acquire);
-        return mSlots[idx];
-    }
-
-    void Reset() noexcept {
-        Publish(Nsmb2UiGuestSnapshot{});
-    }
-
-  private:
-    std::array<Nsmb2UiGuestSnapshot, 2> mSlots{};
-    std::atomic<uint32_t> mActiveIndex{0U};
-    std::atomic<uint32_t> mGeneration{0U};
-};
+// Lock-free tear-free double-buffered snapshot channel (game thread writer -> host thread reader).
+using Nsmb2UiGuestBridge = StarboardCtr::DoubleBufferedSnapshotChannel<Nsmb2UiGuestSnapshot>;
 
 [[nodiscard]] inline Nsmb2UiGuestBridge& SharedNsmb2UiGuestBridge() noexcept {
     static Nsmb2UiGuestBridge bridge{};
@@ -804,7 +781,7 @@ class Nsmb2UiGuestBridge {
 }
 
 inline void PublishNsmb2UiGuestSnapshot(const Nsmb2UiGuestSnapshot& snap) noexcept {
-    SharedNsmb2UiGuestBridge().Publish(snap);
+    (void)SharedNsmb2UiGuestBridge().Publish(snap);
 }
 
 [[nodiscard]] inline Nsmb2UiGuestSnapshot LoadNsmb2UiGuestSnapshot() noexcept {

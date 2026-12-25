@@ -3,19 +3,15 @@
 // Localized Settings UI strings for New Super Mario Bros. 2 (pure ASCII UTF-8
 // escapes so source files stay strictly 7-bit ASCII).
 
-#include <cstddef>
+#include "starboard_title_ui_i18n.h"
+
 #include <string_view>
 
 namespace StarboardTitle {
 
 namespace detail {
 
-struct Nsmb2UiPair {
-    std::string_view Key;
-    const char* Value;
-};
-
-constexpr Nsmb2UiPair kNsmb2Ui_de[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_de[] = {
     {"Two-player co-op", "2-Spieler-Koop"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Mario & Luigi Sofa-Koop (L+R oder SL+SR auf Controller 2 dr\xC3\xBC""cken)"},
@@ -31,7 +27,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_de[] = {
     {"Select (- World Map)", "Select (- Weltkarte)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_fr[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
     {"Two-player co-op", "Coop \xC3\xA0 2 joueurs"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Coop locale Mario & Luigi (L+R ou SL+SR sur la manette 2)"},
@@ -47,7 +43,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_fr[] = {
     {"Select (- World Map)", "Select (- Carte du monde)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_es[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
     {"Two-player co-op", "Cooperativo (2 jugadores)"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Cooperativo local Mario y Luigi (pulsa L+R o SL+SR en el mando 2)"},
@@ -63,7 +59,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_es[] = {
     {"Select (- World Map)", "Select (- Mapa del mundo)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_it[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
     {"Two-player co-op", "Cooperativa 2 giocatori"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Co-op locale Mario e Luigi (premi L+R o SL+SR sul controller 2)"},
@@ -79,7 +75,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_it[] = {
     {"Select (- World Map)", "Select (- Mappa del mondo)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_nl[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
     {"Two-player co-op", "Co-op voor 2 spelers"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Lokale co-op Mario & Luigi (druk L+R of SL+SR op controller 2)"},
@@ -95,7 +91,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_nl[] = {
     {"Select (- World Map)", "Select (- Wereldkaart)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_pt[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
     {"Two-player co-op", "Cooperativo (2 jogadores)"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "Co-op local Mario e Luigi (prima L+R ou SL+SR no comando 2)"},
@@ -111,7 +107,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_pt[] = {
     {"Select (- World Map)", "Select (- Mapa do mundo)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_ru[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
     {"Two-player co-op",
      "\xD0\x9A\xD0\xBE\xD0\xBE\xD0\xBF\xD0\xB5\xD1\x80\xD0\xB0\xD1\x82\xD0\xB8\xD0\xB2 \xD0\xBD\xD0\xB0 \xD0\xB4\xD0\xB2\xD0\xBE\xD0\xB8\xD1\x85"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
@@ -133,7 +129,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_ru[] = {
      "Select (- \xD0\x9A\xD0\xB0\xD1\x80\xD1\x82\xD0\xB0 \xD0\xBC\xD0\xB8\xD1\x80\xD0\xB0)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_ja[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
     {"Two-player co-op", "2\xE4\xBA\xBA\xE5\x8D\x94\xE5\x8A\x9B\xE3\x83\x97\xE3\x83\xAC\xE3\x82\xA4"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "\xE3\x83\x9E\xE3\x83\xAA\xE3\x82\xAA\xEF\xBC\x86\xE3\x83\xAB\xE3\x82\xA4\xE3\x83\xBC\xE3\x82\xB8\xE5\x8D\x94\xE5\x8A\x9B\xE3\x83\x97\xE3\x83\xAC\xE3\x82\xA4\xEF\xBC\x88""2P\xE3\x82\xB3\xE3\x83\xB3\xE3\x83\x88\xE3\x83\xAD\xE3\x83\xBC\xE3\x83\xA9\xE3\x83\xBC\xE3\x81\xA7L+R\xE3\x81\xBE\xE3\x81\x9F\xE3\x81\xAFSL+SR\xEF\xBC\x89"},
@@ -156,7 +152,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_ja[] = {
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE3\x83\xAF\xE3\x83\xBC\xE3\x83\xAB\xE3\x83\x89\xE3\x83\x9E\xE3\x83\x83\xE3\x83\x97\xEF\xBC\x89"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_ko[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
     {"Two-player co-op", "2\xEC\x9D\xB8 \xED\x98\x91\xEB\x8F\x99 \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "\xEB\xA7\x88\xEB\xA6\xAC\xEC\x98\xA4 & \xEB\xA3\xA8\xEC\x9D\xB4\xEC\xA7\x80 2\xEC\x9D\xB8 \xED\x98\x91\xEB\x8F\x99 (2P \xEC\xBB\xA8\xED\x8A\xB8\xEB\xA1\xA4\xEB\x9F\xAC\xEC\x97\x90\xEC\x84\x9C L+R \xEB\x98\x90\xEB\x8A\x94 SL+SR)"},
@@ -174,7 +170,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_ko[] = {
     {"Select (- World Map)", "Select (- \xEC\x9B\x94\xEB\x93\x9C \xEB\xA7\xB5)"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_zh_Hans[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
     {"Two-player co-op", "\xE5\x8F\x8C\xE4\xBA\xBA\xE5\x90\x88\xE4\xBD\x9C\xE6\xA8\xA1\xE5\xBC\x8F"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "\xE9\xA9\xAC\xE5\x8A\x9B\xE6\xAC\xA7\xE4\xB8\x8E\xE8\xB7\xAF\xE6\x98\x93\xE5\x90\x89\xE6\x9C\xAC\xE5\x9C\xB0\xE5\x90\x88\xE4\xBD\x9C\xEF\xBC\x88""2P \xE6\x89\x8B\xE6\x9F\x84\xE6\x8C\x89 L+R \xE6\x88\x96 SL+SR \xE5\x8A\xA0\xE5\x85\xA5\xEF\xBC\x89"},
@@ -195,7 +191,7 @@ constexpr Nsmb2UiPair kNsmb2Ui_zh_Hans[] = {
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE4\xB8\x96\xE7\x95\x8C\xE5\x9C\xB0\xE5\x9B\xBE\xEF\xBC\x89"},
 };
 
-constexpr Nsmb2UiPair kNsmb2Ui_zh_Hant[] = {
+inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
     {"Two-player co-op", "\xE9\x9B\x99\xE4\xBA\xBA\xE5\x90\x88\xE4\xBD\x9C\xE6\xA8\xA1\xE5\xBC\x8F"},
     {"Mario & Luigi couch co-op (press L+R or SL+SR on controller 2)",
      "\xE7\x91\xAA\xE5\x88\xA9\xE6\xAD\x90\xE8\x88\x87\xE8\xB7\xAF\xE6\x98\x93\xE5\x90\x89\xE6\x9C\xAC\xE6\xA9\x9F\xE5\x90\x88\xE4\xBD\x9C\xEF\xBC\x88""2P \xE6\x8E\xA7\xE5\x88\xB6\xE5\x99\xA8\xE6\x8C\x89 L+R \xE6\x88\x96 SL+SR \xE5\x8A\xA0\xE5\x85\xA5\xEF\xBC\x89"},
@@ -216,36 +212,28 @@ constexpr Nsmb2UiPair kNsmb2Ui_zh_Hant[] = {
      "Select\xEF\xBC\x88\xEF\xBC\x8D\xE4\xB8\x96\xE7\x95\x8C\xE5\x9C\xB0\xE5\x9C\x96\xEF\xBC\x89"},
 };
 
-template <size_t N>
-[[nodiscard]] constexpr const char* FindNsmb2Ui(const Nsmb2UiPair (&table)[N],
-                                                std::string_view key) noexcept {
-    for (const Nsmb2UiPair& entry : table) {
-        if (entry.Key == key) {
-            return entry.Value;
-        }
-    }
-    return nullptr;
-}
+inline constexpr StarboardCtr::TitleUiLanguageTables kNsmb2UiTables{
+    .De = kNsmb2Ui_de,
+    .Fr = kNsmb2Ui_fr,
+    .Es = kNsmb2Ui_es,
+    .It = kNsmb2Ui_it,
+    .Nl = kNsmb2Ui_nl,
+    .Pt = kNsmb2Ui_pt,
+    .Ru = kNsmb2Ui_ru,
+    .Ja = kNsmb2Ui_ja,
+    .Ko = kNsmb2Ui_ko,
+    .ZhHans = kNsmb2Ui_zh_Hans,
+    .ZhHant = kNsmb2Ui_zh_Hant,
+};
+
+static_assert(StarboardCtr::ValidateTitleUiLanguageTables(kNsmb2UiTables, true),
+              "NSMB2 UI translation tables must be non-empty and free of duplicate keys");
 
 } // namespace detail
 
 [[nodiscard]] inline const char* TranslateNsmb2UiText(std::string_view enText,
                                                       std::string_view langCode) noexcept {
-    if (enText.empty() || langCode.empty() || langCode == "en") {
-        return nullptr;
-    }
-    if (langCode == "de") return detail::FindNsmb2Ui(detail::kNsmb2Ui_de, enText);
-    if (langCode == "fr") return detail::FindNsmb2Ui(detail::kNsmb2Ui_fr, enText);
-    if (langCode == "es") return detail::FindNsmb2Ui(detail::kNsmb2Ui_es, enText);
-    if (langCode == "it") return detail::FindNsmb2Ui(detail::kNsmb2Ui_it, enText);
-    if (langCode == "nl") return detail::FindNsmb2Ui(detail::kNsmb2Ui_nl, enText);
-    if (langCode == "pt") return detail::FindNsmb2Ui(detail::kNsmb2Ui_pt, enText);
-    if (langCode == "ru") return detail::FindNsmb2Ui(detail::kNsmb2Ui_ru, enText);
-    if (langCode == "ja") return detail::FindNsmb2Ui(detail::kNsmb2Ui_ja, enText);
-    if (langCode == "ko") return detail::FindNsmb2Ui(detail::kNsmb2Ui_ko, enText);
-    if (langCode == "zh-Hans") return detail::FindNsmb2Ui(detail::kNsmb2Ui_zh_Hans, enText);
-    if (langCode == "zh-Hant") return detail::FindNsmb2Ui(detail::kNsmb2Ui_zh_Hant, enText);
-    return nullptr;
+    return StarboardCtr::LookupTitleUiText(enText, langCode, detail::kNsmb2UiTables);
 }
 
 } // namespace StarboardTitle
