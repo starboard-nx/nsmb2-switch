@@ -713,6 +713,10 @@ inline void RegisterTitleHooks() noexcept {
     h.ShowDistanceFogSetting = false;
     h.ShowMotionSettings = false;
     h.DefaultDepthPrepassOff = false;
+    // Crisp NSMB2 grade ships without bloom haze or sprite-layer depth AO;
+    // Settings > Reset restores those defaults cleanly.
+    h.DefaultPostBloomOff = true;
+    h.DefaultPostAoOff = true;
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = {
         "A (Jump)", "B (Jump)", "X (Run / Fire)", "Y (Run / Fire)",

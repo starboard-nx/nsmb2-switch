@@ -195,6 +195,8 @@ void TestIdentityAndHooks() {
             "NW4C view matrix uniforms stay off until camera rows are verified");
     Require(!hooks.ShowMotionSettings, "gyro aiming motion settings should be hidden for NSMB2");
     Require(hooks.ShowMiiSettings, "Mii settings should be shown for NSMB2 Coin Rush");
+    Require(hooks.DefaultPostBloomOff && hooks.DefaultPostAoOff,
+            "NSMB2 Settings > Reset must keep crisp grade defaults (post_bloom=0, post_ao=0)");
     Require(hooks.Settings.OnSettingChanged != nullptr,
             "settings change callback should be registered");
 }
