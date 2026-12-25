@@ -23,14 +23,34 @@ std::atomic<bool>& P1ZrHeld() noexcept {
     return held;
 }
 
+std::atomic<bool>& P1ZlHeld() noexcept {
+    static std::atomic<bool> held{false};
+    return held;
+}
+
+std::atomic<bool>& P1CoursePaused() noexcept {
+    static std::atomic<bool> paused{false};
+    return paused;
+}
+
 bool ReadNsmb2P1ZrHeld(void*) noexcept {
     return P1ZrHeld().load(std::memory_order_acquire);
+}
+
+bool ReadNsmb2P1ZlHeld(void*) noexcept {
+    return P1ZlHeld().load(std::memory_order_acquire);
+}
+
+bool ReadNsmb2P1CoursePaused(void*) noexcept {
+    return P1CoursePaused().load(std::memory_order_acquire);
 }
 
 Nsmb2CoopHooks& CoopHooks() noexcept {
     static Nsmb2CoopHooks hooks = [] {
         Nsmb2CoopHooks h;
         h.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
+        h.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
+        h.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
         return h;
     }();
     return hooks;
@@ -83,12 +103,23 @@ Nsmb2NsmbudOverlay& NsmbudOverlay() noexcept {
 
 StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const StarboardCtr::TitleOverlayInput& input) noexcept {
-    const auto res = NsmbudOverlay().HandleInput(input, LoadNsmb2UiGuestSnapshot());
+    const auto snap = LoadNsmb2UiGuestSnapshot();
+    const auto res = NsmbudOverlay().HandleInput(input, snap);
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
     const bool zrHeld = !input.Blocked && !input.SettingsMenuOpen &&
-                        (res.SwallowButtons & StarboardCtr::TitleOverlayButton::R) == 0U &&
+                        (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::R |
+                                               StarboardCtr::TitleOverlayButton::ZR)) == 0U &&
                         (heldButtons & StarboardCtr::TitleOverlayButton::ZR) != 0U;
+    const bool zlHeld = !input.Blocked && !input.SettingsMenuOpen &&
+                        (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::L |
+                                               StarboardCtr::TitleOverlayButton::ZL)) == 0U &&
+                        (heldButtons & StarboardCtr::TitleOverlayButton::ZL) != 0U;
+    const bool coursePaused = input.Blocked || input.SettingsMenuOpen || input.DialogVisible ||
+                              (snap.Valid && (IsPanelVisible(snap.CommonWindowState) ||
+                                              IsPanelVisible(snap.CoursePauseTopState)));
     P1ZrHeld().store(zrHeld, std::memory_order_release);
+    P1ZlHeld().store(zlHeld, std::memory_order_release);
+    P1CoursePaused().store(coursePaused, std::memory_order_release);
     return res;
 }
 
@@ -108,6 +139,8 @@ void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
+    P1ZlHeld().store(false, std::memory_order_release);
+    P1CoursePaused().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
 }
 
@@ -162,6 +195,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
         if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
             OpeningSkipPending().store(false, std::memory_order_release);
         }
+        (void)TryLiftNsmb2PauseBanner(memory, kNsmb2UiAddrsEurV0, snap);
         PublishNsmb2UiGuestSnapshot(snap);
     }
     Nsmb2CoopHooks& coop = CoopHooks();
@@ -177,6 +211,8 @@ void Nsmb2CheatsResetIdleState() noexcept {
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
+    P1ZlHeld().store(false, std::memory_order_release);
+    P1CoursePaused().store(false, std::memory_order_release);
 }
 
 void Nsmb2CheatsNoteStateRestored() noexcept {
@@ -184,6 +220,8 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
+    P1ZlHeld().store(false, std::memory_order_release);
+    P1CoursePaused().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -197,6 +235,8 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
+    P1ZlHeld().store(false, std::memory_order_release);
+    P1CoursePaused().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }

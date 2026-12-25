@@ -59,7 +59,7 @@ void DrawCenteredText(Canvas& canvas, Font font, float size, const Rect& box,
     }
     const auto sz = canvas.MeasureText(font, size, text);
     const float tx = box.X + (box.W - sz.W) * 0.5F;
-    const float ty = box.Y + (box.H - sz.H) * 0.5F;
+    const float ty = box.Y + (box.H - sz.H) * 0.5F - size * 0.16F;
     if (dropShadow) {
         canvas.Text(font, size, tx, ty + std::max(1.0F, 1.5F * s),
                     ScaleAlpha(Rgba(18, 10, 6, 190), static_cast<float>((col >> 24U) & 0xFFU) / 255.0F),
@@ -539,7 +539,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         res.SuppressAutoModal = true;
         res.SwallowSticks = true;
         res.SwallowButtons |= (B::Up | B::Down | B::Left | B::Right |
-                               B::A | B::B | B::Minus | B::L | B::R);
+                               B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR);
 
         if ((pressedButtons & B::B) != 0U) {
             mFullWorldMapOpen = false;
@@ -549,10 +549,10 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             break;
         }
 
-        // Navigate unlocked worlds cleanly with D-Pad / Stick (or L / R).
+        // Navigate unlocked worlds cleanly with D-Pad / Stick / L / R / ZL / ZR.
         const uint32_t navDir = input.Pressed | input.Repeated;
-        const int step = ((navDir & (B::Right | B::Down | B::R)) != 0U) ? 1
-                       : (((navDir & (B::Left | B::Up | B::L)) != 0U) ? -1 : 0);
+        const int step = ((navDir & (B::Right | B::Down | B::R | B::ZR)) != 0U) ? 1
+                       : (((navDir & (B::Left | B::Up | B::L | B::ZL)) != 0U) ? -1 : 0);
         if (step != 0) {
             for (int tries = 1; tries <= 9; ++tries) {
                 const uint8_t cand = static_cast<uint8_t>((static_cast<int>(mWorldMapCursor) + step * tries + 9) % 9);
@@ -861,16 +861,15 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
     }
 }
 
-void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double seconds) noexcept {
+void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float t = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
 
     // 100% native CourseSelect_00 World Map overview widget (P_MapBace):
-    // Keep rectangular (Round = false) so P_MapBace's native grey inset bevel
-    // stays intact on all four sides and corners (Round = true inscribes an
-    // ellipse across the wide strip and slices off the bevel corners).
+    // Keep rectangular (Round = false) and render hairline rim + (-) badge at
+    // full alpha immediately so closing Full World Map never flashes a borderless
+    // frame-0 minimap or smudged badge!
     const auto card = ComputeWorldMapCardLayout(w, h);
     const Rect& m = card.MapScreenRect;
 
@@ -883,17 +882,17 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double seconds) noexcep
     region.Round = false;
     canvas.ScreenRegion(region);
 
-    // Subtle drop shadow + crisp hairline rim hugging the rectangular map widget.
+    // Subtle drop shadow + crisp hairline rim hugging the native map widget.
     canvas.StrokeRect({m.X - 1.0F * s, m.Y + 1.5F * s, m.W + 2.0F * s, m.H + 2.0F * s},
-                      ScaleAlpha(kColShadow, 0.55F * t), 2.0F * s, std::max(2.0F, 3.0F * s));
-    canvas.StrokeRect(m, ScaleAlpha(Rgba(172, 172, 172, 245), t), 2.0F * s, std::max(1.5F, 2.0F * s));
+                      ScaleAlpha(kColShadow, 0.55F), 2.0F * s, std::max(2.0F, 3.0F * s));
+    canvas.StrokeRect(m, Rgba(172, 172, 172, 245), 2.0F * s, std::max(1.5F, 2.0F * s));
 
-    // Compact SM3DL-style (-) Switch badge tucked snugly onto the bottom-left
-    // corner of the rectangular map frame (tapping or pressing (-) opens Full World Map).
-    const float glyphSz = std::max(16.0F, 19.0F * s);
-    const float badgeCx = m.X + 12.0F * s;
-    const float badgeCy = m.Y + m.H - 10.0F * s;
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, glyphSz, s, t);
+    // Compact SM3DL-style (-) Switch button hint placed cleanly just outside the
+    // lower-left corner of the native map widget so zero map pixels are covered.
+    const float glyphSz = std::max(18.0F, 22.0F * s);
+    const float badgeCx = m.X - glyphSz * 0.88F;
+    const float badgeCy = m.Y + m.H - glyphSz * 0.56F;
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, glyphSz, s, 1.0F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
@@ -917,19 +916,21 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
     const Rect panel{(w - panelW) * 0.5F, (h - panelH) * 0.5F, panelW, panelH};
     const float rad = 22.0F * s;
 
-    // 1. Live magnified Course-Line Map cropped strictly inside P_MapBace [16..304, 6..83]
-    //    at exact native aspect ratio so zero 3DS stripes or blurriness appear!
-    const float headerH = 52.0F * s * pop;
+    // 1. Live magnified Course-Line Map cropped strictly inside P_MapBace's grey
+    //    bevel crease [20.5..299.5, 9.5..80.5] at exact native aspect ratio so
+    //    zero outer white corner pixels or 3DS stripes ever appear!
+    const float headerH = 50.0F * s * pop;
     const float mapPadX = 28.0F * s * pop;
-    const float mapTopY = panel.Y + headerH + 12.0F * s * pop;
-    const float mapW = std::min(panelW - mapPadX * 2.0F, 640.0F * s * pop);
-    const float mapH = mapW * (77.0F / 288.0F);
+    const float mapTopY = panel.Y + headerH + 14.0F * s * pop;
+    const float mapW = std::min(panelW - mapPadX * 2.0F, 650.0F * s * pop);
+    const float mapH = mapW * ((kWorldMapSrcBottom - kWorldMapSrcTop) /
+                               (kWorldMapSrcRight - kWorldMapSrcLeft));
     const Rect mapRect{panel.X + (panelW - mapW) * 0.5F, mapTopY, mapW, mapH};
 
     // Soft atmospheric vignette strictly OUTSIDE mapRect (4 strips) so:
     //   - All 4 rounded outer corners of `panel` sit over uniform dimmed backdrop
-    //   - Opaque cream/red `panel` fills paint cleanly over the scrim inside `panel`
-    //   - ZERO scrim pixels ever touch `mapRect`'s ScreenRegion (crisp bright white!)
+    //   - Opaque cream `panel` fills paint cleanly over the scrim inside `panel`
+    //   - ZERO scrim pixels ever touch `mapRect`'s ScreenRegion (crisp native colors!)
     const uint32_t scrim = ScaleAlpha(Rgba(12, 20, 38, 118), t);
     canvas.FillRect({0.0F, 0.0F, w, mapRect.Y}, scrim, 0.0F);
     canvas.FillRect({0.0F, mapRect.Y + mapRect.H, w, h - (mapRect.Y + mapRect.H)}, scrim, 0.0F);
@@ -938,20 +939,21 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
 
     StarboardCtr::TitleOverlayScreenRegion region{};
     region.Target = mapRect;
-    region.SourceLeft = 16.0F;
-    region.SourceTop = 6.0F;
-    region.SourceRight = 304.0F;
-    region.SourceBottom = 83.0F;
+    region.SourceLeft = kWorldMapSrcLeft;
+    region.SourceTop = kWorldMapSrcTop;
+    region.SourceRight = kWorldMapSrcRight;
+    region.SourceBottom = kWorldMapSrcBottom;
     region.Round = false;
     canvas.ScreenRegion(region);
 
-    // 2. Paint NSMBUD cream-and-gold shell AROUND mapRect (keeping mapRect unobstructed!).
+    // 2. Paint cohesive OG NSMB2 warm cream-and-gold window shell AROUND mapRect
+    //    (matching DrawPauseCard / DrawTitleOption; zero modern red header bar!).
     const uint32_t cream = ScaleAlpha(kColCream, t);
-    canvas.StrokeRect({panel.X - 1.5F * s, panel.Y + 1.5F * s, panel.W + 3.0F * s, panel.H + 3.5F * s},
-                      ScaleAlpha(kColShadow, 0.90F * t), rad + 1.5F * s, 9.0F * s);
+    canvas.StrokeRect({panel.X - 1.5F * s, panel.Y + 2.0F * s, panel.W + 3.0F * s, panel.H + 3.5F * s},
+                      ScaleAlpha(kColShadow, 0.86F * t), rad + 1.5F * s, 8.0F * s);
     // Header + strips above/left/right/below mapRect (1px interior overlap prevents subpixel seams).
     const Rect hdr{panel.X, panel.Y, panel.W, headerH};
-    canvas.FillRectCorners(hdr, ScaleAlpha(kColMarioRed, t), rad, C::Top);
+    canvas.FillRectCorners(hdr, cream, rad, C::Top);
     canvas.FillRect({panel.X, hdr.Y + hdr.H - 1.0F * s, panel.W, mapRect.Y - (hdr.Y + hdr.H) + 2.0F * s}, cream, 0.0F);
     canvas.FillRect({panel.X, mapRect.Y - 1.0F * s, mapRect.X - panel.X + 1.0F * s, mapRect.H + 2.0F * s}, cream, 0.0F);
     canvas.FillRect({mapRect.X + mapRect.W - 1.0F * s, mapRect.Y - 1.0F * s,
@@ -961,23 +963,31 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
     const float switcherH = (panel.Y + panel.H - footerH) - lowerY;
     canvas.FillRect({panel.X, lowerY - 1.0F * s, panel.W, switcherH + 3.0F * s}, cream, 0.0F);
     const Rect ftr{panel.X, panel.Y + panel.H - footerH, panel.W, footerH};
-    canvas.FillRectCorners(ftr, ScaleAlpha(Rgba(242, 232, 206, 255), t), rad, C::Bottom);
+    canvas.FillRectCorners(ftr, ScaleAlpha(Rgba(244, 236, 214, 252), t), rad, C::Bottom);
 
-    // Gold trim lines (tight 2px radius hugs square ScreenRegion with zero corner bleed).
-    canvas.FillRect({hdr.X, hdr.Y + hdr.H - 3.0F * s, hdr.W, 3.0F * s},
-                    ScaleAlpha(kColCoinGold, t), 0.0F);
-    canvas.StrokeRect(mapRect, ScaleAlpha(kColCoinGold, 0.96F * t), 2.0F * s, std::max(2.5F, 3.5F * s));
-    canvas.StrokeRect(panel, ScaleAlpha(kColCoinGold, t), rad, std::max(2.5F, 3.8F * s));
+    // Authentic NSMB2 CommonWindowA corners + warm gold trim.
+    if (mTexWinCornerTop != 0U && mTexWinCornerBot != 0U) {
+        const float cs = 28.0F * s;
+        const uint32_t cornerTint = ScaleAlpha(Rgba(248, 220, 118, 235), t);
+        canvas.Image(mTexWinCornerTop, {panel.X, panel.Y, cs, cs}, 0.0F, 0.0F, 1.0F, 1.0F, cornerTint);
+        canvas.Image(mTexWinCornerTop, {panel.X + panel.W - cs, panel.Y, cs, cs}, 1.0F, 0.0F, 0.0F, 1.0F, cornerTint);
+        canvas.Image(mTexWinCornerBot, {panel.X, panel.Y + panel.H - cs, cs, cs}, 0.0F, 0.0F, 1.0F, 1.0F, cornerTint);
+        canvas.Image(mTexWinCornerBot, {panel.X + panel.W - cs, panel.Y + panel.H - cs, cs, cs}, 1.0F, 0.0F, 0.0F, 1.0F, cornerTint);
+    }
+    canvas.FillRect({hdr.X + 26.0F * s, hdr.Y + hdr.H - 2.0F * s, hdr.W - 52.0F * s, 2.0F * s},
+                    ScaleAlpha(Rgba(226, 186, 62, 220), t), 0.0F);
+    canvas.StrokeRect(mapRect, ScaleAlpha(Rgba(172, 172, 172, 245), t), 4.0F * s, std::max(2.0F, 2.5F * s));
+    canvas.StrokeRect(panel, ScaleAlpha(Rgba(226, 186, 62, 242), t), rad, std::max(2.5F, 3.2F * s));
 
-    // Header title: "<Current World> - Course Map".
+    // Header title: "<Current World> - Course Map" in cohesive crimson ink.
     const uint8_t curWorld = (mSnap.Valid && mSnap.ActiveSaveSlot < 3U &&
                               mSnap.SaveSlots[mSnap.ActiveSaveSlot].World < 9U)
         ? mSnap.SaveSlots[mSnap.ActiveSaveSlot].World : 0U;
     std::string hdrTitle = FormatWorldLabel(curWorld, str);
     hdrTitle += " - ";
     hdrTitle += str.CourseMapSuffix;
-    DrawCenteredText(canvas, Font::Title, 26.0F * s, hdr,
-                     ScaleAlpha(kColWhite, t), hdrTitle, true, s);
+    DrawCenteredText(canvas, Font::Title, 25.0F * s, {hdr.X, hdr.Y + 2.0F * s, hdr.W, hdr.H - 2.0F * s},
+                     ScaleAlpha(kColMarioRed, t), hdrTitle, false, s);
 
     // 3. Native NSMBUD 9-World Branching Graph Switcher below the magnified map!
     const float swPadX = 36.0F * s * pop;
@@ -1025,27 +1035,33 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
         AddHitBox(wr, kWorldNodes[i].TouchX, kWorldNodes[i].TouchY);
 
         if (unlocked) {
-            DrawOgButton3Slice(canvas, wr, sel, s * 0.85F, seconds, t,
+            // tt_WhiteButtonB_L/C_00.bclim has built-in transparent outer shadow
+            // padding (~6px H / ~5px V); expand draw rect so the visible card
+            // body matches locked W? tiles in width, height, and vertical center!
+            const float padX = 6.0F * s;
+            const float padY = 5.0F * s;
+            const Rect btnRect{wr.X - padX, wr.Y - padY, wr.W + padX * 2.0F, wr.H + padY * 2.0F};
+            DrawOgButton3Slice(canvas, btnRect, sel, s, seconds, t,
                                sel ? kColWhite : kColPillIdle,
                                mTexWhiteBtnLeft, mTexWhiteBtnCenter,
                                mTexCursorTop, mTexCursorBot,
                                isCurrent ? kColMarioRed : kColCoinGold);
             const float lift = sel ? -2.0F * s : 0.0F;
             if (mTexWorldArt[i] != 0U) {
-                const Rect artRect{wr.X + 6.0F * s, wr.Y + lift + 5.0F * s,
-                                   wr.W - 12.0F * s, (wr.H - 10.0F * s) * 0.52F};
+                const Rect artRect{wr.X + 4.0F * s, wr.Y + lift + 3.0F * s,
+                                   wr.W - 8.0F * s, (wr.H - 6.0F * s) * 0.48F};
                 canvas.Image(mTexWorldArt[i], artRect, 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, t));
             }
-            const Rect lblRect{wr.X + 4.0F * s, wr.Y + lift + wr.H * 0.50F,
-                               wr.W - 8.0F * s, wr.H * 0.48F};
+            const Rect lblRect{wr.X + 4.0F * s, wr.Y + lift + wr.H * 0.48F,
+                               wr.W - 8.0F * s, wr.H * 0.46F};
             DrawCenteredText(canvas, sel ? Font::Title : Font::Text,
-                             (sel ? 16.5F : 16.0F) * s, lblRect,
+                             (sel ? 15.5F : 15.0F) * s, lblRect,
                              ScaleAlpha(sel ? kColMarioRed : kColInk, t),
                              kWorldNodes[i].ShortTag, false, s);
             if (isCurrent) {
-                // Dock Mario badge inside top-left of card so it never touches corner brackets.
-                const float headSz = 19.0F * s;
-                const Rect headRect{wr.X + 5.0F * s, wr.Y + lift + 4.0F * s, headSz, headSz};
+                // Dock Mario badge inside top-left of card well clear of corner brackets.
+                const float headSz = 17.5F * s;
+                const Rect headRect{wr.X + 5.5F * s, wr.Y + lift + 4.0F * s, headSz, headSz};
                 if (mTexMarioHead != 0U) {
                     canvas.Image(mTexMarioHead, headRect, 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, t));
                 } else {
@@ -1057,7 +1073,8 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
             const float lRad = 13.0F * s;
             canvas.FillRect(wr, ScaleAlpha(Rgba(234, 228, 214, 225), t), lRad);
             canvas.StrokeRect(wr, ScaleAlpha(Rgba(188, 180, 166, 210), t), lRad, std::max(1.5F, 2.0F * s));
-            DrawCenteredText(canvas, Font::Text, 16.5F * s, wr,
+            DrawCenteredText(canvas, Font::Text, 16.5F * s,
+                             {wr.X, wr.Y + 2.5F * s, wr.W, wr.H},
                              ScaleAlpha(Rgba(136, 126, 112, 235), t), "W?", false, s);
         }
     }
@@ -1066,7 +1083,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
     const float fcy = ftr.Y + ftr.H * 0.5F;
     const float gSz = 19.0F * s;
     const float fSz = 16.0F * s;
-    float fx = ftr.X + 36.0F * s;
+    float fx = ftr.X + 48.0F * s;
     canvas.ButtonGlyph(B::Left, fx + gSz * 0.52F, fcy, gSz, t);
     fx += gSz * 1.15F;
     fx += DrawSwitchHintPair(canvas, B::Right, str.ChooseWorldHint, fx, fcy, gSz, fSz, kColInk, s, t) + 28.0F * s;
@@ -1096,14 +1113,14 @@ void Nsmb2NsmbudOverlay::DrawTitlePlayerSelect(Canvas& canvas, double seconds) n
     const bool coopSel = (cur == 2);
     const bool optSel = (cur == 0);
 
-    // Vertical top-to-bottom stack cleanly below the 0.75x 3D Title Logo and
-    // above the (C) 2012 Nintendo copyright bar!
+    // Vertical top-to-bottom stack cleanly below the 0.68x lifted 3D Title Logo
+    // and above the (C) 2012 Nintendo copyright bar!
     const float cardW = 316.0F * s;
     const float cardH = 66.0F * s;
     const float gapY = 14.0F * s;
     const float optW = 244.0F * s;
     const float optH = 44.0F * s;
-    const float startY = h * 0.555F;
+    const float startY = h * 0.570F;
 
     const Rect soloRect{(w - cardW) * 0.5F, startY, cardW, cardH};
     const Rect coopRect{(w - cardW) * 0.5F, startY + cardH + gapY, cardW, cardH};
@@ -1195,7 +1212,7 @@ void Nsmb2NsmbudOverlay::DrawTitleMarioSelect(Canvas& canvas, double seconds) no
     const float cardW = 324.0F * s;
     const float cardH = 70.0F * s;
     const float gapY = 16.0F * s;
-    const float startY = h * 0.580F;
+    const float startY = h * 0.585F;
 
     const Rect marioRect{(w - cardW) * 0.5F, startY, cardW, cardH};
     const Rect coinRect{(w - cardW) * 0.5F, startY + cardH + gapY, cardW, cardH};
@@ -1254,7 +1271,7 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
     const float rowH = 50.0F * s;
     const float gapY = 8.0F * s;
     const float startX = (w - rowW) * 0.5F;
-    const float startY = h * 0.545F;
+    const float startY = h * 0.560F;
 
     constexpr std::array<uint16_t, 3> kFileTouchY = {65U, 119U, 173U};
 
@@ -1268,14 +1285,15 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
                            mTexCursorTop, mTexCursorBot, kColMarioRed);
 
         const float lift = sel ? -2.0F * s : 0.0F;
-        // File number medallion on the left.
-        const float badgeR = 15.0F * s;
+        // File number medallion centered on the visible white pill face (above
+        // tt_WhiteButtonB's built-in bottom shadow bevel) with digit dead-centered!
+        const float badgeR = 14.5F * s;
         const float bx = r.X + 28.0F * s;
-        const float by = r.Y + lift + rowH * 0.5F;
+        const float by = r.Y + lift + rowH * 0.44F;
         canvas.FillCircle(bx, by, badgeR, ScaleAlpha(sel ? kColMarioRed : kColCoinGold, alpha));
         const char numBuf[2] = {static_cast<char>('1' + i), '\0'};
         DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 18.5F : 17.5F) * s,
-                         {bx - badgeR, by - badgeR, badgeR * 2.0F, badgeR * 2.0F},
+                         {bx - badgeR, by - badgeR + 2.8F * s, badgeR * 2.0F, badgeR * 2.0F},
                          ScaleAlpha(sel ? kColWhite : kColInk, alpha), numBuf, false, s);
 
         const auto& slot = mSnap.SaveSlots[i];
@@ -1388,8 +1406,8 @@ void Nsmb2NsmbudOverlay::DrawTitleOption(Canvas& canvas, double seconds) noexcep
     const bool isType2 = (mSnap.OptionControlsType != 0U);
     const std::string_view typeText = isType2 ? str.Type2 : str.Type1;
     const std::string_view mapDesc = isType2
-        ? "B/Y: Run   A/X: Jump   L/R/ZR: Spin   ZL: Item"
-        : "Y/X: Run   B/A: Jump   L/R/ZR: Spin   ZL: Item";
+        ? "B/Y: Run   A/X/L/R/ZR: Jump   ZL: Item"
+        : "Y/X: Run   B/A/L/R/ZR: Jump   ZL: Item";
     const Rect typeChip{row0.X + row0.W - 126.0F * s, row0.Y + 8.0F * s + r0Lift, 108.0F * s, 26.0F * s};
     canvas.FillRect(typeChip, ScaleAlpha(kColCoinGold, alpha), 13.0F * s);
     DrawCenteredText(canvas, Font::Text, 15.5F * s, typeChip, ScaleAlpha(kColInk, alpha), typeText, false, s);
@@ -1426,10 +1444,12 @@ void Nsmb2NsmbudOverlay::DrawTitleOption(Canvas& canvas, double seconds) noexcep
 }
 
 void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWorldMap) noexcept {
-    // Authentic OG NSMB2 CommonWindowA Pause panel using NSMB2's own .bclim
-    // window frame, white buttons, and golden selection brackets!
-    // Zero synthetic crimson ImGui header/footer, zero CourseSelect bleed-through,
-    // zero double bezels! (In-course PauseTop_00 already renders NSMB2's yellow PAUSE.)
+    // Unified authentic OG NSMB2 CommonWindowA Pause panel for BOTH World Map
+    // and In-Course Pause using NSMB2's own .bclim window frame, white buttons,
+    // and golden selection brackets!
+    // Native PauseTop_00 renders the single-layer soft dim scrim (P_Bg_00) and
+    // yellow PAUSE banner lifted cleanly to y=24%..35% via TryLiftNsmb2PauseBanner;
+    // our button card sits dead-centered right beneath PAUSE with symmetric padding!
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1441,39 +1461,28 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWo
 
     ClearHitBoxes();
 
-    // Soft single-layer dim on World Map (In-Course PauseTop_00 already dims softly).
-    if (isWorldMap) {
-        canvas.FillRect({0.0F, 0.0F, w, h}, ScaleAlpha(Rgba(12, 14, 24, 88), t), 0.0F);
-    }
-
     const float cardW = 372.0F * s;
-    const float headerH = isWorldMap ? 44.0F * s : 16.0F * s;
     const float btnH = 54.0F * s;
     const float btnGap = 14.0F * s;
-    const float bodyPad = 20.0F * s;
+    const float bodyPad = 26.0F * s;
     const size_t btnCount = isWorldMap
         ? 3U
         : ((mSnap.CommonWindowLayoutType == 5U) ? 1U : 2U);
-    const float cardH = headerH +
-                        static_cast<float>(btnCount) * btnH +
+    const float cardH = static_cast<float>(btnCount) * btnH +
                         static_cast<float>(btnCount - 1U) * btnGap +
                         bodyPad * 2.0F;
 
     const float pop = 0.96F + 0.04F * t;
     const float rw = cardW * pop;
     const float rh = cardH * pop;
-    // In-Course PauseTop_00 shows crisp white "PAUSE" near upper-center (~36..48% Y);
-    // place our clean OG button window cleanly below it so PAUSE shines above the box!
-    const float cy = isWorldMap ? (h * 0.50F) : (h * 0.69F);
+    // Place button card cleanly below lifted native yellow PAUSE (Map: +48u,
+    // Course: +38u) so BOTH 3-button Map Pause and 2-button Course Pause are
+    // balanced right around vertical screen center!
+    const float cardTop = isWorldMap ? (h * 0.400F) : (h * 0.440F);
+    const float cy = cardTop + cardH * 0.5F;
     const Rect card{(w - rw) * 0.5F, cy - rh * 0.5F, rw, rh};
 
     DrawOgWindowFrame(canvas, card, s, t, mTexWinCornerTop, mTexWinCornerBot);
-
-    if (isWorldMap) {
-        const Rect hdr{card.X, card.Y + 8.0F * s, card.W, headerH * pop};
-        DrawCenteredText(canvas, Font::Title, 24.0F * s, hdr,
-                         ScaleAlpha(kColMarioRed, t), str.PauseTitle, false, s);
-    }
 
     // Authentic NSMB2 white buttons synced live to CommonWindowA's cursor:
     //   World Map Pause: Continue / Quick Save / Quit (3 buttons)
@@ -1485,9 +1494,9 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWo
         ? std::array<uint16_t, 3>{72U, 118U, 164U}
         : std::array<uint16_t, 3>{92U, 144U, 164U};
 
-    const float bx = card.X + 28.0F * s;
-    const float bw = card.W - 56.0F * s;
-    float by = card.Y + (headerH + bodyPad * (isWorldMap ? 0.45F : 1.0F)) * pop;
+    const float bx = card.X + 34.0F * s;
+    const float bw = card.W - 68.0F * s;
+    float by = card.Y + bodyPad * pop;
 
     for (size_t i = 0U; i < btnCount; ++i) {
         const Rect br{bx, by, bw, btnH * pop};

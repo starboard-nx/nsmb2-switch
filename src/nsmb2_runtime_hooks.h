@@ -37,8 +37,8 @@ public:
     static constexpr uint32_t kBgDrawPreHookPc = 0xFFFF0210U;
     static constexpr uint32_t kBgDrawPostHookPc = 0xFFFF0214U;
     static constexpr uint32_t kTitleDrawPreHookPc = 0xFFFF0218U;
-    static constexpr float kTitleLogoScale = 0.75F;
-    static constexpr float kTitleLogoLiftY = 22.0F;
+    static constexpr float kTitleLogoScale = 0.68F;
+    static constexpr float kTitleLogoLiftY = 44.0F;
     // Slot 22 (22 * 0x1BC + 0x28 = 0x2650) = Model/Demo/title_logo.bcres.
     static constexpr uint32_t kOpeningDemoTitleLogoOff = 0x2650U;
     static constexpr uint32_t kAnimModelNwModelOff = 0x08U;
@@ -219,9 +219,9 @@ private:
         };
 
         // Smoothly scale title_logo.bcres (OpeningDemoMgr + 0x2650 -> ModelAnim ->
-        // nw::gfx::Model at +0x08 -> 3x4 row-major world matrix at +0x4C) to 0.75x
-        // from Frame 0 so the 3D Title Logo sits cleanly above the vertical menu
-        // with zero sudden jump during fade-in!
+        // nw::gfx::Model at +0x08 -> 3x4 row-major world matrix at +0x4C) to 0.68x
+        // and lift +44u from Frame 0 so the 3D Title Logo sits cleanly above both
+        // the Title Screen and File Select vertical menus with zero overlap!
         uint32_t demoPtr = 0U;
         uint32_t animPtr = 0U;
         uint32_t nwModel = 0U;

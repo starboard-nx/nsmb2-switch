@@ -235,8 +235,8 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kStarCoinAnchorX2P = 90.0F;
     static constexpr float kStarCoinAnchorY = 99.0F;
     static constexpr float kStarCoinTargetX = 12.0F;
-    static constexpr float kStarCoinTargetY = 27.5F;
-    static constexpr float kStarCoinScale = 0.41F;
+    static constexpr float kStarCoinTargetY = 29.5F;
+    static constexpr float kStarCoinScale = 0.43F;
 
     // Top-Center Reserve Item box center in 400x240 logical coords (LowerHudRegion 0).
     // Compact NSMBUD scale (0.165 -> ~57x57 px at 720p) framed with NSMB2's own
@@ -252,14 +252,15 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
-    // World Map overview crop strictly inside CourseSelect_00 P_MapBace [17..303, 6..84]
-    // so the native rectangular inset bevel stays intact with zero 3DS corner stripes.
-    static constexpr float kWorldMapSrcLeft = 17.0F;
-    static constexpr float kWorldMapSrcTop = 6.0F;
-    static constexpr float kWorldMapSrcRight = 303.0F;
-    static constexpr float kWorldMapSrcBottom = 84.0F;
+    // World Map overview crop strictly inside CourseSelect_00 P_MapBace's grey
+    // bevel crease [20.5..299.5, 9.5..80.5] so zero outer white canvas corners
+    // leak on either WorldMapHud or WorldMapFullView.
+    static constexpr float kWorldMapSrcLeft = 20.5F;
+    static constexpr float kWorldMapSrcTop = 9.5F;
+    static constexpr float kWorldMapSrcRight = 299.5F;
+    static constexpr float kWorldMapSrcBottom = 80.5F;
     // Native NSMB2 World Map overview widget (no synthetic outer card or footer).
-    static constexpr float kWorldMapHeightFrac = 0.165F;
+    static constexpr float kWorldMapHeightFrac = 0.162F;
 
     // Pure geometry helpers (unit-tested directly on host).
     [[nodiscard]] static constexpr Nsmb2StarCoinSlotRect ComputeStarCoinSlotRect(
@@ -304,8 +305,8 @@ class Nsmb2NsmbudOverlay {
         const float aspect = (kWorldMapSrcRight - kWorldMapSrcLeft) /
                              (kWorldMapSrcBottom - kWorldMapSrcTop);
         const float mapW = mapH * aspect;
-        const float marginX = 22.0F * s;
-        const float marginY = 16.0F * s;
+        const float marginX = 36.0F * s;
+        const float marginY = 30.0F * s;
         const float mapX = canvasWidth - marginX - mapW;
         const float mapY = canvasHeight - marginY - mapH;
 
@@ -355,12 +356,12 @@ class Nsmb2NsmbudOverlay {
             }
 
             // Title Screen menus (100% bright undimmed 16:9 Title Screen!).
-            // Hold back floating pills while the 3DS upper screen is still
-            // fading in/out from black (UpperFadeAlpha >= 0.15F) so pills never
-            // pop out brightly over a dark fade, while still suppressing the
-            // legacy 4:3 lower-screen box via CutsceneClean.
+            // Hold back floating pills while WipeMgr::sTop / sBottom or upper fade
+            // is transitioning to/from black so File Select / Title cards never
+            // float brightly on a dark wipe, while suppressing legacy 4:3 boxes.
             if (snap.Scene == Nsmb2SceneId::TitleMenu) {
-                if (input.UpperFadeAlpha >= 0.15F) {
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    input.UpperFadeAlpha >= 0.15F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
                 if (IsPanelVisible(snap.CommonWindowState)) {
@@ -388,12 +389,15 @@ class Nsmb2NsmbudOverlay {
                 }
             }
 
-            // World Map: native Full World Map view (Minus) or bold World Map HUD!
-            // Hold back during iris/circle/fade wipes so the map overview capsule
-            // and (-) badge never float over a black transition wipe.
+            // World Map: native Full World Map view (Minus) or clean native World Map HUD!
+            // Hold back during iris/circle/fade wipes AND while MapPauseMgr's
+            // PauseTop_00 PAUSE banner is still fading out so the minimap and (-)
+            // badge never pop brightly over a black wipe or fading PAUSE scrim.
             if (snap.Scene == Nsmb2SceneId::CourseSelect && !input.LowerScreenShown &&
                 !input.HideHud && !IsPanelVisible(snap.CommonWindowState)) {
-                if (snap.TopWipeActive || snap.BottomWipeActive || input.UpperFadeAlpha >= 0.05F) {
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    IsPanelVisible(snap.CoursePauseTopState) ||
+                    input.UpperFadeAlpha >= 0.05F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
                 return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView

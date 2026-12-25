@@ -98,8 +98,10 @@ struct Nsmb2UiAddressTable {
     uint32_t WipeMgrTopInstance = 0U;
     uint32_t WipeMgrBottomInstance = 0U;
 
-    // CoursePauseActor::sInstance ([mgr + 0x40] -> PauseTop_00*, verified 0x003CE4C0, 0x003CE90C, 0x003CE484).
+    // CoursePauseActor::sInstance / MapPauseMgr::sInstance ([mgr + 0x40] -> PauseTop_00*,
+    // verified EUR v0 0x003CE4C0, 0x003CE90C, 0x002CF7EC, 0x002D0F0C).
     uint32_t CoursePauseMgrInstance = 0U;
+    uint32_t MapPauseMgrInstance = 0U;
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
@@ -129,6 +131,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EC250U, // WipeMgr::sTop (verified 0x00255504)
     0x005EC254U, // WipeMgr::sBottom
     0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*, verified 0x003CE4C0, 0x003CE90C)
+    0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*, verified 0x002CF7EC, 0x002D0F0C)
 };
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
@@ -228,8 +231,14 @@ inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;
 inline constexpr uint32_t kFaderStateOff = 0x05U;
 inline constexpr uint8_t kFaderStateOpen = 3U;
 
-// CoursePauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
+// CoursePauseMgr / MapPauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
+// PauseTop_00 + 0x148 -> nw::lyt::Pane* N_Pause_00 (verified 0x0034C4D4).
+// nw::lyt::Pane + 0x2C -> mTranslate.y (verified Pane::CalculateMtx 0x00190C70 & 0x00190D38).
 inline constexpr uint32_t kCoursePauseMgrTopOff = 0x40U;
+inline constexpr uint32_t kPauseTopNullPaneArrayOff = 0x148U;
+inline constexpr uint32_t kLytPaneTranslateYOff = 0x2CU;
+inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42400000U;    // +48.0F (3-button Map Pause)
+inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42180000U; // +38.0F (2-button Course Pause)
 } // namespace Nsmb2UiOffsets
 
 struct Nsmb2SaveSlotSummary {
@@ -289,7 +298,8 @@ struct Nsmb2UiGuestSnapshot {
     bool TopWipeActive = false;
     bool BottomWipeActive = false;
 
-    // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in ScCourse.
+    // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in
+    // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
     Nsmb2PanelLifecycle CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
 };
 
@@ -723,10 +733,13 @@ template <typename Memory>
     snap.TopWipeActive = readWipeActive(addrs.WipeMgrTopInstance);
     snap.BottomWipeActive = readWipeActive(addrs.WipeMgrBottomInstance);
 
-    if (snap.Scene == Nsmb2SceneId::Course && addrs.CoursePauseMgrInstance != 0U) {
+    const uint32_t pauseMgrAddr =
+        (snap.Scene == Nsmb2SceneId::Course) ? addrs.CoursePauseMgrInstance
+        : ((snap.Scene == Nsmb2SceneId::CourseSelect) ? addrs.MapPauseMgrInstance : 0U);
+    if (pauseMgrAddr != 0U) {
         uint32_t pauseMgrPtr = 0U;
         uint32_t pauseTopPtr = 0U;
-        if (memory.Read32(addrs.CoursePauseMgrInstance, &pauseMgrPtr) &&
+        if (memory.Read32(pauseMgrAddr, &pauseMgrPtr) &&
             ui_detail::IsValidGuestPtr(pauseMgrPtr) &&
             memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
             ui_detail::IsValidGuestPtr(pauseTopPtr)) {
@@ -735,6 +748,47 @@ template <typename Memory>
     }
 
     return snap;
+}
+
+// Safely lifts PauseTop_00's N_Pause_00 ("PAUSE" graphic) upward by +48.0
+// native units on both ScCourse and ScCourseSelect so the native yellow PAUSE
+// banner sits cleanly above the dead-centered single-screen Pause button card
+// (PauseTop_00 animations only touch scaleX/scaleY, never mTranslate.y).
+template <typename Memory>
+inline bool TryLiftNsmb2PauseBanner(
+    const Memory& memory, const Nsmb2UiAddressTable& addrs,
+    const Nsmb2UiGuestSnapshot& snap) noexcept {
+    if (!addrs.Supported || !snap.Valid) {
+        return false;
+    }
+    const uint32_t pauseMgrAddr =
+        (snap.Scene == Nsmb2SceneId::Course) ? addrs.CoursePauseMgrInstance
+        : ((snap.Scene == Nsmb2SceneId::CourseSelect) ? addrs.MapPauseMgrInstance : 0U);
+    if (pauseMgrAddr == 0U) {
+        return false;
+    }
+    uint32_t pauseMgrPtr = 0U;
+    uint32_t pauseTopPtr = 0U;
+    uint32_t pausePanePtr = 0U;
+    uint32_t tyBits = 0U;
+    if (!memory.Read32(pauseMgrAddr, &pauseMgrPtr) ||
+        !ui_detail::IsValidGuestPtr(pauseMgrPtr) ||
+        !memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) ||
+        !ui_detail::IsValidGuestPtr(pauseTopPtr) ||
+        !memory.Read32(pauseTopPtr + Nsmb2UiOffsets::kPauseTopNullPaneArrayOff, &pausePanePtr) ||
+        !ui_detail::IsValidGuestPtr(pausePanePtr) ||
+        !memory.Read32(pausePanePtr + Nsmb2UiOffsets::kLytPaneTranslateYOff, &tyBits)) {
+        return false;
+    }
+    // Check IEEE-754 float bits directly without <bit> dependency if needed:
+    // +0.0F == 0x00000000U, -0.0F == 0x80000000U (N_Pause_00 default mTranslate.y == 0).
+    if (tyBits != 0x00000000U && tyBits != 0x80000000U) {
+        return false;
+    }
+    const uint32_t liftYBits = (snap.Scene == Nsmb2SceneId::Course)
+        ? Nsmb2UiOffsets::kCoursePauseBannerLiftYBits
+        : Nsmb2UiOffsets::kMapPauseBannerLiftYBits;
+    return memory.Write32(pausePanePtr + Nsmb2UiOffsets::kLytPaneTranslateYOff, liftYBits);
 }
 
 // Safely transitions ScOpeningDemo into NSMB2's own native end-of-cutscene

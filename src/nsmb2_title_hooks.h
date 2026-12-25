@@ -66,10 +66,10 @@ inline constexpr std::array<std::string_view, 14U> kNsmb2NsmbudButtonMapLabels =
     "B (Jump)",
     "X (Run / Fire)",
     "Y (Run / Fire)",
-    "L (Spin / World Prev)",
-    "R (Spin / World Next)",
+    "L (Jump / World Prev)",
+    "R (Jump / World Next)",
     "ZL (Drop Reserve Item)",
-    "ZR (Spin / World Next)",
+    "ZR (Jump / World Next)",
     "Start (+ Pause)",
     "Select (- World Map)",
     "D-Pad Up",
@@ -134,7 +134,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Region 0 (USER-013): In-Course Coins -> Top-Left Row 3 directly under
     // the 3 Star Coin slots (PlaySceneTop1P_00: N_EffectPos [3..23, 3..33],
     // T_CoinSuuji [4..74, 6..31], T_Coin4Suuji / T_Coin2P [4..104, 6..32],
-    // P_X2 [89.2..102.8, 11.2..25.3]). Scale 0.60 matches Timer & Score (13.44px).
+    // P_X2 [89.2..102.8, 11.2..25.3]). Scale 0.57 calibrates visible digit
+    // height (20.00 * 0.57 = 11.40u = 51.3px at 1080p, 4.75% H) to match Lives,
+    // Score, and Timer within 0.1px and NSMBUD reference proportions.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = -24.0F;
@@ -146,8 +148,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 3.0F;
         r.AnchorY = 6.0F;
         r.TargetX = 12.0F;
-        r.TargetY = 47.0F;
-        r.Scale = 0.60F;
+        r.TargetY = 49.5F;
+        r.Scale = 0.57F;
         r.WideSide = -1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
@@ -158,7 +160,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 1 (USER-013): In-Course Timer -> Top-Right right-aligned baseline
     // (PlaySceneTop1P_00: N_TimerAll [326..396, 7..31], T_TimerSuuji [327..395, 7..32]).
-    // Scale 0.60 (font 22.4 * 0.60 = 13.44) matches Score (font 23.8 * 0.565 = 13.45)!
+    // Scale 0.56 (visible glyph 20.37 * 0.56 = 11.41u = 51.3px at 1080p, 4.75% H),
+    // TargetX 388.0 (58px right margin mirroring 58px left margin), and TargetY 10.0
+    // align Score & Timer tops/bottoms within < 0.5px at 1080p!
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 320.0F;
@@ -170,8 +174,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 396.0F;
         r.AnchorY = 7.0F;
         r.TargetX = 388.0F;
-        r.TargetY = 8.0F;
-        r.Scale = 0.60F;
+        r.TargetY = 10.0F;
+        r.Scale = 0.56F;
         r.WideSide = 1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
@@ -426,8 +430,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 2 (USER-013): In-course Lives Counter (1P PlaySceneInfoMeter_00 &
     // 2P PlaySceneInfoMeter_2P_00) -> Top-Left Row 1!
-    // Scale 0.565 (font 23.8 * 0.565 = 13.45px) harmonizes with Timer/Score/Coins.
-    // AlignXWhenRegionMask shifts 2P P_MarioA (x=192) right by +14.125 so both
+    // Scale 0.66 calibrates visible digits (17.30 * 0.66 = 11.42u = 51.4px at 1080p,
+    // 4.76% H) and Mario head (7.46% H) to match NSMBUD reference & Score/Timer/Coins!
+    // AlignXWhenRegionMask shifts 2P P_MarioA (x=192) right by +16.5 so both
     // 1P and 2P Mario icons land flush at X=12.0.
     {
         CtrTitleProfile::LowerHudRegion r{};
@@ -441,11 +446,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 42.0F;
         r.AnchorX = 217.0F;
         r.AnchorY = 5.0F;
-        r.TargetX = 26.125F;
-        r.TargetY = 7.5F;
+        r.TargetX = 28.5F;
+        r.TargetY = 7.0F;
         r.AlignXWhenRegionMask = (1U << 6U);
         r.AbsentTargetX = 12.0F;
-        r.Scale = 0.565F;
+        r.Scale = 0.66F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -456,9 +461,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 3 (USER-013): In-course 3 Star/Moon Coins for BOTH 1P and 2P ->
     // Top-Left Row 2 directly under Lives and above Coins!
-    // Scale 0.41 (40 * 0.41 = 16.4px dia -> crisp NSMBUD ~1.22x digit height).
+    // Scale 0.43 (visible ring 66.1px = 6.12% H vs NSMBUD ref 6.08% H).
     //   1P left edge = 25.0; 2P left edge = 90.0.
-    //   AnchorX=90, TargetX=12.0 (2P), AbsentTargetX=38.65 (1P -> 38.65 + (25-90)*0.41 = 12.0!).
+    //   AnchorX=90, TargetX=12.0 (2P), AbsentTargetX=39.95 (1P -> 39.95 + (25-90)*0.43 = 12.0!).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 12.0F;
@@ -472,10 +477,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 90.0F;
         r.AnchorY = 99.0F;
         r.TargetX = 12.0F;
-        r.TargetY = 27.5F;
+        r.TargetY = 29.5F;
         r.AlignXWhenRegionMask = (1U << 6U);
-        r.AbsentTargetX = 38.65F;
-        r.Scale = 0.41F;
+        r.AbsentTargetX = 39.95F;
+        r.Scale = 0.43F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -498,8 +503,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 17.0F;
         r.AnchorY = 145.0F;
         r.TargetX = 12.0F;
-        r.TargetY = 27.5F;
-        r.Scale = 0.41F;
+        r.TargetY = 29.5F;
+        r.Scale = 0.43F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -509,8 +514,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 5 (USER-013): In-course Score digits for BOTH 1P and 2P -> Top-Right
-    // horizontal row directly left of Timer! Scale 0.565 matches Timer height
-    // pixel-identically (23.8 * 0.565 = 13.45 vs 22.4 * 0.60 = 13.44)!
+    // horizontal row directly left of Timer! Scale 0.66 & TargetY 7.0 match
+    // Timer's measured visible ink height (17.30*0.66 = 11.42u vs 20.37*0.56 = 11.41u)
+    // and baseline within < 0.5px at 1080p!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 29.0F;
@@ -524,9 +530,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 31.7F;
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = true;
-        r.TargetX = 258.0F;
-        r.TargetY = 8.0F;
-        r.Scale = 0.565F;
+        r.TargetX = 245.0F;
+        r.TargetY = 7.0F;
+        r.Scale = 0.66F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;

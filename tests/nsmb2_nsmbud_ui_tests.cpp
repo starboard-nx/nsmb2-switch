@@ -268,17 +268,26 @@ void TestProfileInvariants() {
             "Clip 5/6 fix: Probe 1 must match only single-quad 64x64 P_MarioA (zero 256x512 glyph overflow)");
 
     // Top-Right horizontal row: Score (Lower 5) left of Timer (Upper 1) on same
-    // baseline AND exact matching visual digit height (23.8*0.565 = 13.45 vs 22.4*0.60 = 13.44)!
+    // measured visible ink baseline AND exact matching visual digit height across
+    // ALL 4 counters (Lives 17.30*0.66, Score 17.30*0.66, Coins 20.00*0.57, Timer 20.37*0.56)!
     const auto& score = p.LowerHudRegions[5];
     const auto& timer = p.UpperHudRegions[1];
     Require(score.WideSide == 1.0F && timer.WideSide == 1.0F,
             "Score and Timer must both be right-anchored (WideSide == +1)");
     Require(score.TargetX < timer.TargetX - 80.0F,
             "Score must sit cleanly to the left of Timer with breathing room");
-    Require(std::fabs(score.TargetY - timer.TargetY) <= 1.0F,
-            "Score and Timer must sit on the same top-right baseline");
-    Require(std::fabs(23.8F * score.Scale - 22.4F * timer.Scale) <= 0.15F,
-            "Wave 6: Score and Timer must have identical visual digit height");
+    const float scoreInkH = 17.30F * score.Scale;
+    const float timerInkH = 20.37F * timer.Scale;
+    const float livesInkH = 17.30F * lives.Scale;
+    const float coinsInkH = 20.00F * coins.Scale;
+    Require(std::fabs(scoreInkH - timerInkH) <= 0.15F &&
+                std::fabs(livesInkH - coinsInkH) <= 0.15F &&
+                std::fabs(livesInkH - scoreInkH) <= 0.15F,
+            "All 4 in-course digit counters must match measured visible ink height within 0.15u");
+    const float scoreInkTop = score.TargetY + 4.72F * score.Scale;
+    const float timerInkTop = timer.TargetY + 0.11F * timer.Scale;
+    Require(std::fabs(scoreInkTop - timerInkTop) <= 0.35F,
+            "Score and Timer visible ink tops must align within 0.35u (<1.6px at 1080p)");
 
     // 4. USER-015 & Wave 8: ZlZrAsShoulders=false keeps Switch L/R and ZL/ZR 1:1
     //    by label (fixing physical L<->ZL swap & 2P L+R Bubble) while OnMidFramePre
@@ -502,20 +511,20 @@ void TestOverlayModesAndRendering() {
         ov.Draw(canvas, 2.2);
         Require(canvas.FillRects >= 6 && canvas.Texts.size() >= 3U, "PlayerSelect drew all 3 vertical buttons");
 
-        // Vertical stack: tapping top-center (Solo Play, y ~ 0.60H) forwards to button 0 (160, 96),
-        // middle-center (Co-op Play, y ~ 0.71H) forwards to button 1 (160, 163),
-        // bottom-center (Options, y ~ 0.80H) forwards to button 2 (160, 224).
+        // Vertical stack: tapping top-center (Solo Play, y ~ 0.61H) forwards to button 0 (160, 96),
+        // middle-center (Co-op Play, y ~ 0.72H) forwards to button 1 (160, 163),
+        // bottom-center (Options, y ~ 0.82H) forwards to button 2 (160, 224).
         in.PointerDown = true;
         in.PointerX = 0.50F;
-        in.PointerY = 0.60F;
+        in.PointerY = 0.61F;
         const auto touchSolo = ov.HandleInput(in, snap);
         Require(touchSolo.GuestTouch && touchSolo.GuestTouchX == 160U && touchSolo.GuestTouchY == 96U,
                 "Tapping vertical top Solo Play button forwards directly to PlayerSelect_00 button 0");
-        in.PointerY = 0.71F;
+        in.PointerY = 0.72F;
         const auto touchCoop = ov.HandleInput(in, snap);
         Require(touchCoop.GuestTouch && touchCoop.GuestTouchX == 160U && touchCoop.GuestTouchY == 163U,
                 "Tapping vertical middle Co-op Play button forwards directly to PlayerSelect_00 button 1");
-        in.PointerY = 0.80F;
+        in.PointerY = 0.82F;
         const auto touchOpt = ov.HandleInput(in, snap);
         Require(touchOpt.GuestTouch && touchOpt.GuestTouchX == 160U && touchOpt.GuestTouchY == 224U,
                 "Tapping vertical bottom Options button forwards directly to PlayerSelect_00 button 2");
@@ -537,6 +546,14 @@ void TestOverlayModesAndRendering() {
         RecordingCanvas canvas(1280.0F, 720.0F);
         ov.Draw(canvas, 3.2);
         Require(canvas.Texts.size() >= 8U, "FileSelect renders 3 cards + Back/Copy/Delete");
+
+        // Selecting a file triggers WipeMgr::sTop fade-out: FileSelect must hide via CutsceneClean!
+        snap.TopWipeActive = true;
+        const auto wipeFileRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && wipeFileRes.SuppressAutoModal &&
+                    !ov.Visible(),
+                "TitleMenu WipeMgr::sTop fade-out must suppress FileSelect cards (zero floating on black)");
+        snap.TopWipeActive = false;
 
         snap.OptionState = Nsmb2PanelLifecycle::Active;
         snap.OptionControlsType = 0U;
@@ -592,7 +609,23 @@ void TestOverlayModesAndRendering() {
         ov.Draw(fullCanvas, 4.5);
         Require(fullCanvas.Regions.size() == 1U && fullCanvas.Regions[0].Target.W >= 1920.0F * 0.48F,
                 "USER-016: Magnified Course-Line Map spans >= 48% of 16:9 screen width");
+        Require(std::fabs(fullCanvas.Regions[0].SourceLeft - Nsmb2NsmbudOverlay::kWorldMapSrcLeft) < 0.01F &&
+                    std::fabs(fullCanvas.Regions[0].SourceTop - Nsmb2NsmbudOverlay::kWorldMapSrcTop) < 0.01F &&
+                    std::fabs(fullCanvas.Regions[0].SourceRight - Nsmb2NsmbudOverlay::kWorldMapSrcRight) < 0.01F &&
+                    std::fabs(fullCanvas.Regions[0].SourceBottom - Nsmb2NsmbudOverlay::kWorldMapSrcBottom) < 0.01F,
+                "WorldMapFullView must crop tightly inside P_MapBace bevel with zero white corners");
         Require(fullCanvas.Triangles >= 18, "WorldMapFullView draws world-graph roads");
+
+        in.Pressed = StarboardCtr::TitleOverlayButton::ZR;
+        const auto zrCycle = ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 1U &&
+                    (zrCycle.SwallowButtons & StarboardCtr::TitleOverlayButton::ZR) != 0U,
+                "ZR advances to unlocked World 2 and swallows ZR inside Full World Map");
+        in.Pressed = StarboardCtr::TitleOverlayButton::ZL;
+        const auto zlCycle = ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 0U &&
+                    (zlCycle.SwallowButtons & StarboardCtr::TitleOverlayButton::ZL) != 0U,
+                "ZL steps back to World 1 and swallows ZL inside Full World Map");
 
         in.Pressed = StarboardCtr::TitleOverlayButton::Right;
         (void)ov.HandleInput(in, snap);
@@ -630,7 +663,8 @@ void TestOverlayModesAndRendering() {
         RecordingCanvas canvas(1280.0F, 720.0F);
         ov.Draw(canvas, 5.1);
         Require(canvas.Regions.empty(), "Single-layer Pause emits ZERO raw 3DS ScreenRegions");
-        Require(canvas.Texts.size() == 4U, "Authentic World Map Pause renders PAUSE title + 3 buttons (no bloated footer)");
+        Require(canvas.Texts.size() == 3U,
+                "Unified World Map Pause renders 3 buttons cleanly beneath lifted native PAUSE banner");
 
         // Wave 6 Post-Pause Lockstep Sync: In-Course Pause sets res.HideHud = true
         // for ALL of Opening, Active, AND Closing so every HUD element hides and
@@ -685,7 +719,7 @@ void TestOverlayModesAndRendering() {
         const auto s2_2p = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(2U, 1920.0F, 1080.0F, true);
         Require(s0.CenterX < 150.0F && s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX,
                 "USER-013: 1P Star Coin slots sit left-to-right in Top-Left column");
-        Require(std::fabs(s2_2p.CenterX - (12.0F + (210.0F - 90.0F) * 0.41F) * 4.5F) < 0.1F,
+        Require(std::fabs(s2_2p.CenterX - (12.0F + (210.0F - 90.0F) * 0.43F) * 4.5F) < 0.1F,
                 "2P Star Coin slot 2 aligns sub-pixel accurately with LowerHudRegion 3");
 
         RecordingCanvas canvasAll3(1920.0F, 1080.0F);
@@ -869,6 +903,52 @@ void TestOverlayModesAndRendering() {
             ov.Draw(ptResume1, 2.10);
             Require(ptResume1.Circles == 6U,
                     "Frame 1 after PauseTop_00 Hidden draws full CourseHud chrome cleanly");
+
+            // World Map PauseTop_00 exit lockstep (MapPauseMgr 0x005E47D8 + 0x40):
+            // when CommonWindowA closes while native World Map PAUSE is fading out,
+            // keep WorldMapHud hidden via CutsceneClean until PauseTop_00 reaches Hidden!
+            wipeMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                            static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+            constexpr uint32_t kMapPauseMgr = 0x08607000U;
+            constexpr uint32_t kMapPauseTop = 0x08608000U;
+            constexpr uint32_t kMapPauseTopStateObj = 0x08608400U;
+            wipeMem.Write32(a.MapPauseMgrInstance, kMapPauseMgr);
+            wipeMem.Write32(kMapPauseMgr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kMapPauseTop);
+            wipeMem.Write32(kMapPauseTop + Nsmb2UiOffsets::kStateMgrCurrentState, kMapPauseTopStateObj);
+            wipeMem.Write32(kMapPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdClosing);
+            constexpr uint32_t kMapPauseNullPane = 0x08608800U;
+            wipeMem.Write32(kMapPauseTop + Nsmb2UiOffsets::kPauseTopNullPaneArrayOff, kMapPauseNullPane);
+            wipeMem.Write32(kMapPauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, 0x00000000U);
+            const auto mapPauseClosing = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            Require(TryLiftNsmb2PauseBanner(wipeMem, a, mapPauseClosing),
+                    "TryLiftNsmb2PauseBanner must lift MapPauseMgr PauseTop_00 N_Pause_00 when ty==0");
+            uint32_t liftedBits = 0U;
+            Require(wipeMem.Read32(kMapPauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, &liftedBits) &&
+                        liftedBits == Nsmb2UiOffsets::kMapPauseBannerLiftYBits,
+                    "Lifted Map N_Pause_00 mTranslate.y must equal 48.0F (0x42400000)");
+            Require(!TryLiftNsmb2PauseBanner(wipeMem, a, mapPauseClosing),
+                    "TryLiftNsmb2PauseBanner must stay idempotent once already lifted");
+
+            // Also verify Course Pause lifts N_Pause_00 by +38.0F (0x42180000) for 2-button centering.
+            constexpr uint32_t kCoursePauseNullPane = 0x08606800U;
+            wipeMem.Write32(kPauseTop + Nsmb2UiOffsets::kPauseTopNullPaneArrayOff, kCoursePauseNullPane);
+            wipeMem.Write32(kCoursePauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, 0x00000000U);
+            Require(TryLiftNsmb2PauseBanner(wipeMem, a, pauseTopClosingSnap) &&
+                        wipeMem.Read32(kCoursePauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, &liftedBits) &&
+                        liftedBits == Nsmb2UiOffsets::kCoursePauseBannerLiftYBits,
+                    "TryLiftNsmb2PauseBanner must lift Course N_Pause_00 by 38.0F (0x42180000)");
+            Require(mapPauseClosing.CoursePauseTopState == Nsmb2PanelLifecycle::Closing,
+                    "ReadNsmb2UiGuestSnapshot must read World Map PauseTop_00 via MapPauseMgr+0x40");
+            const auto mpCloseRes = ov.HandleInput(in, mapPauseClosing);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && mpCloseRes.SuppressAutoModal &&
+                        !ov.Visible(),
+                    "World Map PauseTop_00 Closing must hold back WorldMapHud until PAUSE finishes fading");
+
+            wipeMem.Write32(kMapPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdHidden);
+            const auto mapPauseDone = ReadNsmb2UiGuestSnapshot(wipeMem, a);
+            (void)ov.HandleInput(in, mapPauseDone);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && ov.Visible(),
+                    "WorldMapHud returns cleanly once World Map PauseTop_00 reaches Hidden");
 
             // Settings modal background HUD preservation: CourseHud stays visible
             // behind Settings (dimmed cleanly under the Settings scrim) while

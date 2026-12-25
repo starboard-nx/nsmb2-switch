@@ -369,6 +369,8 @@ void TestEndToEndCoopHooks() {
 
     StarboardCtr::CoopPortInput mockP2{};
     bool mockP1Zr = false;
+    bool mockP1Zl = false;
+    bool mockP1Paused = false;
     Nsmb2CoopHooks coop;
     coop.SetPort1Source(
         [](void* ctx) noexcept { return *static_cast<StarboardCtr::CoopPortInput*>(ctx); },
@@ -376,6 +378,12 @@ void TestEndToEndCoopHooks() {
     coop.SetP1ZrSource(
         [](void* ctx) noexcept { return *static_cast<bool*>(ctx); },
         &mockP1Zr);
+    coop.SetP1ZlSource(
+        [](void* ctx) noexcept { return *static_cast<bool*>(ctx); },
+        &mockP1Zl);
+    coop.SetP1CoursePausedSource(
+        [](void* ctx) noexcept { return *static_cast<bool*>(ctx); },
+        &mockP1Paused);
 
     // 3a. With Co-op OFF: Title Menu "Co-op Play" redirect & WipeMgr (1P shoulder
     //     Reserve Item shortcut) ARE patched, while RootTask stays UNPATCHED.
@@ -391,8 +399,12 @@ void TestEndToEndCoopHooks() {
                 mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kAddr.RootTaskCalcOrigPc,
             "Vtable slot words must match Co-op OFF policy");
 
-    // 3a-bis. 1P Solo in-course L/R/ZR does NSMBUD Spin Jump (ground -> adds Jump+Spin,
-    //         airborne -> pure native Mid-Air Twirl, NEVER wasting Reserve Item +0x319)!
+    // 3a-bis. 1P Solo shoulder controls:
+    //   - World Map: L/ZL pan left (kSeadBtnL) & R/ZR pan right (kSeadBtnR), zero Jump!
+    //   - ScCourse (active gameplay): L/R/ZR mirror kSeadBtnA (Jump / Wall Jump /
+    //     Swim / Raccoon Flutter) on BOTH ground AND air with crisp Release edges!
+    //   - ScCourse (paused): L/R/ZR NEVER inject Jump/Confirm onto Pause menu!
+    //   - ScCourse ZL: NEVER leaks kSeadBtnL or kSeadBtnA (dedicated Reserve Item)!
     uint32_t regs[16]{};
     regs[13] = 0x0FF00000U;
     StarboardCtr::TitleCheatGuestState st{regs};
@@ -400,7 +412,6 @@ void TestEndToEndCoopHooks() {
     constexpr uint32_t kP1ObjAddr = 0x14100000U;
     mem.MapRange(kP1ObjAddr, 0x1200U, 0U);
     mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, kP1ObjAddr);
-    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000002U); // grounded (floor-contact flag bit 1)
 
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
@@ -412,31 +423,64 @@ void TestEndToEndCoopHooks() {
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
             "World Map R press must stay pure World Switch (no Jump or Reserve Item)");
 
+    // World Map ZL -> kSeadBtnL (pan left, no Jump).
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mockP1Zl = true;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnL) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnL) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
+            "World Map P1 ZL must mirror cleanly to kSeadBtnL (pan left, zero Jump)");
+    mockP1Zl = false;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ZL
+
+    // ScCourse: R triggers Jump on ground AND airborne (Wall Jump / Swim / Flutter),
+    // and emits clean Release when let go!
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnR);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
                 nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnR | kSeadBtnA)) ==
-                    (kSeadBtnR | kSeadBtnA),
-            "1P grounded R/ZR press must perform NSMBUD Spin Jump (Jump+Spin, never Reserve Item)");
+                    (kSeadBtnR | kSeadBtnA) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnA) != 0U,
+            "1P ScCourse R press must inject kSeadBtnA Jump (Hold + Trig)");
 
-    // Airborne (floor-contact bit cleared): pressing R triggers pure native Mid-Air Twirl!
-    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000000U);
+    // Release R -> emits kSeadBtnA Release edge for crisp short-hops!
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
-    (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ground latch
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnR);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, kSeadBtnR);
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
-                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U &&
-                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U,
-            "1P airborne R/ZR press must pass pure native Mid-Air Twirl without injecting Jump");
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x10U) & kSeadBtnA) != 0U,
+            "1P releasing R in ScCourse must emit kSeadBtnA Release edge");
+
+    // Paused in ScCourse: L/R/ZR must NOT inject kSeadBtnA (never confirms Pause menu)!
+    mockP1Paused = true;
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnL);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnL);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
+            "Paused ScCourse must never inject kSeadBtnA from L/R/ZR");
+    mockP1Paused = false;
+
+    // ZL in ScCourse must NEVER mirror to kSeadBtnL or kSeadBtnA (dedicated Reserve Item)!
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    mockP1Zl = true;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnL | kSeadBtnA)) == 0U,
+            "ScCourse P1 ZL must never mirror to kSeadBtnL or Jump");
+    mockP1Zl = false;
 
-    // 3a-ter. Wave 8: P1 live ZR -> kSeadBtnR mirroring works in 1P solo on BOTH
-    //         World Map (World Next, no Jump) and Course (ground Spin Jump & air Twirl)!
+    // 3a-ter. P1 live ZR -> kSeadBtnR mirroring works in 1P solo on BOTH
+    //         World Map (World Next, no Jump) and Course (Jump / Wall-Jump / Flutter)!
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
     mockP1Zr = true;
@@ -444,7 +488,7 @@ void TestEndToEndCoopHooks() {
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnR) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
-            "Wave 8: P1 ZR on World Map mirrors cleanly to kSeadBtnR World Next");
+            "P1 ZR on World Map mirrors cleanly to kSeadBtnR World Next");
     mockP1Zr = false;
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
@@ -452,7 +496,6 @@ void TestEndToEndCoopHooks() {
 
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
-    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000002U); // grounded
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
     mockP1Zr = true;
@@ -461,7 +504,7 @@ void TestEndToEndCoopHooks() {
                     (kSeadBtnR | kSeadBtnA) &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & (kSeadBtnR | kSeadBtnA)) ==
                     (kSeadBtnR | kSeadBtnA),
-            "Wave 8: P1 grounded ZR triggers instant NSMBUD Spin Jump (kSeadBtnR | kSeadBtnA)");
+            "P1 ZR in ScCourse mirrors cleanly to Jump (kSeadBtnR | kSeadBtnA)");
     mockP1Zr = false;
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);

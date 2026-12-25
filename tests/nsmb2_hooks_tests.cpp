@@ -1128,7 +1128,7 @@ void TestTitleLogoScaleHook() {
                           Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
                 std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U]) -
                           Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F,
-            "TitleLogo pre-hook must smoothly scale title_logo.bcres to 0.75x on Frame 0");
+            "TitleLogo pre-hook must smoothly scale title_logo.bcres to kTitleLogoScale on Frame 0");
     Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU]) -
                       (10.0F + Nsmb2RuntimeHooks::kTitleLogoLiftY)) < 1e-5F &&
                 (mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelDirtyFlagsOff] &
