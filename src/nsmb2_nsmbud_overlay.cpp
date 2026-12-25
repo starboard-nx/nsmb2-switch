@@ -40,10 +40,8 @@ namespace C = StarboardCtr::TitleOverlayCorner;
 
 // NSMBUD palette tokens (bright Nintendo Switch Mario palette).
 inline constexpr uint32_t kColMarioRed = Rgba(224, 38, 32, 255);
-inline constexpr uint32_t kColMarioRedDark = Rgba(168, 22, 18, 255);
 inline constexpr uint32_t kColLuigiGreen = Rgba(38, 174, 68, 255);
 inline constexpr uint32_t kColCoinGold = Rgba(250, 200, 32, 255);
-inline constexpr uint32_t kColCoinGoldGlow = Rgba(255, 236, 124, 255);
 inline constexpr uint32_t kColCream = Rgba(255, 251, 240, 252);
 inline constexpr uint32_t kColWhite = Rgba(255, 255, 255, 255);
 inline constexpr uint32_t kColPillIdle = Rgba(252, 248, 236, 244);
@@ -51,7 +49,6 @@ inline constexpr uint32_t kColPillBorder = Rgba(188, 168, 134, 225);
 inline constexpr uint32_t kColInk = Rgba(44, 28, 18, 255);
 inline constexpr uint32_t kColInkMuted = Rgba(110, 88, 66, 255);
 inline constexpr uint32_t kColShadow = Rgba(16, 12, 8, 132);
-inline constexpr uint32_t kColDarkPill = Rgba(24, 28, 38, 212);
 
 // Draws centered text with crisp shadow (for light text on red/gold) or direct ink.
 void DrawCenteredText(Canvas& canvas, Font font, float size, const Rect& box,
@@ -86,69 +83,137 @@ void DrawThickRoad(Canvas& canvas, float x0, float y0, float x1, float y1,
     canvas.FillTriangle(x0 - nx, y0 - ny, x1 - nx, y1 - ny, x1 + nx, y1 + ny, col);
 }
 
-// Draws NSMBUD animated golden corner brackets hugging a selected card/pill.
-void DrawNsmbudCornerBrackets(Canvas& canvas, const Rect& r, float s,
-                              double seconds, float alpha) noexcept {
+// Draws NSMB2's authentic golden corner selection cursor using ht_SelectWindowT/B_00.bclim
+// (falling back to compact golden corners in headless tests with asset loading disabled).
+void DrawOgCursorBrackets(Canvas& canvas, const Rect& r, float s,
+                          double seconds, float alpha,
+                          uint32_t texTop, uint32_t texBot) noexcept {
     const float pulse = 0.5F + 0.5F * static_cast<float>(std::sin(seconds * 7.2));
-    const float pad = (3.5F + 2.5F * pulse) * s;
-    const float arm = std::min(16.0F * s, std::min(r.W, r.H) * 0.28F);
-    const float thick = std::max(3.0F, 4.0F * s);
-    const uint32_t col = ScaleAlpha(kColCoinGold, alpha);
-    const uint32_t rim = ScaleAlpha(Rgba(138, 66, 8, 235), alpha);
-
+    const float pad = (2.5F + 2.0F * pulse) * s;
     const float x0 = r.X - pad;
     const float y0 = r.Y - pad;
     const float x1 = r.X + r.W + pad;
     const float y1 = r.Y + r.H + pad;
+    const uint32_t tint = ScaleAlpha(kColWhite, alpha);
 
+    if (texTop != 0U && texBot != 0U) {
+        const float cw = std::min(22.0F * s, r.W * 0.22F);
+        const float ch = std::min(30.0F * s, r.H * 0.48F);
+        // Top-left, Top-right (flipped U), Bottom-left, Bottom-right (flipped U).
+        canvas.Image(texTop, {x0, y0, cw, ch}, 0.0F, 0.0F, 1.0F, 1.0F, tint);
+        canvas.Image(texTop, {x1 - cw, y0, cw, ch}, 1.0F, 0.0F, 0.0F, 1.0F, tint);
+        canvas.Image(texBot, {x0, y1 - ch, cw, ch}, 0.0F, 0.0F, 1.0F, 1.0F, tint);
+        canvas.Image(texBot, {x1 - cw, y1 - ch, cw, ch}, 1.0F, 0.0F, 0.0F, 1.0F, tint);
+        return;
+    }
+
+    const float arm = std::min(15.0F * s, std::min(r.W, r.H) * 0.28F);
+    const float thick = std::max(3.0F, 3.8F * s);
+    const uint32_t col = ScaleAlpha(kColCoinGold, alpha);
+    const uint32_t rim = ScaleAlpha(Rgba(138, 66, 8, 235), alpha);
     const auto drawArm = [&](float rx, float ry, float rw, float rh) {
         canvas.FillRect({rx - 1.0F * s, ry - 1.0F * s, rw + 2.0F * s, rh + 2.0F * s}, rim, thick * 0.45F);
         canvas.FillRect({rx, ry, rw, rh}, col, thick * 0.40F);
     };
-
-    // Top-left
     drawArm(x0, y0, arm, thick);
     drawArm(x0, y0, thick, arm);
-    // Top-right
     drawArm(x1 - arm, y0, arm, thick);
     drawArm(x1 - thick, y0, thick, arm);
-    // Bottom-left
     drawArm(x0, y1 - thick, arm, thick);
     drawArm(x0, y1 - arm, thick, arm);
-    // Bottom-right
     drawArm(x1 - arm, y1 - thick, arm, thick);
     drawArm(x1 - thick, y1 - arm, thick, arm);
 }
 
-// Draws a crisp floating NSMBUD pill button (no greyed-out backdrop needed).
-void DrawNsmbudPill(Canvas& canvas, const Rect& rect, bool selected, float s,
-                    double seconds, float alpha, uint32_t accentCol = kColMarioRed) noexcept {
-    const float lift = selected ? -2.5F * s : 0.0F;
+// Draws an authentic NSMB2 3-slice .bclim button (tr_ButtonParts2Left/Center_00 or
+// tt_WhiteButtonB_L/C_00) with mirrored right cap and OG golden cursor brackets.
+void DrawOgButton3Slice(Canvas& canvas, const Rect& rect, bool selected, float s,
+                        double seconds, float alpha, uint32_t fillTint,
+                        uint32_t texLeft, uint32_t texCenter,
+                        uint32_t texCursorTop, uint32_t texCursorBot,
+                        uint32_t selectedBorderCol = kColMarioRed) noexcept {
+    const float lift = selected ? -2.0F * s : 0.0F;
     const Rect r{rect.X, rect.Y + lift, rect.W, rect.H};
-    const float rad = std::min(r.H * 0.46F, 18.0F * s);
 
-    // Warm drop shadow directly beneath the pill.
-    canvas.FillRect({r.X, r.Y + (selected ? 6.0F : 3.5F) * s, r.W, r.H},
-                    ScaleAlpha(kColShadow, (selected ? 0.92F : 0.72F) * alpha), rad);
+    if (texLeft != 0U && texCenter != 0U) {
+        const float capW = std::min(r.H * 0.50F, r.W * 0.30F);
+        const float midW = std::max(0.0F, r.W - capW * 2.0F);
+        const uint32_t shadowCol = ScaleAlpha(Rgba(16, 10, 6, selected ? 140 : 105), alpha);
+        const float sy = (selected ? 4.5F : 2.5F) * s;
+        // Soft drop shadow using the same 3-slice silhouette.
+        canvas.Image(texLeft, {r.X, r.Y + sy, capW, r.H}, 0.0F, 0.0F, 1.0F, 1.0F, shadowCol);
+        if (midW > 0.5F) {
+            canvas.Image(texCenter, {r.X + capW, r.Y + sy, midW, r.H}, 0.0F, 0.0F, 1.0F, 1.0F, shadowCol);
+        }
+        canvas.Image(texLeft, {r.X + r.W - capW, r.Y + sy, capW, r.H}, 1.0F, 0.0F, 0.0F, 1.0F, shadowCol);
 
-    // Main bright pill body.
-    canvas.FillRect(r, ScaleAlpha(selected ? kColWhite : kColPillIdle, alpha), rad);
+        // Authentic NSMB2 button body (bright white/gold tint when selected).
+        const uint32_t bodyCol = ScaleAlpha(fillTint, alpha);
+        canvas.Image(texLeft, {r.X, r.Y, capW, r.H}, 0.0F, 0.0F, 1.0F, 1.0F, bodyCol);
+        if (midW > 0.5F) {
+            canvas.Image(texCenter, {r.X + capW, r.Y, midW, r.H}, 0.0F, 0.0F, 1.0F, 1.0F, bodyCol);
+        }
+        canvas.Image(texLeft, {r.X + r.W - capW, r.Y, capW, r.H}, 1.0F, 0.0F, 0.0F, 1.0F, bodyCol);
 
-    // Top gloss highlight band for crisp Nintendo Switch tactile feel.
-    canvas.FillRectCorners({r.X + 3.0F * s, r.Y + 2.0F * s, r.W - 6.0F * s, r.H * 0.36F},
-                           ScaleAlpha(Rgba(255, 255, 255, selected ? 185 : 120), alpha),
-                           rad * 0.75F, C::Top);
+        if (selected) {
+            DrawOgCursorBrackets(canvas, r, s, seconds, alpha, texCursorTop, texCursorBot);
+        }
+        return;
+    }
 
-    // Rim stroke (bright Mario Red + Gold inner rim when selected).
+    // Minimal vector fallback for headless unit tests when RomFS assets aren't loaded.
+    const float rad = std::min(r.H * 0.44F, 16.0F * s);
+    canvas.FillRect({r.X, r.Y + (selected ? 4.5F : 2.5F) * s, r.W, r.H},
+                    ScaleAlpha(kColShadow, (selected ? 0.85F : 0.65F) * alpha), rad);
+    canvas.FillRect(r, ScaleAlpha(fillTint, alpha), rad);
     if (selected) {
-        canvas.StrokeRect(r, ScaleAlpha(accentCol, alpha), rad, std::max(2.5F, 3.6F * s));
-        canvas.StrokeRect({r.X + 2.5F * s, r.Y + 2.5F * s, r.W - 5.0F * s, r.H - 5.0F * s},
-                          ScaleAlpha(kColCoinGold, 0.92F * alpha), std::max(2.0F, rad - 2.5F * s),
-                          std::max(1.5F, 1.8F * s));
-        DrawNsmbudCornerBrackets(canvas, r, s, seconds, alpha);
+        canvas.StrokeRect(r, ScaleAlpha(selectedBorderCol, alpha), rad, std::max(2.0F, 3.0F * s));
+        DrawOgCursorBrackets(canvas, r, s, seconds, alpha, 0U, 0U);
     } else {
         canvas.StrokeRect(r, ScaleAlpha(kColPillBorder, alpha), rad, std::max(1.5F, 2.0F * s));
     }
+}
+
+// Draws NSMB2's authentic CommonWindowA rounded cream-white dialog panel using
+// tt_CommonW2_LU_01 / tt_CommonW2_LD_01 (4 corners + clean interior, zero modern chrome).
+void DrawOgWindowFrame(Canvas& canvas, const Rect& panel, float s, float alpha,
+                       uint32_t texTopCorner, uint32_t texBotCorner) noexcept {
+    const float rad = 18.0F * s;
+    canvas.FillRect({panel.X, panel.Y + 6.0F * s, panel.W, panel.H},
+                    ScaleAlpha(Rgba(12, 10, 8, 138), alpha), rad);
+    canvas.FillRect(panel, ScaleAlpha(Rgba(252, 249, 240, 248), alpha), rad);
+    if (texTopCorner != 0U && texBotCorner != 0U) {
+        const float cs = std::min(28.0F * s, std::min(panel.W, panel.H) * 0.25F);
+        const uint32_t tint = ScaleAlpha(Rgba(248, 220, 118, 235), alpha);
+        canvas.Image(texTopCorner, {panel.X, panel.Y, cs, cs}, 0.0F, 0.0F, 1.0F, 1.0F, tint);
+        canvas.Image(texTopCorner, {panel.X + panel.W - cs, panel.Y, cs, cs}, 1.0F, 0.0F, 0.0F, 1.0F, tint);
+        canvas.Image(texBotCorner, {panel.X, panel.Y + panel.H - cs, cs, cs}, 0.0F, 0.0F, 1.0F, 1.0F, tint);
+        canvas.Image(texBotCorner, {panel.X + panel.W - cs, panel.Y + panel.H - cs, cs, cs}, 1.0F, 0.0F, 0.0F, 1.0F, tint);
+    }
+    canvas.StrokeRect(panel, ScaleAlpha(Rgba(226, 186, 62, 240), alpha), rad, std::max(2.0F, 2.8F * s));
+}
+
+// Draws a compact Switch button-cap badge with soft dark circle backing (SM3DL style).
+void DrawCompactSwitchBadge(Canvas& canvas, uint32_t buttonBit, float cx, float cy,
+                            float glyphSize, float s, float alpha) noexcept {
+    const bool wide = (buttonBit == B::ZL || buttonBit == B::ZR ||
+                       buttonBit == B::L || buttonBit == B::R);
+    if (wide) {
+        const float pw = glyphSize * 1.44F;
+        const float ph = glyphSize * 0.88F;
+        canvas.FillRect({cx - pw * 0.5F, cy - ph * 0.5F + 1.0F * s, pw, ph},
+                        ScaleAlpha(Rgba(10, 12, 18, 130), alpha), ph * 0.45F);
+        canvas.FillRect({cx - pw * 0.5F, cy - ph * 0.5F, pw, ph},
+                        ScaleAlpha(Rgba(18, 22, 32, 200), alpha), ph * 0.45F);
+        canvas.StrokeRect({cx - pw * 0.5F, cy - ph * 0.5F, pw, ph},
+                          ScaleAlpha(Rgba(248, 240, 210, 200), alpha), ph * 0.45F, std::max(1.0F, 1.1F * s));
+    } else {
+        const float rad = glyphSize * 0.56F;
+        canvas.FillCircle(cx, cy + 1.0F * s, rad, ScaleAlpha(Rgba(10, 12, 18, 125), alpha));
+        canvas.FillCircle(cx, cy, rad, ScaleAlpha(Rgba(18, 22, 32, 198), alpha));
+        canvas.StrokeCircle(cx, cy, rad, ScaleAlpha(Rgba(248, 240, 210, 200), alpha), std::max(1.0F, 1.1F * s));
+    }
+    canvas.ButtonGlyph(buttonBit, cx, cy, glyphSize, alpha);
 }
 
 // Draws a compact Switch button-cap + label hint pair, returning total width consumed.
@@ -381,8 +446,11 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     if (nextMode != mMode) {
         mPrevMode = mMode;
         mMode = nextMode;
+        mModeFrames = 0U;
         mModeEnteredAt = input.Seconds;
         ClearHitBoxes();
+    } else if (mModeFrames < 0xFFFFFFFFU) {
+        ++mModeFrames;
     }
 
     switch (mMode) {
@@ -400,8 +468,15 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Suppress raw 3DS 4:3 modal and its 58% grey dim scrim; native guest
         // D-Pad / L-Stick / A / B / + pass straight through with zero latency!
         res.SuppressAutoModal = true;
-        // Player-driven handheld touch pass-through: tapping a floating NSMBUD
-        // pill forwards directly to the matching lower-screen button center.
+        // Post-pause lockstep sync: hide ALL relocated LowerHudRegions (Lives,
+        // Star Coins, Score, Reserve Item) AND UpperHudRegions (Coins, Timer,
+        // P-Meter) for the ENTIRE Opening/Active/Closing lifecycle of Pause so
+        // every HUD element vanishes and returns together on the EXACT SAME frame!
+        if (mMode == Nsmb2OverlayMode::CoursePause) {
+            res.HideHud = true;
+        }
+        // Player-driven handheld touch pass-through: tapping an OG menu button
+        // forwards directly to the matching lower-screen button center.
         if (input.PointerDown) {
             res.SwallowPointer = true;
             for (size_t i = 0U; i < mHitBoxCount; ++i) {
@@ -498,12 +573,14 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     }
 
     case Nsmb2OverlayMode::CourseHud: {
-        // USER-015: Pure player-driven pass-through hold on ZL or ZR drops the
+        // USER-015: Pure player-driven pass-through hold on ZL ONLY drops the
         // Reserve Item directly by holding StockIcon_00's touch center while
-        // the button is physically held (ZERO timed/frame-counted injection!).
-        const bool holdReserve = ((heldButtons & (B::ZL | B::ZR)) != 0U);
+        // ZL is physically held (ZERO timed/frame-counted injection!).
+        // ZR stays unswallowed so ZlZrAsShoulders mirrors ZR -> R (Spin Jump /
+        // Mid-Air Twirl) just like New Super Mario Bros. U Deluxe!
+        const bool holdReserve = ((heldButtons & B::ZL) != 0U);
         if (holdReserve) {
-            res.SwallowButtons |= (B::ZL | B::ZR);
+            res.SwallowButtons |= B::ZL;
             res.GuestTouch = true;
             res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
             res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
@@ -564,6 +641,28 @@ void Nsmb2NsmbudOverlay::EnsureAssetsLoaded() noexcept {
         cache, mTexGoldStar, "Layout/FileSelect.arc", "tt_Star16_00.bclim", 64U);
     mTexTotalCoin = LoadDarcBclimTexture(
         cache, mTexTotalCoin, "Layout/CourseSelect.arc", "os_TotalCoin32_00.bclim", 128U);
+
+    // Authentic OG NSMB2 button, cursor, dialog window, and item-box .bclim pieces.
+    mTexBtnLeft = LoadDarcBclimTexture(
+        cache, mTexBtnLeft, "Layout/PlayerSelect.arc", "tr_ButtonParts2Left_00.bclim", 128U);
+    mTexBtnCenter = LoadDarcBclimTexture(
+        cache, mTexBtnCenter, "Layout/PlayerSelect.arc", "tr_ButtonParts2Center_00.bclim", 128U);
+    mTexCursorTop = LoadDarcBclimTexture(
+        cache, mTexCursorTop, "Layout/PlayerSelect.arc", "ht_SelectWindowT_00.bclim", 128U);
+    mTexCursorBot = LoadDarcBclimTexture(
+        cache, mTexCursorBot, "Layout/PlayerSelect.arc", "ht_SelectWindowB_00.bclim", 128U);
+    mTexWhiteBtnLeft = LoadDarcBclimTexture(
+        cache, mTexWhiteBtnLeft, "Layout/CommonWindowA.arc", "tt_WhiteButtonB_L_00.bclim", 128U);
+    mTexWhiteBtnCenter = LoadDarcBclimTexture(
+        cache, mTexWhiteBtnCenter, "Layout/CommonWindowA.arc", "tt_WhiteButtonB_C_00.bclim", 128U);
+    mTexWinCornerTop = LoadDarcBclimTexture(
+        cache, mTexWinCornerTop, "Layout/CommonWindowA.arc", "tt_CommonW2_LU_01.bclim", 128U);
+    mTexWinCornerBot = LoadDarcBclimTexture(
+        cache, mTexWinCornerBot, "Layout/CommonWindowA.arc", "tt_CommonW2_LD_01.bclim", 128U);
+    mTexItemWinTop = LoadDarcBclimTexture(
+        cache, mTexItemWinTop, "Layout/StockIcon.arc", "ht_ItemWindowLT_00.bclim", 128U);
+    mTexItemWinBot = LoadDarcBclimTexture(
+        cache, mTexItemWinBot, "Layout/StockIcon.arc", "ht_ItemWindowLD_00.bclim", 128U);
 
     constexpr std::array<std::string_view, 9> kWorldTexNames = {
         "tt_World01_00.bclim",
@@ -629,6 +728,14 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
 }
 
 void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexcept {
+    // 0-frame post-pause lockstep: when leaving CoursePause, CtrWidescreenFilter
+    // re-enables LowerHud/UpperHud composition on the next presented frame; hold
+    // overlay HUD chrome (empty Star Coin rings + Reserve frame) for that 1 frame
+    // so Lives, Star Coins, Coins, Reserve Item, Score, and Timer all return
+    // together on the exact same presented frame!
+    if (mPrevMode == Nsmb2OverlayMode::CoursePause && mModeFrames == 0U) {
+        return;
+    }
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float scale = h / 240.0F;
@@ -661,19 +768,28 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
         }
     }
 
-    // 2. USER-015: Subtle Switch [ZL] cap docked cleanly on the bottom rim of
-    //    the Top-Center Reserve Item box so players know ZL/ZR drops their item.
+    // 2. Authentic compact NSMB2 Reserve Item frame using ht_ItemWindowLT/LD_00.bclim
+    //    (hollow center lets LowerHudRegion 1's live item sprite shine through cleanly)
+    //    + compact SM3DL-style [ZL] hint badge tucked cleanly on the bottom rim.
     const Rect reserve = ComputeReserveBoxRect(w, h);
-    const float capSz = std::max(16.0F, 20.0F * s);
+    const float framePad = 2.0F * s;
+    const Rect frameRect{reserve.X - framePad, reserve.Y - framePad,
+                         reserve.W + framePad * 2.0F, reserve.H + framePad * 2.0F};
+    if (mTexItemWinTop != 0U && mTexItemWinBot != 0U) {
+        const float halfW = frameRect.W * 0.5F;
+        const float halfH = frameRect.H * 0.5F;
+        const uint32_t frameTint = Rgba(255, 240, 178, 228);
+        canvas.Image(mTexItemWinTop, {frameRect.X, frameRect.Y, halfW, halfH}, 0.0F, 0.0F, 1.0F, 1.0F, frameTint);
+        canvas.Image(mTexItemWinTop, {frameRect.X + halfW, frameRect.Y, halfW, halfH}, 1.0F, 0.0F, 0.0F, 1.0F, frameTint);
+        canvas.Image(mTexItemWinBot, {frameRect.X, frameRect.Y + halfH, halfW, halfH}, 0.0F, 0.0F, 1.0F, 1.0F, frameTint);
+        canvas.Image(mTexItemWinBot, {frameRect.X + halfW, frameRect.Y + halfH, halfW, halfH}, 1.0F, 0.0F, 0.0F, 1.0F, frameTint);
+    } else {
+        canvas.StrokeRect(frameRect, Rgba(248, 212, 86, 225), 9.0F * s, std::max(1.5F, 2.0F * s));
+    }
+    const float capSz = std::max(14.0F, 17.0F * s);
     const float badgeCx = reserve.X + reserve.W * 0.5F;
-    const float badgeCy = reserve.Y + reserve.H + capSz * 0.32F;
-    const float pillW = capSz * 1.56F;
-    const float pillH = capSz * 0.92F;
-    canvas.FillRect({badgeCx - pillW * 0.5F, badgeCy - pillH * 0.5F, pillW, pillH},
-                    Rgba(14, 18, 28, 178), pillH * 0.48F);
-    canvas.StrokeRect({badgeCx - pillW * 0.5F, badgeCy - pillH * 0.5F, pillW, pillH},
-                      Rgba(248, 202, 52, 220), pillH * 0.48F, std::max(1.0F, 1.3F * s));
-    canvas.ButtonGlyph(mGlyphZl, badgeCx, badgeCy, capSz, 0.96F);
+    const float badgeCy = reserve.Y + reserve.H + capSz * 0.28F;
+    DrawCompactSwitchBadge(canvas, mGlyphZl, badgeCx, badgeCy, capSz, s, 0.96F);
 
     // 3. 2P Couch Co-op compatibility: compact NSMBUD Bubble prompt pill in
     //    bottom-right using NSMB2's own ht_Bubble_00 sprite.
@@ -716,57 +832,27 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double seconds) noexcep
     const float h = canvas.Height();
     const float s = h / 720.0F;
     const float t = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.05));
-    const std::string lang = mLangOverride.empty()
-        ? StarboardCtr::TitleActiveLanguageCode()
-        : std::string(mLangOverride);
-    const auto str = GetNsmb2LocalizedStrings(lang);
 
-    // USER-011: Large, bold NSMBUD World Map overview strip (0.185H -> ~35.5% width).
+    // 100% native CourseSelect_00 World Map overview capsule (P_MapBace):
+    // ZERO synthetic cream card, ZERO crimson footer bar! Just NSMB2's own
+    // clean upscaled map widget + ONE compact unobtrusive SM3DL-style (-) badge.
     const auto card = ComputeWorldMapCardLayout(w, h);
-    const float outerRad = 14.0F * s;
-    const float mapRad = 9.0F * s;
 
-    // 1. Live animated CourseSelect_00 path overview via ScreenRegion.
     StarboardCtr::TitleOverlayScreenRegion region{};
     region.Target = card.MapScreenRect;
     region.SourceLeft = kWorldMapSrcLeft;
     region.SourceTop = kWorldMapSrcTop;
     region.SourceRight = kWorldMapSrcRight;
     region.SourceBottom = kWorldMapSrcBottom;
-    region.Round = false;
+    region.Round = true;
     canvas.ScreenRegion(region);
 
-    // 2. Crisp NSMBUD outer frame painted around the live map cutout (leaves MapScreenRect unpainted).
-    const Rect& o = card.OuterCard;
-    const Rect& m = card.MapScreenRect;
-    const uint32_t frameCol = ScaleAlpha(kColCream, t);
-    const uint32_t barBg = ScaleAlpha(kColMarioRedDark, 0.96F * t);
-
-    // Soft outer shadow ring.
-    canvas.StrokeRect({o.X - 1.5F * s, o.Y + 2.0F * s, o.W + 3.0F * s, o.H + 3.0F * s},
-                      ScaleAlpha(kColShadow, 0.85F * t), outerRad + 2.0F * s, 5.0F * s);
-    // Top, left, right frame strips around MapScreenRect.
-    canvas.FillRectCorners({o.X, o.Y, o.W, m.Y - o.Y}, frameCol, outerRad, C::Top);
-    canvas.FillRect({o.X, m.Y, m.X - o.X, m.H}, frameCol, 0.0F);
-    canvas.FillRect({m.X + m.W, m.Y, (o.X + o.W) - (m.X + m.W), m.H}, frameCol, 0.0F);
-    // Bottom action bar band (rounded bottom corners).
-    const float botBandY = m.Y + m.H;
-    canvas.FillRectCorners({o.X, botBandY, o.W, (o.Y + o.H) - botBandY},
-                           barBg, outerRad, C::Bottom);
-    // Crisp inner gold trim around the map viewport & outer Mario gold rim.
-    canvas.StrokeRect(m, ScaleAlpha(kColCoinGold, 0.95F * t), mapRad, std::max(1.5F, 2.2F * s));
-    canvas.StrokeRect(o, ScaleAlpha(kColCoinGold, t), outerRad, std::max(2.0F, 3.0F * s));
-
-    // 3. Integrated Switch button prompt bar inside bottom crimson footer:
-    //    (-) Worlds    (+) Pause    (A) Enter
-    const float cy = card.ActionBar.Y + card.ActionBar.H * 0.5F;
+    // Compact SM3DL-style (-) Switch badge tucked cleanly at bottom-left corner
+    // of the native map widget (tapping the widget or pressing (-) opens Full World Map).
     const float glyphSz = std::max(16.0F, 19.0F * s);
-    const float fontSz = std::max(13.0F, 15.0F * s);
-    float x = card.ActionBar.X + 8.0F * s;
-    const float gap = 16.0F * s;
-    x += DrawSwitchHintPair(canvas, B::Minus, str.WorldsHint, x, cy, glyphSz, fontSz, kColWhite, s, t) + gap;
-    x += DrawSwitchHintPair(canvas, B::Plus, str.PauseHint, x, cy, glyphSz, fontSz, kColWhite, s, t) + gap;
-    (void)DrawSwitchHintPair(canvas, B::A, str.EnterHint, x, cy, glyphSz, fontSz, kColCoinGoldGlow, s, t);
+    const float badgeCx = card.MapScreenRect.X + 12.0F * s;
+    const float badgeCy = card.MapScreenRect.Y + card.MapScreenRect.H - 10.0F * s;
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, glyphSz, s, t);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
@@ -898,8 +984,11 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
         AddHitBox(wr, kWorldNodes[i].TouchX, kWorldNodes[i].TouchY);
 
         if (unlocked) {
-            DrawNsmbudPill(canvas, wr, sel, s * 0.85F, seconds, t,
-                           isCurrent ? kColMarioRed : kColCoinGold);
+            DrawOgButton3Slice(canvas, wr, sel, s * 0.85F, seconds, t,
+                               sel ? kColWhite : kColPillIdle,
+                               mTexWhiteBtnLeft, mTexWhiteBtnCenter,
+                               mTexCursorTop, mTexCursorBot,
+                               isCurrent ? kColMarioRed : kColCoinGold);
             const float lift = sel ? -2.0F * s : 0.0F;
             if (mTexWorldArt[i] != 0U) {
                 const Rect artRect{wr.X + 6.0F * s, wr.Y + lift + 5.0F * s,
@@ -945,7 +1034,9 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
 }
 
 void Nsmb2NsmbudOverlay::DrawTitlePlayerSelect(Canvas& canvas, double seconds) noexcept {
-    // 100% BRIGHT, UNDIMMED 16:9 TITLE SCREEN! Zero full-screen scrim, zero 4:3 3DS box!
+    // 100% BRIGHT, UNDIMMED 16:9 TITLE SCREEN with VERTICAL top-to-bottom layout
+    // matching NSMB2's exact original Up/Down cursor navigation (Solo -> Co-op ->
+    // Options), rendered with NSMB2's own tr_ButtonParts2 .bclim button artwork!
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -958,85 +1049,93 @@ void Nsmb2NsmbudOverlay::DrawTitlePlayerSelect(Canvas& canvas, double seconds) n
 
     ClearHitBoxes();
 
-    // Normalize PlayerSelect cursor (0=Options, 1=Solo Play, 2=Co-op Play).
+    // PlayerSelect / TitleModeSelect cursor (1=Solo Play, 2=Co-op Play, 0=Options).
     const int32_t cur = mSnap.PlayerSelectCursor;
     const bool soloSel = (cur == 1);
     const bool coopSel = (cur == 2);
     const bool optSel = (cur == 0);
 
-    // Two wide floating NSMBUD cards side-by-side below the giant 3D logo.
-    const float cardW = 290.0F * s;
-    const float cardH = 82.0F * s;
-    const float gapX = 28.0F * s;
-    const float rowW = cardW * 2.0F + gapX;
-    const float rowX = (w - rowW) * 0.5F;
-    const float rowY = h * 0.625F;
-
-    const Rect soloRect{rowX, rowY, cardW, cardH};
-    const Rect coopRect{rowX + cardW + gapX, rowY, cardW, cardH};
-    const float optW = 220.0F * s;
+    // Vertical top-to-bottom stack cleanly below the 0.75x 3D Title Logo and
+    // above the (C) 2012 Nintendo copyright bar!
+    const float cardW = 316.0F * s;
+    const float cardH = 66.0F * s;
+    const float gapY = 14.0F * s;
+    const float optW = 244.0F * s;
     const float optH = 44.0F * s;
-    const Rect optRect{(w - optW) * 0.5F, rowY + cardH + 18.0F * s, optW, optH};
+    const float startY = h * 0.555F;
+
+    const Rect soloRect{(w - cardW) * 0.5F, startY, cardW, cardH};
+    const Rect coopRect{(w - cardW) * 0.5F, startY + cardH + gapY, cardW, cardH};
+    const Rect optRect{(w - optW) * 0.5F, coopRect.Y + cardH + gapY, optW, optH};
 
     // Register exact PlayerSelect_00 lower-screen touch centers for handheld taps.
     AddHitBox(soloRect, 160U, 96U);
     AddHitBox(coopRect, 160U, 163U);
     AddHitBox(optRect, 160U, 224U);
 
-    // Card 1: Solo Play (Mario Crimson accent + ht_MarioSideL_00 art).
-    DrawNsmbudPill(canvas, soloRect, soloSel, s, seconds, alpha, kColMarioRed);
-    const float artH = cardH * 0.74F;
+    // Button 1 (Top): Solo Play (authentic NSMB2 button + ht_MarioSideL_00 art).
+    DrawOgButton3Slice(canvas, soloRect, soloSel, s, seconds, alpha,
+                       soloSel ? Rgba(255, 248, 220, 255) : Rgba(250, 244, 228, 244),
+                       mTexBtnLeft, mTexBtnCenter, mTexCursorTop, mTexCursorBot, kColMarioRed);
+    const float artH = cardH * 0.78F;
     const float artW = artH * 0.80F;
+    const float soloLift = soloSel ? -2.0F * s : 0.0F;
     if (mTexMarioSide != 0U) {
         canvas.Image(mTexMarioSide,
-                     {soloRect.X + soloRect.W - artW - 14.0F * s,
-                      soloRect.Y + (cardH - artH) * 0.5F - 2.0F * s - (soloSel ? 2.5F * s : 0.0F),
+                     {soloRect.X + soloRect.W - artW - 18.0F * s,
+                      soloRect.Y + (cardH - artH) * 0.5F + soloLift,
                       artW, artH},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
     } else {
         canvas.FillCircle(soloRect.X + soloRect.W - 38.0F * s, soloRect.Y + cardH * 0.5F,
-                          20.0F * s, ScaleAlpha(kColMarioRed, alpha));
+                          18.0F * s, ScaleAlpha(kColMarioRed, alpha));
     }
-    const Rect soloLabel{soloRect.X + 18.0F * s, soloRect.Y - (soloSel ? 2.5F * s : 0.0F),
-                         soloRect.W - artW - 32.0F * s, cardH};
+    const Rect soloLabel{soloRect.X + 20.0F * s, soloRect.Y + soloLift,
+                         soloRect.W - artW - 38.0F * s, cardH};
     DrawCenteredText(canvas, soloSel ? Font::Title : Font::Text,
-                     (soloSel ? 26.0F : 24.0F) * s, soloLabel,
+                     (soloSel ? 24.0F : 22.5F) * s, soloLabel,
                      ScaleAlpha(soloSel ? kColMarioRed : kColInk, alpha), str.SoloPlay, false, s);
 
-    // Card 2: Co-op Play (Mario + Luigi art + Emerald/Crimson accents).
-    DrawNsmbudPill(canvas, coopRect, coopSel, s, seconds, alpha, kColLuigiGreen);
-    const float art2H = cardH * 0.74F;
+    // Button 2 (Middle): Co-op Play (authentic NSMB2 button + Mario & Luigi art).
+    DrawOgButton3Slice(canvas, coopRect, coopSel, s, seconds, alpha,
+                       coopSel ? Rgba(244, 255, 244, 255) : Rgba(250, 244, 228, 244),
+                       mTexBtnLeft, mTexBtnCenter, mTexCursorTop, mTexCursorBot, kColLuigiGreen);
+    const float art2H = cardH * 0.78F;
     const float art2W = art2H * 0.80F;
+    const float coopLift = coopSel ? -2.0F * s : 0.0F;
     if (mTexMarioSide != 0U && mTexLuigiSide != 0U) {
-        const float lift = coopSel ? -2.5F * s : 0.0F;
         canvas.Image(mTexLuigiSide,
-                     {coopRect.X + coopRect.W - art2W - 10.0F * s,
-                      coopRect.Y + (cardH - art2H) * 0.5F + lift, art2W, art2H},
+                     {coopRect.X + coopRect.W - art2W - 12.0F * s,
+                      coopRect.Y + (cardH - art2H) * 0.5F + coopLift, art2W, art2H},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
         canvas.Image(mTexMarioSide,
-                     {coopRect.X + coopRect.W - art2W * 1.55F - 10.0F * s,
-                      coopRect.Y + (cardH - art2H) * 0.5F + lift + 1.5F * s, art2W, art2H},
+                     {coopRect.X + coopRect.W - art2W * 1.55F - 12.0F * s,
+                      coopRect.Y + (cardH - art2H) * 0.5F + coopLift + 1.0F * s, art2W, art2H},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
     } else {
-        canvas.FillCircle(coopRect.X + coopRect.W - 52.0F * s, coopRect.Y + cardH * 0.5F,
-                          16.0F * s, ScaleAlpha(kColMarioRed, alpha));
+        canvas.FillCircle(coopRect.X + coopRect.W - 50.0F * s, coopRect.Y + cardH * 0.5F,
+                          15.0F * s, ScaleAlpha(kColMarioRed, alpha));
         canvas.FillCircle(coopRect.X + coopRect.W - 28.0F * s, coopRect.Y + cardH * 0.5F,
-                          16.0F * s, ScaleAlpha(kColLuigiGreen, alpha));
+                          15.0F * s, ScaleAlpha(kColLuigiGreen, alpha));
     }
-    const Rect coopLabel{coopRect.X + 16.0F * s, coopRect.Y - (coopSel ? 2.5F * s : 0.0F),
-                         coopRect.W - art2W * 1.65F - 24.0F * s, cardH};
+    const Rect coopLabel{coopRect.X + 18.0F * s, coopRect.Y + coopLift,
+                         coopRect.W - art2W * 1.65F - 28.0F * s, cardH};
     DrawCenteredText(canvas, coopSel ? Font::Title : Font::Text,
-                     (coopSel ? 25.0F : 23.5F) * s, coopLabel,
+                     (coopSel ? 23.5F : 22.0F) * s, coopLabel,
                      ScaleAlpha(coopSel ? kColLuigiGreen : kColInk, alpha), str.CoopPlay, false, s);
 
-    // Card 3: Centered Options pill cleanly above (C) 2012 Nintendo bar.
-    DrawNsmbudPill(canvas, optRect, optSel, s, seconds, alpha, kColCoinGold);
-    DrawCenteredText(canvas, Font::Text, 20.0F * s,
-                     {optRect.X, optRect.Y - (optSel ? 2.5F * s : 0.0F), optRect.W, optRect.H},
+    // Button 3 (Bottom): Options (compact authentic NSMB2 button above copyright bar).
+    DrawOgButton3Slice(canvas, optRect, optSel, s, seconds, alpha,
+                       optSel ? Rgba(255, 248, 220, 255) : Rgba(250, 244, 228, 242),
+                       mTexWhiteBtnLeft, mTexWhiteBtnCenter, mTexCursorTop, mTexCursorBot, kColCoinGold);
+    DrawCenteredText(canvas, optSel ? Font::Title : Font::Text, 19.5F * s,
+                     {optRect.X, optRect.Y - (optSel ? 2.0F * s : 0.0F), optRect.W, optRect.H},
                      ScaleAlpha(optSel ? kColMarioRed : kColInk, alpha), str.Options, false, s);
 }
 
 void Nsmb2NsmbudOverlay::DrawTitleMarioSelect(Canvas& canvas, double seconds) noexcept {
+    // VERTICAL top-to-bottom stack matching MarioSelect_00 Up/Down navigation
+    // (Mario Game top, Coin Rush bottom) using authentic NSMB2 .bclim buttons!
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1052,56 +1151,52 @@ void Nsmb2NsmbudOverlay::DrawTitleMarioSelect(Canvas& canvas, double seconds) no
     const bool marioSel = (mSnap.MarioSelectCursor == 0);
     const bool coinSel = (mSnap.MarioSelectCursor == 1);
 
-    const float cardW = 300.0F * s;
-    const float cardH = 86.0F * s;
-    const float gapX = 28.0F * s;
-    const float rowX = (w - (cardW * 2.0F + gapX)) * 0.5F;
-    const float rowY = h * 0.635F;
+    const float cardW = 324.0F * s;
+    const float cardH = 70.0F * s;
+    const float gapY = 16.0F * s;
+    const float startY = h * 0.580F;
 
-    const Rect marioRect{rowX, rowY, cardW, cardH};
-    const Rect coinRect{rowX + cardW + gapX, rowY, cardW, cardH};
+    const Rect marioRect{(w - cardW) * 0.5F, startY, cardW, cardH};
+    const Rect coinRect{(w - cardW) * 0.5F, startY + cardH + gapY, cardW, cardH};
     AddHitBox(marioRect, 160U, 78U);
     AddHitBox(coinRect, 160U, 126U);
 
-    DrawNsmbudPill(canvas, marioRect, marioSel, s, seconds, alpha, kColMarioRed);
+    DrawOgButton3Slice(canvas, marioRect, marioSel, s, seconds, alpha,
+                       marioSel ? Rgba(255, 248, 220, 255) : Rgba(250, 244, 228, 244),
+                       mTexBtnLeft, mTexBtnCenter, mTexCursorTop, mTexCursorBot, kColMarioRed);
+    const float mLift = marioSel ? -2.0F * s : 0.0F;
     if (mTexMarioSide != 0U) {
-        const float ah = cardH * 0.84F;
+        const float ah = cardH * 0.80F;
         const float aw = ah * 0.80F;
         canvas.Image(mTexMarioSide,
-                     {marioRect.X + marioRect.W - aw - 14.0F * s,
-                      marioRect.Y + (cardH - ah) * 0.5F, aw, ah},
+                     {marioRect.X + marioRect.W - aw - 18.0F * s,
+                      marioRect.Y + (cardH - ah) * 0.5F + mLift, aw, ah},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
     }
-    DrawCenteredText(canvas, Font::Title, 26.0F * s,
-                     {marioRect.X + 16.0F * s, marioRect.Y, marioRect.W - 84.0F * s, cardH},
+    DrawCenteredText(canvas, marioSel ? Font::Title : Font::Text, 24.5F * s,
+                     {marioRect.X + 18.0F * s, marioRect.Y + mLift, marioRect.W - 86.0F * s, cardH},
                      ScaleAlpha(marioSel ? kColMarioRed : kColInk, alpha), str.MarioGame, false, s);
 
-    DrawNsmbudPill(canvas, coinRect, coinSel, s, seconds, alpha, kColCoinGold);
+    DrawOgButton3Slice(canvas, coinRect, coinSel, s, seconds, alpha,
+                       coinSel ? Rgba(255, 248, 214, 255) : Rgba(250, 244, 228, 244),
+                       mTexBtnLeft, mTexBtnCenter, mTexCursorTop, mTexCursorBot, kColCoinGold);
+    const float cLift = coinSel ? -2.0F * s : 0.0F;
     if (mTexTotalCoin != 0U) {
-        const float ic = 44.0F * s;
+        const float ic = 40.0F * s;
         canvas.Image(mTexTotalCoin,
-                     {coinRect.X + coinRect.W - ic - 18.0F * s,
-                      coinRect.Y + (cardH - ic) * 0.5F, ic, ic},
+                     {coinRect.X + coinRect.W - ic - 20.0F * s,
+                      coinRect.Y + (cardH - ic) * 0.5F + cLift, ic, ic},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
     }
-    DrawCenteredText(canvas, Font::Title, 26.0F * s,
-                     {coinRect.X + 16.0F * s, coinRect.Y, coinRect.W - 76.0F * s, cardH},
+    DrawCenteredText(canvas, coinSel ? Font::Title : Font::Text, 24.5F * s,
+                     {coinRect.X + 18.0F * s, coinRect.Y + cLift, coinRect.W - 80.0F * s, cardH},
                      ScaleAlpha(coinSel ? Rgba(188, 122, 0, 255) : kColInk, alpha),
                      str.CoinRush, false, s);
-
-    // Compact (A) Select / (B) Back pill cleanly above copyright bar.
-    const float barW = 240.0F * s;
-    const float barH = 32.0F * s;
-    const Rect bar{(w - barW) * 0.5F, rowY + cardH + 18.0F * s, barW, barH};
-    canvas.FillRect(bar, ScaleAlpha(kColDarkPill, alpha), barH * 0.5F);
-    float hx = bar.X + 20.0F * s;
-    const float hcy = bar.Y + barH * 0.5F;
-    hx += DrawSwitchHintPair(canvas, B::A, str.SelectHint, hx, hcy, 19.0F * s, 15.0F * s, kColWhite, s, alpha) + 22.0F * s;
-    (void)DrawSwitchHintPair(canvas, B::B, str.Back, hx, hcy, 19.0F * s, 15.0F * s, kColWhite, s, alpha);
 }
 
 void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noexcept {
-    // Bright 100% undimmed 16:9 Title Screen with 3 side-by-side NSMBUD Save Cards!
+    // Bright 100% undimmed 16:9 Title Screen with VERTICAL File 1 / 2 / 3 buttons
+    // matching FileSelect_00's exact Up/Down cursor navigation + authentic .bclim art!
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1114,50 +1209,51 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
 
     ClearHitBoxes();
 
-    const float cardW = 278.0F * s;
-    const float cardH = 112.0F * s;
-    const float gapX = 22.0F * s;
-    const float totalW = cardW * 3.0F + gapX * 2.0F;
-    const float startX = (w - totalW) * 0.5F;
-    const float cardY = h * 0.635F;
+    const float rowW = 436.0F * s;
+    const float rowH = 50.0F * s;
+    const float gapY = 8.0F * s;
+    const float startX = (w - rowW) * 0.5F;
+    const float startY = h * 0.545F;
 
     constexpr std::array<uint16_t, 3> kFileTouchY = {65U, 119U, 173U};
 
     for (size_t i = 0U; i < 3U; ++i) {
-        const Rect r{startX + static_cast<float>(i) * (cardW + gapX), cardY, cardW, cardH};
+        const Rect r{startX, startY + static_cast<float>(i) * (rowH + gapY), rowW, rowH};
         const bool sel = (mSnap.FileSelectCursor == static_cast<int32_t>(i));
         AddHitBox(r, 160U, kFileTouchY[i]);
-        DrawNsmbudPill(canvas, r, sel, s, seconds, alpha, kColMarioRed);
+        DrawOgButton3Slice(canvas, r, sel, s, seconds, alpha,
+                           sel ? Rgba(255, 250, 224, 255) : Rgba(252, 248, 236, 244),
+                           mTexWhiteBtnLeft, mTexWhiteBtnCenter,
+                           mTexCursorTop, mTexCursorBot, kColMarioRed);
 
-        const float lift = sel ? -2.5F * s : 0.0F;
-        // File number badge (top-left gold/red medallion).
-        const float badgeR = 16.5F * s;
-        const float bx = r.X + 26.0F * s;
-        const float by = r.Y + lift + 25.0F * s;
+        const float lift = sel ? -2.0F * s : 0.0F;
+        // File number medallion on the left.
+        const float badgeR = 15.0F * s;
+        const float bx = r.X + 28.0F * s;
+        const float by = r.Y + lift + rowH * 0.5F;
         canvas.FillCircle(bx, by, badgeR, ScaleAlpha(sel ? kColMarioRed : kColCoinGold, alpha));
         const char numBuf[2] = {static_cast<char>('1' + i), '\0'};
-        DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 20.0F : 19.0F) * s,
+        DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 18.5F : 17.5F) * s,
                          {bx - badgeR, by - badgeR, badgeR * 2.0F, badgeR * 2.0F},
                          ScaleAlpha(sel ? kColWhite : kColInk, alpha), numBuf, false, s);
 
         const auto& slot = mSnap.SaveSlots[i];
         if (!slot.Exists) {
-            DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 23.0F : 22.0F) * s,
-                             {r.X + 46.0F * s, r.Y + lift + 10.0F * s,
-                              r.W - 58.0F * s, r.H - 20.0F * s},
+            DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 21.0F : 20.0F) * s,
+                             {r.X + 52.0F * s, r.Y + lift, r.W - 68.0F * s, rowH},
                              ScaleAlpha(sel ? kColMarioRed : kColInk, alpha),
                              str.NewGame, false, s);
         } else {
             const std::string worldStr = FormatWorldLabel(slot.World, str);
-            canvas.Text(sel ? Font::Title : Font::Text, (sel ? 21.0F : 20.0F) * s,
-                        r.X + 52.0F * s, r.Y + lift + 14.0F * s,
+            canvas.Text(sel ? Font::Title : Font::Text, (sel ? 20.0F : 19.0F) * s,
+                        r.X + 54.0F * s, r.Y + lift + (slot.StarCount > 0U ? 9.0F : 17.0F) * s,
                         ScaleAlpha(sel ? kColMarioRed : kColInk, alpha), worldStr);
 
             // Profile stars row (up to 5 stars).
-            const float starSz = 16.0F * s;
+            const float starSz = 14.0F * s;
             for (uint8_t st = 0U; st < slot.StarCount && st < 5U; ++st) {
-                const float sx = r.X + 52.0F * s + static_cast<float>(st) * (starSz + 4.0F * s);
-                const float sy = r.Y + lift + 43.0F * s;
+                const float sx = r.X + 54.0F * s + static_cast<float>(st) * (starSz + 3.0F * s);
+                const float sy = r.Y + lift + 34.0F * s;
                 if (mTexGoldStar != 0U) {
                     canvas.Image(mTexGoldStar, {sx, sy, starSz, starSz},
                                  0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
@@ -1167,17 +1263,18 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
                 }
             }
 
-            // Bottom-left Quick Save tag (if quick-saved) + Bottom-right Mario x Lives.
+            // Quick Save tag (if quick-saved) + right-aligned Mario x Lives.
             if (slot.HasQuickSave) {
-                const Rect qs{r.X + 14.0F * s, r.Y + lift + cardH - 32.0F * s, 96.0F * s, 21.0F * s};
-                canvas.FillRect(qs, ScaleAlpha(kColCoinGold, alpha), 10.5F * s);
-                DrawCenteredText(canvas, Font::Text, 12.5F * s, qs,
+                const Rect qs{r.X + rowW - 196.0F * s, r.Y + lift + (rowH - 20.0F * s) * 0.5F,
+                              88.0F * s, 20.0F * s};
+                canvas.FillRect(qs, ScaleAlpha(kColCoinGold, alpha), 10.0F * s);
+                DrawCenteredText(canvas, Font::Text, 12.0F * s, qs,
                                  ScaleAlpha(kColInk, alpha), str.QuickSaveBadge, false, s);
             }
 
-            const float headSz = 24.0F * s;
-            const float hx = r.X + cardW - 102.0F * s;
-            const float hy = r.Y + lift + cardH - 34.0F * s;
+            const float headSz = 22.0F * s;
+            const float hx = r.X + rowW - 94.0F * s;
+            const float hy = r.Y + lift + (rowH - headSz) * 0.5F;
             if (mTexMarioHead != 0U) {
                 canvas.Image(mTexMarioHead, {hx, hy, headSz, headSz},
                              0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, alpha));
@@ -1187,18 +1284,18 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
             }
             char livesBuf[16];
             std::snprintf(livesBuf, sizeof(livesBuf), "x%02u", static_cast<unsigned>(slot.Lives));
-            canvas.Text(Font::Text, 19.0F * s, hx + headSz + 6.0F * s, hy + 2.0F * s,
+            canvas.Text(Font::Text, 18.0F * s, hx + headSz + 6.0F * s, hy + 1.0F * s,
                         ScaleAlpha(kColInk, alpha), livesBuf);
         }
     }
 
-    // Action row directly underneath the 3 File Cards: Back / Copy / Delete pills.
-    const float btnW = 148.0F * s;
-    const float btnH = 36.0F * s;
-    const float btnGap = 18.0F * s;
+    // Action row directly underneath the 3 File rows: Back / Copy / Delete.
+    const float btnW = 136.0F * s;
+    const float btnH = 34.0F * s;
+    const float btnGap = 14.0F * s;
     const float btnRowW = btnW * 3.0F + btnGap * 2.0F;
     const float btnX = (w - btnRowW) * 0.5F;
-    const float btnY = cardY + cardH + 14.0F * s;
+    const float btnY = startY + 3.0F * (rowH + gapY) + 4.0F * s;
 
     const std::array<std::string_view, 3> labels = {str.Back, str.Copy, str.Delete};
     const std::array<uint16_t, 3> touchX = {48U, 158U, 268U};
@@ -1206,15 +1303,19 @@ void Nsmb2NsmbudOverlay::DrawTitleFileSelect(Canvas& canvas, double seconds) noe
         const Rect br{btnX + static_cast<float>(b) * (btnW + btnGap), btnY, btnW, btnH};
         const bool sel = (mSnap.FileSelectCursor == static_cast<int32_t>(3U + b));
         AddHitBox(br, touchX[b], 224U);
-        DrawNsmbudPill(canvas, br, sel, s, seconds, alpha,
-                       b == 2U ? kColMarioRed : kColCoinGold);
-        DrawCenteredText(canvas, Font::Text, 17.5F * s,
-                         {br.X, br.Y - (sel ? 2.5F * s : 0.0F), br.W, br.H},
+        DrawOgButton3Slice(canvas, br, sel, s, seconds, alpha,
+                           sel ? Rgba(255, 250, 224, 255) : Rgba(250, 244, 228, 240),
+                           mTexWhiteBtnLeft, mTexWhiteBtnCenter,
+                           mTexCursorTop, mTexCursorBot,
+                           b == 2U ? kColMarioRed : kColCoinGold);
+        DrawCenteredText(canvas, Font::Text, 17.0F * s,
+                         {br.X, br.Y - (sel ? 2.0F * s : 0.0F), br.W, br.H},
                          ScaleAlpha(sel ? kColMarioRed : kColInk, alpha), labels[b], false, s);
     }
 }
 
 void Nsmb2NsmbudOverlay::DrawTitleOption(Canvas& canvas, double seconds) noexcept {
+    // Authentic NSMB2 Option_00 dialog using OG .bclim window & white buttons!
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1228,58 +1329,66 @@ void Nsmb2NsmbudOverlay::DrawTitleOption(Canvas& canvas, double seconds) noexcep
     ClearHitBoxes();
 
     const float cardW = 540.0F * s;
-    const float cardH = 200.0F * s;
-    const Rect card{(w - cardW) * 0.5F, h * 0.625F, cardW, cardH};
-    const float rad = 18.0F * s;
+    const float cardH = 202.0F * s;
+    const Rect card{(w - cardW) * 0.5F, h * 0.590F, cardW, cardH};
+    DrawOgWindowFrame(canvas, card, s, alpha, mTexWinCornerTop, mTexWinCornerBot);
 
-    canvas.FillRect({card.X, card.Y + 6.0F * s, card.W, card.H}, ScaleAlpha(kColShadow, alpha), rad);
-    canvas.FillRect(card, ScaleAlpha(kColCream, alpha), rad);
-    canvas.StrokeRect(card, ScaleAlpha(kColCoinGold, alpha), rad, 3.0F * s);
-
-    // Row 0: Controls (Type 1 / Type 2) + crisp visual Switch ABXY hint.
+    // Row 0: Controls (Type 1 / Type 2) + accurate NSMBUD Switch control legend.
     const bool ctrlSel = (mSnap.OptionCursor == 0);
-    const Rect row0{card.X + 18.0F * s, card.Y + 12.0F * s, cardW - 36.0F * s, 68.0F * s};
+    const Rect row0{card.X + 20.0F * s, card.Y + 14.0F * s, cardW - 40.0F * s, 68.0F * s};
     AddHitBox(row0, 160U, 72U);
-    DrawNsmbudPill(canvas, row0, ctrlSel, s, seconds, alpha, kColMarioRed);
+    DrawOgButton3Slice(canvas, row0, ctrlSel, s, seconds, alpha,
+                       ctrlSel ? Rgba(255, 250, 224, 255) : Rgba(250, 245, 234, 246),
+                       mTexWhiteBtnLeft, mTexWhiteBtnCenter, mTexCursorTop, mTexCursorBot, kColMarioRed);
 
-    canvas.Text(Font::Text, 20.0F * s, row0.X + 18.0F * s, row0.Y + 9.0F * s,
+    const float r0Lift = ctrlSel ? -2.0F * s : 0.0F;
+    canvas.Text(Font::Text, 19.5F * s, row0.X + 18.0F * s, row0.Y + 9.0F * s + r0Lift,
                 ScaleAlpha(ctrlSel ? kColMarioRed : kColInk, alpha), str.Controls);
     const bool isType2 = (mSnap.OptionControlsType != 0U);
     const std::string_view typeText = isType2 ? str.Type2 : str.Type1;
-    const std::string_view mapDesc = isType2 ? "B / Y: Run    A / X: Jump" : "Y / X: Run    B / A: Jump";
-    const Rect typeChip{row0.X + row0.W - 134.0F * s, row0.Y + 8.0F * s, 116.0F * s, 28.0F * s};
-    canvas.FillRect(typeChip, ScaleAlpha(kColCoinGold, alpha), 14.0F * s);
-    DrawCenteredText(canvas, Font::Text, 16.0F * s, typeChip, ScaleAlpha(kColInk, alpha), typeText, false, s);
-    canvas.Text(Font::Text, 15.5F * s, row0.X + 18.0F * s, row0.Y + 39.0F * s,
+    const std::string_view mapDesc = isType2
+        ? "B/Y: Run   A/X: Jump   L/R/ZR: Spin   ZL: Item"
+        : "Y/X: Run   B/A: Jump   L/R/ZR: Spin   ZL: Item";
+    const Rect typeChip{row0.X + row0.W - 126.0F * s, row0.Y + 8.0F * s + r0Lift, 108.0F * s, 26.0F * s};
+    canvas.FillRect(typeChip, ScaleAlpha(kColCoinGold, alpha), 13.0F * s);
+    DrawCenteredText(canvas, Font::Text, 15.5F * s, typeChip, ScaleAlpha(kColInk, alpha), typeText, false, s);
+    canvas.Text(Font::Text, 14.5F * s, row0.X + 18.0F * s, row0.Y + 39.0F * s + r0Lift,
                 ScaleAlpha(kColInkMuted, alpha), mapDesc);
 
     // Row 1: SpotPass ON / OFF.
     const bool spSel = (mSnap.OptionCursor == 1);
-    const Rect row1{card.X + 18.0F * s, row0.Y + row0.H + 10.0F * s, cardW - 36.0F * s, 42.0F * s};
+    const Rect row1{card.X + 20.0F * s, row0.Y + row0.H + 10.0F * s, cardW - 40.0F * s, 44.0F * s};
     AddHitBox(row1, 160U, 172U);
-    DrawNsmbudPill(canvas, row1, spSel, s, seconds, alpha, kColMarioRed);
-    canvas.Text(Font::Text, 20.0F * s, row1.X + 18.0F * s, row1.Y + 10.0F * s,
+    DrawOgButton3Slice(canvas, row1, spSel, s, seconds, alpha,
+                       spSel ? Rgba(255, 250, 224, 255) : Rgba(250, 245, 234, 246),
+                       mTexWhiteBtnLeft, mTexWhiteBtnCenter, mTexCursorTop, mTexCursorBot, kColMarioRed);
+    const float r1Lift = spSel ? -2.0F * s : 0.0F;
+    canvas.Text(Font::Text, 19.5F * s, row1.X + 18.0F * s, row1.Y + 11.0F * s + r1Lift,
                 ScaleAlpha(spSel ? kColMarioRed : kColInk, alpha), str.SpotPass);
     const bool spOn = (mSnap.OptionSpotPass != 0U);
-    const Rect spChip{row1.X + row1.W - 106.0F * s, row1.Y + 7.0F * s, 88.0F * s, 28.0F * s};
-    canvas.FillRect(spChip, ScaleAlpha(spOn ? kColLuigiGreen : kColPillBorder, alpha), 14.0F * s);
-    DrawCenteredText(canvas, Font::Text, 16.0F * s, spChip,
+    const Rect spChip{row1.X + row1.W - 102.0F * s, row1.Y + 8.0F * s + r1Lift, 84.0F * s, 26.0F * s};
+    canvas.FillRect(spChip, ScaleAlpha(spOn ? kColLuigiGreen : kColPillBorder, alpha), 13.0F * s);
+    DrawCenteredText(canvas, Font::Text, 15.5F * s, spChip,
                      ScaleAlpha(spOn ? kColWhite : kColInk, alpha),
                      spOn ? str.OnLabel : str.OffLabel, false, s);
 
-    // Row 2: OK confirm pill (generous 20px breathing room so corner brackets clear Row 1).
+    // Row 2: OK confirm button.
     const bool okSel = (mSnap.OptionCursor == 2);
-    const Rect row2{(w - 176.0F * s) * 0.5F, row1.Y + row1.H + 20.0F * s, 176.0F * s, 36.0F * s};
+    const Rect row2{(w - 176.0F * s) * 0.5F, row1.Y + row1.H + 16.0F * s, 176.0F * s, 38.0F * s};
     AddHitBox(row2, 160U, 224U);
-    DrawNsmbudPill(canvas, row2, okSel, s, seconds, alpha, kColMarioRed);
+    DrawOgButton3Slice(canvas, row2, okSel, s, seconds, alpha,
+                       okSel ? Rgba(255, 250, 224, 255) : Rgba(250, 245, 234, 246),
+                       mTexWhiteBtnLeft, mTexWhiteBtnCenter, mTexCursorTop, mTexCursorBot, kColMarioRed);
     DrawCenteredText(canvas, okSel ? Font::Title : Font::Text, (okSel ? 19.0F : 18.0F) * s,
-                     {row2.X, row2.Y - (okSel ? 2.5F * s : 0.0F), row2.W, row2.H},
+                     {row2.X, row2.Y - (okSel ? 2.0F * s : 0.0F), row2.W, row2.H},
                      ScaleAlpha(okSel ? kColMarioRed : kColInk, alpha), str.OkLabel, false, s);
 }
 
 void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWorldMap) noexcept {
-    // USER-012: ONE SINGLE CLEAN NATIVE NSMBUD PAUSE CARD!
-    // Zero CourseSelect bleed-through, zero double grey bezels, zero stacked dim!
+    // Authentic OG NSMB2 CommonWindowA Pause panel using NSMB2's own .bclim
+    // window frame, white buttons, and golden selection brackets!
+    // Zero synthetic crimson ImGui header/footer, zero CourseSelect bleed-through,
+    // zero double bezels! (In-course PauseTop_00 already renders NSMB2's yellow PAUSE.)
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1291,57 +1400,41 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWo
 
     ClearHitBoxes();
 
-    // Soft single-layer scrim on World Map (In-Course PauseTop_00 already dims softly).
+    // Soft single-layer dim on World Map (In-Course PauseTop_00 already dims softly).
     if (isWorldMap) {
-        canvas.FillRect({0.0F, 0.0F, w, h}, ScaleAlpha(Rgba(12, 14, 24, 96), t), 0.0F);
+        canvas.FillRect({0.0F, 0.0F, w, h}, ScaleAlpha(Rgba(12, 14, 24, 88), t), 0.0F);
     }
 
-    const float cardW = 420.0F * s;
-    const float headerH = 60.0F * s;
+    const float cardW = 372.0F * s;
+    const float headerH = isWorldMap ? 44.0F * s : 16.0F * s;
     const float btnH = 54.0F * s;
     const float btnGap = 14.0F * s;
-    const float footerH = 40.0F * s;
-    const float bodyPad = 24.0F * s;
+    const float bodyPad = 20.0F * s;
     const size_t btnCount = isWorldMap
         ? 3U
         : ((mSnap.CommonWindowLayoutType == 5U) ? 1U : 2U);
-    const float cardH = headerH + bodyPad +
+    const float cardH = headerH +
                         static_cast<float>(btnCount) * btnH +
                         static_cast<float>(btnCount - 1U) * btnGap +
-                        bodyPad + footerH;
+                        bodyPad * 2.0F;
 
-    // Gentle native Switch pop-in scale (0.94 -> 1.00).
-    const float pop = 0.94F + 0.06F * t;
+    const float pop = 0.96F + 0.04F * t;
     const float rw = cardW * pop;
     const float rh = cardH * pop;
-    const Rect card{(w - rw) * 0.5F, (h - rh) * 0.5F, rw, rh};
-    const float rad = 20.0F * s;
+    // In-Course PauseTop_00 shows crisp white "PAUSE" near upper-center (~36..48% Y);
+    // place our clean OG button window cleanly below it so PAUSE shines above the box!
+    const float cy = isWorldMap ? (h * 0.50F) : (h * 0.69F);
+    const Rect card{(w - rw) * 0.5F, cy - rh * 0.5F, rw, rh};
 
-    // Elevation shadow + warm cream card body.
-    canvas.FillRect({card.X, card.Y + 10.0F * s, card.W, card.H},
-                    ScaleAlpha(Rgba(10, 8, 6, 155), t), rad);
-    canvas.FillRect(card, ScaleAlpha(kColCream, t), rad);
+    DrawOgWindowFrame(canvas, card, s, t, mTexWinCornerTop, mTexWinCornerBot);
 
-    // Vibrant NSMBUD Mario Crimson header band with rounded top corners.
-    const Rect hdr{card.X, card.Y, card.W, headerH * pop};
-    canvas.FillRectCorners(hdr, ScaleAlpha(kColMarioRed, t), rad, C::Top);
-    canvas.FillRect({hdr.X, hdr.Y + hdr.H - 3.0F * s, hdr.W, 3.0F * s},
-                    ScaleAlpha(kColCoinGold, t), 0.0F);
-    DrawCenteredText(canvas, Font::Title, 28.0F * s, hdr,
-                     ScaleAlpha(kColWhite, t), str.PauseTitle, true, s);
+    if (isWorldMap) {
+        const Rect hdr{card.X, card.Y + 8.0F * s, card.W, headerH * pop};
+        DrawCenteredText(canvas, Font::Title, 24.0F * s, hdr,
+                         ScaleAlpha(kColMarioRed, t), str.PauseTitle, false, s);
+    }
 
-    // Footer band inside the single card.
-    const Rect ftr{card.X, card.Y + card.H - footerH * pop, card.W, footerH * pop};
-    canvas.FillRectCorners(ftr, ScaleAlpha(Rgba(242, 232, 206, 255), t), rad, C::Bottom);
-    const float fcy = ftr.Y + ftr.H * 0.5F;
-    float fx = ftr.X + 44.0F * s;
-    fx += DrawSwitchHintPair(canvas, B::A, str.SelectHint, fx, fcy, 19.0F * s, 15.0F * s, kColInk, s, t) + 34.0F * s;
-    (void)DrawSwitchHintPair(canvas, B::B, str.ResumeHint, fx, fcy, 19.0F * s, 15.0F * s, kColInk, s, t);
-
-    // Single outer golden rim around the whole Pause card.
-    canvas.StrokeRect(card, ScaleAlpha(kColCoinGold, t), rad, std::max(2.5F, 3.5F * s));
-
-    // Clean NSMBUD pill buttons synced live to CommonWindowA's cursor:
+    // Authentic NSMB2 white buttons synced live to CommonWindowA's cursor:
     //   World Map Pause: Continue / Quick Save / Quit (3 buttons)
     //   In-Course Pause: Continue / Return to Map (2 buttons)
     const std::array<std::string_view, 3> labels = isWorldMap
@@ -1353,15 +1446,18 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds, bool isWo
 
     const float bx = card.X + 28.0F * s;
     const float bw = card.W - 56.0F * s;
-    float by = hdr.Y + hdr.H + bodyPad * pop;
+    float by = card.Y + (headerH + bodyPad * (isWorldMap ? 0.45F : 1.0F)) * pop;
 
     for (size_t i = 0U; i < btnCount; ++i) {
         const Rect br{bx, by, bw, btnH * pop};
         const bool sel = (mSnap.CommonWindowCursor == static_cast<int32_t>(i));
         AddHitBox(br, 160U, pauseTouchY[i]);
-        DrawNsmbudPill(canvas, br, sel, s, seconds, t, kColMarioRed);
-        DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 23.0F : 22.0F) * s,
-                         {br.X, br.Y - (sel ? 2.5F * s : 0.0F), br.W, br.H},
+        DrawOgButton3Slice(canvas, br, sel, s, seconds, t,
+                           sel ? Rgba(255, 250, 224, 255) : Rgba(248, 244, 232, 245),
+                           mTexWhiteBtnLeft, mTexWhiteBtnCenter,
+                           mTexCursorTop, mTexCursorBot, kColMarioRed);
+        DrawCenteredText(canvas, sel ? Font::Title : Font::Text, (sel ? 22.0F : 21.0F) * s,
+                         {br.X, br.Y - (sel ? 2.0F * s : 0.0F), br.W, br.H},
                          ScaleAlpha(sel ? kColMarioRed : kColInk, t), labels[i], false, s);
         by += (btnH + btnGap) * pop;
     }
@@ -1381,6 +1477,16 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     freeTex(mTexMarioHead);
     freeTex(mTexGoldStar);
     freeTex(mTexTotalCoin);
+    freeTex(mTexBtnLeft);
+    freeTex(mTexBtnCenter);
+    freeTex(mTexWhiteBtnLeft);
+    freeTex(mTexWhiteBtnCenter);
+    freeTex(mTexCursorTop);
+    freeTex(mTexCursorBot);
+    freeTex(mTexWinCornerTop);
+    freeTex(mTexWinCornerBot);
+    freeTex(mTexItemWinTop);
+    freeTex(mTexItemWinBot);
     for (auto& wt : mTexWorldArt) {
         freeTex(wt);
     }
@@ -1389,6 +1495,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mWorldMapCursor = 0U;
     mMode = Nsmb2OverlayMode::None;
     mPrevMode = Nsmb2OverlayMode::None;
+    mModeFrames = 0U;
     mCollected = {false, false, false};
     ClearHitBoxes();
 }

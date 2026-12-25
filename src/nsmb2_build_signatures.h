@@ -48,6 +48,14 @@ struct Nsmb2BuildInfo {
     uint32_t CourseSceneDrawOrigPc = 0U;
     uint32_t CourseViewRectPtr = 0U;
 
+    // Optional Title Screen 3D logo scaling hook (ScTitleMenu::execute vtable slot ->
+    // scales OpeningDemoMgr::sInstance + 0x2650 [slot 22 = title_logo.bcres] smoothly
+    // to 0.75x BEFORE OpeningDemoMgr::calc evaluates bone matrices from frame 0!).
+    // Zero on unverified regions.
+    uint32_t TitleMenuDrawVtableSlot = 0U;
+    uint32_t TitleMenuDrawOrigPc = 0U;
+    uint32_t OpeningDemoMgrPtr = 0U;
+
     [[nodiscard]] constexpr bool IsImmutableAddress(uint32_t addr) const noexcept {
         if ((addr & 3U) != 0U) {
             return false;
@@ -87,6 +95,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         0x0056A000U, 0x0006F5CCU,
         0x005DA000U, 0x00028F40U,
         0x005C4CACU, 0x003CE45CU, 0x005E64C0U,
+        0x005A731CU, 0x0024AEA0U, 0x005E5080U,
     },
     // North America v0 (CTR-P-ABEE, title 000400000007AE00)
     {

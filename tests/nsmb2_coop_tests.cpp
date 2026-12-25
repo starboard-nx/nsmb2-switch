@@ -387,26 +387,47 @@ void TestEndToEndCoopHooks() {
                 mem.GetU32(kAddr.RootTaskCalcVtableSlot) == kAddr.RootTaskCalcOrigPc,
             "Vtable slot words must match Co-op OFF policy");
 
-    // 3a-bis. 1P Solo in-course L/R/ZL/ZR triggers native Reserve Item drop (PlayerInputMgr+0x319=1),
-    //         while World Map leaves L/R untouched for World Switch!
+    // 3a-bis. 1P Solo in-course L/R/ZR does NSMBUD Spin Jump (ground -> adds Jump+Spin,
+    //         airborne -> pure native Mid-Air Twirl, NEVER wasting Reserve Item +0x319)!
     uint32_t regs[16]{};
     regs[13] = 0x0FF00000U;
     StarboardCtr::TitleCheatGuestState st{regs};
     uint32_t nextPc = 0U;
+    constexpr uint32_t kP1ObjAddr = 0x14100000U;
+    mem.MapRange(kP1ObjAddr, 0x1200U, 0U);
+    mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, kP1ObjAddr);
+    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000002U); // grounded (floor-contact flag bit 1)
+
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnR);
     regs[0] = kWipeTopAddr;
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
-                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U,
-            "World Map R press must not fire 1P Reserve Item drop");
+                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U,
+            "World Map R press must stay pure World Switch (no Jump or Reserve Item)");
+
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
     Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
-                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 1U,
-            "1P in-course R/ZR press must trigger native Reserve Item drop (+0x319=1)");
-    mem.PutU8(kInputMgrAddr + 0x319U, 0U);
+                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnR | kSeadBtnA)) ==
+                    (kSeadBtnR | kSeadBtnA),
+            "1P grounded R/ZR press must perform NSMBUD Spin Jump (Jump+Spin, never Reserve Item)");
+
+    // Airborne (floor-contact bit cleared): pressing R triggers pure native Mid-Air Twirl!
+    mem.PutU32(kP1ObjAddr + 0x1178U, 0x00000000U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
+    (void)coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc); // release ground latch
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnR);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnR);
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                nextPc == kAddr.WipeMgrCalcOrigPc && mem.GetU8(kInputMgrAddr + 0x319U) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnA) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnR) != 0U,
+            "1P airborne R/ZR press must pass pure native Mid-Air Twirl without injecting Jump");
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, 0U);
     mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, 0U);
 

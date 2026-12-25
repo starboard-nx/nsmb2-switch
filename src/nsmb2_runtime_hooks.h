@@ -38,6 +38,15 @@ class Nsmb2RuntimeHooks {
 public:
     static constexpr uint32_t kBgDrawPreHookPc = 0xFFFF0210U;
     static constexpr uint32_t kBgDrawPostHookPc = 0xFFFF0214U;
+    static constexpr uint32_t kTitleDrawPreHookPc = 0xFFFF0218U;
+    static constexpr float kTitleLogoScale = 0.75F;
+    static constexpr float kTitleLogoLiftY = 22.0F;
+    // Slot 22 (22 * 0x1BC + 0x28 = 0x2650) = Model/Demo/title_logo.bcres.
+    static constexpr uint32_t kOpeningDemoTitleLogoOff = 0x2650U;
+    static constexpr uint32_t kAnimModelNwModelOff = 0x08U;
+    static constexpr uint32_t kNwModelMatrixOff = 0x4CU;
+    static constexpr uint32_t kNwModelDirtyFlagsOff = 0x88U;
+    static constexpr uint32_t kNwModelDirtyBit = 0x800U;
     static constexpr float kTileCullExtraHalfWidth = 24.0F;
     static constexpr float kMinValidViewWidth = 160.0F;
     static constexpr float kMaxValidViewWidth = 1200.0F;
@@ -49,6 +58,7 @@ public:
         bool SignatureChecked = false;
         bool SignatureMatches = false;
         bool VtableHookPatched = false;
+        bool TitleLogoHookPatched = false;
         Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
         uint32_t UnreadableChecks = 0U;
         uint32_t TileCullWidenedCalls = 0U;
@@ -56,6 +66,7 @@ public:
         uint32_t TileCullPassthroughCalls = 0U;
         uint32_t TileCullStaleRestores = 0U;
         uint32_t TileCullSkippedWrites = 0U;
+        uint32_t TitleLogoScaledCalls = 0U;
     };
 
     [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
@@ -63,7 +74,8 @@ public:
     [[nodiscard]] bool HasActiveSavedCall() const noexcept { return mSaved.Active; }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
-        return pc == kBgDrawPreHookPc || pc == kBgDrawPostHookPc;
+        return pc == kBgDrawPreHookPc || pc == kBgDrawPostHookPc ||
+               pc == kTitleDrawPreHookPc;
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {
@@ -135,6 +147,11 @@ public:
         SyncVtableSlot(memory, mBuild->CourseSceneDrawVtableSlot,
                        mBuild->CourseSceneDrawOrigPc, kBgDrawPreHookPc,
                        mStats.VtableHookPatched);
+        if (mBuild->TitleMenuDrawVtableSlot != 0U && mBuild->TitleMenuDrawOrigPc != 0U) {
+            SyncVtableSlot(memory, mBuild->TitleMenuDrawVtableSlot,
+                           mBuild->TitleMenuDrawOrigPc, kTitleDrawPreHookPc,
+                           mStats.TitleLogoHookPatched);
+        }
         return !wasChecked && mStats.SignatureChecked;
     }
 
@@ -155,6 +172,9 @@ public:
         if (mBuild == nullptr) {
             return false;
         }
+        if (pc == kTitleDrawPreHookPc) {
+            return ExecuteTitleDrawPreHook(state, memory, nextPc);
+        }
         return ExecuteBgDrawPreHook(state, memory, nextPc);
     }
 
@@ -164,11 +184,13 @@ public:
         }
         const int written = std::snprintf(
             out, size,
-            "nsmb2_bg_widen=%d calls=%u restored=%u stale=%u",
+            "nsmb2_bg_widen=%d calls=%u restored=%u stale=%u logo_hook=%d logo_scaled=%u",
             mStats.VtableHookPatched ? 1 : 0,
             mStats.TileCullWidenedCalls,
             mStats.TileCullRestoredCalls,
-            mStats.TileCullStaleRestores);
+            mStats.TileCullStaleRestores,
+            mStats.TitleLogoHookPatched ? 1 : 0,
+            mStats.TitleLogoScaledCalls);
         if (written <= 0) {
             return 0U;
         }
@@ -192,7 +214,9 @@ private:
         mStats.SignatureChecked = false;
         mStats.SignatureMatches = false;
         mStats.VtableHookPatched = false;
+        mStats.TitleLogoHookPatched = false;
         mStats.Region = Nsmb2BuildRegion::Unknown;
+        mLastScaledLogoNwModel = 0U;
     }
 
     static void WriteLe32(uint8_t* dst, uint32_t val) noexcept {
@@ -298,6 +322,71 @@ private:
     }
 
     template <typename GuestState, typename Memory>
+    bool ExecuteTitleDrawPreHook(GuestState& state, const Memory& memory,
+                                 uint32_t* nextPc) noexcept {
+        const uint32_t origPc = mBuild->TitleMenuDrawOrigPc;
+        const auto branchOrig = [&]() noexcept -> bool {
+            state.r[15] = origPc;
+            if (nextPc != nullptr) {
+                *nextPc = origPc;
+            }
+            return true;
+        };
+
+        // Smoothly scale title_logo.bcres (OpeningDemoMgr + 0x29E8 -> ModelAnim ->
+        // nw::gfx::Model at +0x08 -> 3x4 row-major world matrix at +0x4C) to 0.75x
+        // from Frame 0 so the 3D Title Logo sits cleanly above the vertical menu
+        // with zero sudden jump during fade-in!
+        uint32_t demoPtr = 0U;
+        uint32_t animPtr = 0U;
+        uint32_t nwModel = 0U;
+        if (mBuild->OpeningDemoMgrPtr != 0U &&
+            memory.Read32(mBuild->OpeningDemoMgrPtr, &demoPtr) &&
+            demoPtr >= 0x00100000U && (demoPtr & 3U) == 0U &&
+            memory.Read32(demoPtr + kOpeningDemoTitleLogoOff, &animPtr) &&
+            animPtr >= 0x00100000U && (animPtr & 3U) == 0U &&
+            memory.Read32(animPtr + kAnimModelNwModelOff, &nwModel) &&
+            nwModel >= 0x00100000U && (nwModel & 3U) == 0U &&
+            memory.IsMapped(nwModel + kNwModelMatrixOff, 0x40U)) {
+            uint32_t m00Bits = 0U;
+            uint32_t m11Bits = 0U;
+            uint32_t m22Bits = 0U;
+            uint32_t tyBits = 0U;
+            if (memory.Read32(nwModel + kNwModelMatrixOff + 0x00U, &m00Bits) &&
+                memory.Read32(nwModel + kNwModelMatrixOff + 0x14U, &m11Bits) &&
+                memory.Read32(nwModel + kNwModelMatrixOff + 0x28U, &m22Bits) &&
+                memory.Read32(nwModel + kNwModelMatrixOff + 0x1CU, &tyBits)) {
+                const float m00 = std::bit_cast<float>(m00Bits);
+                const float m11 = std::bit_cast<float>(m11Bits);
+                const float m22 = std::bit_cast<float>(m22Bits);
+                const float ty = std::bit_cast<float>(tyBits);
+                const bool nearUnitScale =
+                    std::isfinite(m00) && std::isfinite(m11) && std::isfinite(m22) &&
+                    std::isfinite(ty) &&
+                    std::fabs(m00 - 1.0F) <= 0.05F &&
+                    std::fabs(m11 - 1.0F) <= 0.05F &&
+                    std::fabs(m22 - 1.0F) <= 0.05F;
+                if (nearUnitScale) {
+                    const uint32_t scBits = std::bit_cast<uint32_t>(kTitleLogoScale);
+                    const uint32_t newTyBits = std::bit_cast<uint32_t>(ty + kTitleLogoLiftY);
+                    (void)memory.Write32(nwModel + kNwModelMatrixOff + 0x00U, scBits);
+                    (void)memory.Write32(nwModel + kNwModelMatrixOff + 0x14U, scBits);
+                    (void)memory.Write32(nwModel + kNwModelMatrixOff + 0x28U, scBits);
+                    (void)memory.Write32(nwModel + kNwModelMatrixOff + 0x1CU, newTyBits);
+                    uint32_t dirty = 0U;
+                    if (memory.Read32(nwModel + kNwModelDirtyFlagsOff, &dirty)) {
+                        (void)memory.Write32(nwModel + kNwModelDirtyFlagsOff,
+                                             dirty | kNwModelDirtyBit);
+                    }
+                    mLastScaledLogoNwModel = nwModel;
+                    ++mStats.TitleLogoScaledCalls;
+                }
+            }
+        }
+        return branchOrig();
+    }
+
+    template <typename GuestState, typename Memory>
     bool ExecuteBgDrawPreHook(GuestState& state, const Memory& memory,
                               uint32_t* nextPc) noexcept {
         const uint32_t origPc = mBuild->CourseSceneDrawOrigPc;
@@ -391,6 +480,7 @@ private:
     }
 
     const Nsmb2BuildInfo* mBuild = nullptr;
+    uint32_t mLastScaledLogoNwModel = 0U;
     SavedViewRect mSaved{};
     Stats mStats{};
 };

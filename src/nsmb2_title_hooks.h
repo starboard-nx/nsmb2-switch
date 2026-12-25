@@ -9,6 +9,10 @@
 #include <array>
 #include <optional>
 #include <string_view>
+#if defined(__SWITCH__)
+#include <cstdio>
+#include <sys/stat.h>
+#endif
 
 namespace StarboardTitle {
 
@@ -66,10 +70,10 @@ inline constexpr std::array<std::string_view, 14U> kNsmb2NsmbudButtonMapLabels =
     "B (Jump)",
     "X (Run / Fire)",
     "Y (Run / Fire)",
-    "L (World Prev / Bubble)",
-    "R (World Next / Bubble)",
+    "L (Spin / World Prev)",
+    "R (Spin / World Next)",
     "ZL (Drop Reserve Item)",
-    "ZR (Drop Reserve Item)",
+    "ZR (Spin / World Next)",
     "Start (+ Pause)",
     "Select (- World Map)",
     "D-Pad Up",
@@ -110,9 +114,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.OverlayHideTouchCursorHint = true;
     p.OverlayDisableVirtualCursor = true;
 
-    // Keep Switch ZL/ZR distinct from 3DS L/R so ZL/ZR drop in-level Reserve
-    // Item cleanly while L/R switch World Map views and 2P Co-op Bubble.
-    p.ZlZrAsShoulders = false;
+    // Mirror Switch ZL/ZR -> 3DS L/R AFTER TitleOverlay::HandleInput so:
+    //   - World Map: L/ZL = World Prev, R/ZR = World Next
+    //   - In-Course: CourseHud swallows ZL (Drop Reserve Item via player-driven
+    //     touch hold) while L / R / ZR all trigger native Spin Jump / Twirl!
+    p.ZlZrAsShoulders = true;
     p.ForegroundSpinSlices = 8U;
 
     // USER-011: Generous NSMBUD World Map overview strip (CourseSelect_00
@@ -127,7 +133,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Region 0 (USER-013): In-Course Coins -> Top-Left Row 3 directly under
     // the 3 Star Coin slots (PlaySceneTop1P_00: N_EffectPos [3..23, 3..33],
     // T_CoinSuuji [4..74, 6..31], T_Coin4Suuji / T_Coin2P [4..104, 6..32],
-    // P_X2 [89.2..102.8, 11.2..25.3]).
+    // P_X2 [89.2..102.8, 11.2..25.3]). Scale 0.60 matches Timer & Score (13.44px).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = -24.0F;
@@ -139,17 +145,19 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 3.0F;
         r.AnchorY = 6.0F;
         r.TargetX = 12.0F;
-        r.TargetY = 45.0F;
-        r.Scale = 0.62F;
+        r.TargetY = 47.0F;
+        r.Scale = 0.60F;
         r.WideSide = -1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
         r.SuppressDuringWideOverlay = true;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
     // Region 1 (USER-013): In-Course Timer -> Top-Right right-aligned baseline
     // (PlaySceneTop1P_00: N_TimerAll [326..396, 7..31], T_TimerSuuji [327..395, 7..32]).
+    // Scale 0.60 (font 22.4 * 0.60 = 13.44) matches Score (font 23.8 * 0.565 = 13.45)!
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 320.0F;
@@ -162,11 +170,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 7.0F;
         r.TargetX = 388.0F;
         r.TargetY = 8.0F;
-        r.Scale = 0.68F;
+        r.Scale = 0.60F;
         r.WideSide = 1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
         r.SuppressDuringWideOverlay = true;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -183,16 +192,17 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 238.0F;
         r.TargetX = 12.0F;
         r.TargetY = 232.0F;
-        r.Scale = 0.68F;
+        r.Scale = 0.64F;
         r.WideSide = -1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
         r.SuppressDuringWideOverlay = true;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
     // Region 3 (USER-011): World Map top-left Course Name, Best Coin & 3 Star/Moon Coins
-    // (MapSceneTop_00) - scaled boldly to 0.84x like NSMBUD!
+    // (MapSceneTop_00) - crisp proportional NSMBUD scale (0.76x).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 0.0F;
@@ -207,14 +217,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 4.0F;
         r.TargetX = 12.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.84F;
+        r.Scale = 0.76F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
     }
 
     // Region 4 (USER-011): World Map top-right Lives & Reserve Item indicator
-    // (MapSceneTop_00) - scaled boldly to 0.84x like NSMBUD!
+    // (MapSceneTop_00) - crisp proportional NSMBUD scale (0.76x).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 282.0F;
@@ -229,14 +239,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 5.0F;
         r.TargetX = 388.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.84F;
+        r.Scale = 0.76F;
         r.WideSide = 1.0F;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
     }
 
     // Region 5 (USER-011): World Map bottom-left Total Star Coins (MapSceneTop_00)
-    // - scaled boldly to 0.82x and lifted slightly clear of bottom-left FPS pill.
+    // - crisp 0.76x scale clear of bottom-left FPS pill.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 0.0F;
@@ -251,7 +261,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 238.0F;
         r.TargetX = 12.0F;
         r.TargetY = 228.0F;
-        r.Scale = 0.82F;
+        r.Scale = 0.76F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
@@ -360,6 +370,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 0: 1P / Coin Rush Reserve Item box presence anchor (StockIcon_00
     // at [190..306, 89..205] 1P, [192..308, 107..223] Coin Rush).
+    // Compact NSMBUD scale (0.165x -> ~57x57 px at 720p), framed authentically
+    // in DrawCourseHud using NSMB2's own ht_ItemWindowLT/LD_00.bclim chrome!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 188.0F;
@@ -376,7 +388,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 89.0F;
         r.TargetX = 200.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.22F;
+        r.Scale = 0.165F;
         r.WideSide = 0.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -385,6 +397,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 1: 1P / Coin Rush Reserve Item center fill and item icon (gated on Region 0).
+    // Centered cleanly inside the compact 0.165x Reserve Item slot.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 205.0F;
@@ -399,7 +412,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 89.0F;
         r.TargetX = 200.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.22F;
+        r.Scale = 0.165F;
         r.WideSide = 0.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -411,7 +424,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 2 (USER-013): In-course Lives Counter (1P PlaySceneInfoMeter_00 &
     // 2P PlaySceneInfoMeter_2P_00) -> Top-Left Row 1!
-    // AlignXWhenRegionMask shifts 2P P_MarioA (x=192) right by +14.0 so both
+    // Scale 0.565 (font 23.8 * 0.565 = 13.45px) harmonizes with Timer/Score/Coins.
+    // AlignXWhenRegionMask shifts 2P P_MarioA (x=192) right by +14.125 so both
     // 1P and 2P Mario icons land flush at X=12.0.
     {
         CtrTitleProfile::LowerHudRegion r{};
@@ -425,11 +439,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 42.0F;
         r.AnchorX = 217.0F;
         r.AnchorY = 5.0F;
-        r.TargetX = 26.0F;
-        r.TargetY = 8.0F;
+        r.TargetX = 26.125F;
+        r.TargetY = 7.5F;
         r.AlignXWhenRegionMask = (1U << 6U);
         r.AbsentTargetX = 12.0F;
-        r.Scale = 0.56F;
+        r.Scale = 0.565F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -440,8 +454,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 3 (USER-013): In-course 3 Star/Moon Coins for BOTH 1P and 2P ->
     // Top-Left Row 2 directly under Lives and above Coins!
+    // Scale 0.41 (40 * 0.41 = 16.4px dia -> crisp NSMBUD ~1.22x digit height).
     //   1P left edge = 25.0; 2P left edge = 90.0.
-    //   AnchorX=90, TargetX=12.0 (2P), AbsentTargetX=35.4 (1P -> 35.4 + (25-90)*0.36 = 12.0!).
+    //   AnchorX=90, TargetX=12.0 (2P), AbsentTargetX=38.65 (1P -> 38.65 + (25-90)*0.41 = 12.0!).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 12.0F;
@@ -457,8 +472,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetX = 12.0F;
         r.TargetY = 27.5F;
         r.AlignXWhenRegionMask = (1U << 6U);
-        r.AbsentTargetX = 35.4F;
-        r.Scale = 0.36F;
+        r.AbsentTargetX = 38.65F;
+        r.Scale = 0.41F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -482,7 +497,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 145.0F;
         r.TargetX = 12.0F;
         r.TargetY = 27.5F;
-        r.Scale = 0.36F;
+        r.Scale = 0.41F;
         r.WideSide = -1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -492,8 +507,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 5 (USER-013): In-course Score digits for BOTH 1P and 2P -> Top-Right
-    // horizontal row directly left of Timer! AnchorToMeasuredLeft aligns 1P & 2P
-    // identically at X=270.0 (~9 units left of Timer).
+    // horizontal row directly left of Timer! Scale 0.565 matches Timer height
+    // pixel-identically (23.8 * 0.565 = 13.45 vs 22.4 * 0.60 = 13.44)!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 29.0F;
@@ -507,9 +522,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 31.7F;
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = true;
-        r.TargetX = 270.0F;
-        r.TargetY = 8.5F;
-        r.Scale = 0.50F;
+        r.TargetX = 258.0F;
+        r.TargetY = 8.0F;
+        r.Scale = 0.565F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -519,8 +534,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 6: 2P Reserve Item box presence anchor (StockIcon_00 at 0.70x inside
-    // PlaySceneInfoMeter_2P_00 [235.4..316.6, 104.4..185.6]). Scale 0.314 (= 0.22 / 0.70)
-    // matches 1P Top-Center Reserve Item size pixel-identically!
+    // PlaySceneInfoMeter_2P_00 [235.4..316.6, 104.4..185.6]). Scale 0.236 (= 0.165 / 0.70)
+    // matches 1P compact Top-Center Reserve Item size pixel-identically!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 232.0F;
@@ -537,7 +552,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 104.0F;
         r.TargetX = 200.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.314F;
+        r.Scale = 0.236F;
         r.WideSide = 0.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -560,7 +575,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 104.0F;
         r.TargetX = 200.0F;
         r.TargetY = 6.0F;
-        r.Scale = 0.314F;
+        r.Scale = 0.236F;
         r.WideSide = 0.0F;
         r.YieldToUpperUi = true;
         r.YieldGroup = 1U;
@@ -735,6 +750,21 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 }
 
 inline void RegisterTitleHooks() noexcept {
+#if defined(__SWITCH__)
+    // Ensure .nro-only upgrades on existing Switch installs immediately benefit
+    // from the 256 MiB PICA texture budget (eliminating live=94/96 MiB eviction
+    // thrash in World 1-1) without ever overwriting an explicit user override.
+    struct stat cfgDirStat{};
+    struct stat budgetStat{};
+    if (::stat("sdmc:/switch/nsmb2/config", &cfgDirStat) == 0 &&
+        ::stat("sdmc:/switch/nsmb2/config/gl_texture_budget_mb", &budgetStat) != 0) {
+        if (std::FILE* f = std::fopen("sdmc:/switch/nsmb2/config/gl_texture_budget_mb", "wb")) {
+            static constexpr char kBudget[] = "256\n";
+            (void)std::fwrite(kBudget, 1U, sizeof(kBudget) - 1U, f);
+            std::fclose(f);
+        }
+    }
+#endif
     StarboardCtr::TitleHooks h{};
     h.Identity.Slug = "nsmb2";
     h.Identity.DisplayName = "New Super Mario Bros. 2";

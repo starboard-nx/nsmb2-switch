@@ -454,13 +454,24 @@ template <typename Memory>
         if (memory.Read8(optPtr + Nsmb2UiOffsets::kOptionSpotPass, &spotPass)) {
             snap.OptionSpotPass = spotPass != 0U ? 1U : 0U;
         }
-        if (memory.Read32(optPtr + Nsmb2UiOffsets::kOptionCursor, &optCursor) && optCursor < 4U) {
-            snap.OptionCursor = static_cast<int32_t>(optCursor);
-        }
+        // Option_00 ButtonGroup (0x0CC8) IDs verified from 0x0058428C = {3, 2, 1}:
+        //   grpId 0 = B_OnOff_03 (OK), grpId 1 = B_OnOff_02 (Controls),
+        //   grpId 2 = B_OnOff_01 (SpotPass).
+        // Normalize to DrawTitleOption vertical rows: 0=Controls, 1=SpotPass, 2=OK.
+        int32_t rawOptId = -1;
         const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
             memory, optPtr, Nsmb2UiOffsets::kOptionBtnGroup, -1);
-        if (grpId >= 0 && grpId < 4) {
-            snap.OptionCursor = grpId;
+        if (grpId >= 0 && grpId < 3) {
+            rawOptId = grpId;
+        } else if (memory.Read32(optPtr + Nsmb2UiOffsets::kOptionCursor, &optCursor) && optCursor < 3U) {
+            rawOptId = (optCursor == 1U) ? 1 : 0;
+        }
+        if (rawOptId == 1) {
+            snap.OptionCursor = 0; // Controls
+        } else if (rawOptId == 2) {
+            snap.OptionCursor = 1; // SpotPass
+        } else {
+            snap.OptionCursor = 2; // OK
         }
     }
 

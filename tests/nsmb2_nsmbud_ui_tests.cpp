@@ -222,13 +222,13 @@ void TestProfileInvariants() {
     Require(!Sm3dlNativeGame::CtrBootOverlayPhaseActive(p, false),
             "CtrBootOverlayPhaseActive must be false from frame 1");
 
-    // 2. USER-011: Bold World Map HUD + generous World Map overview strip.
-    Require(p.CornerMinimap.HeightFraction >= 0.175F, "World Map CornerMinimap must be >= 0.175H");
-    Require(p.UpperHudRegions[3].Scale >= 0.80F, "World Map Course Name/StarCoins must be >= 0.80x");
-    Require(p.UpperHudRegions[4].Scale >= 0.80F, "World Map Lives/ReserveItem must be >= 0.80x");
-    Require(p.UpperHudRegions[5].Scale >= 0.80F, "World Map Total StarCoins must be >= 0.80x");
+    // 2. USER-011: Crisp proportional World Map HUD + native map overview widget.
+    Require(p.CornerMinimap.HeightFraction >= 0.160F, "World Map CornerMinimap must be >= 0.160H");
+    Require(p.UpperHudRegions[3].Scale >= 0.74F, "World Map Course Name/StarCoins must be >= 0.74x");
+    Require(p.UpperHudRegions[4].Scale >= 0.74F, "World Map Lives/ReserveItem must be >= 0.74x");
+    Require(p.UpperHudRegions[5].Scale >= 0.74F, "World Map Total StarCoins must be >= 0.74x");
 
-    // 3. USER-013: Exact NSMBUD In-Course HUD alignment!
+    // 3. USER-013 & Wave 6: Exact NSMBUD In-Course HUD alignment & proportions!
     const auto& lives = p.LowerHudRegions[2];
     const auto& starCoins = p.LowerHudRegions[3];
     const auto& coins = p.UpperHudRegions[0];
@@ -240,6 +240,10 @@ void TestProfileInvariants() {
             "Top-Left column must share identical left edge TargetX == 12");
     Require(lives.TargetY < starCoins.TargetY && starCoins.TargetY < coins.TargetY,
             "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
+    Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud && p.UpperHudRegions[2].HideWithHud,
+            "Course UpperHudRegions must have HideWithHud=true for 1-frame post-pause lockstep sync");
+    Require(p.LowerHudRegions[0].Scale <= 0.175F,
+            "Reserve Item box must use compact NSMBUD scale (<= 0.175x)");
 
     // Clip 5 Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
@@ -256,7 +260,8 @@ void TestProfileInvariants() {
                 p.LowerDrawProbes[1].MaxWidth <= 36.0F,
             "Clip 5/6 fix: Probe 1 must match only single-quad 64x64 P_MarioA (zero 256x512 glyph overflow)");
 
-    // Top-Right horizontal row: Score (Lower 5) left of Timer (Upper 1) on same baseline.
+    // Top-Right horizontal row: Score (Lower 5) left of Timer (Upper 1) on same
+    // baseline AND exact matching visual digit height (23.8*0.565 = 13.45 vs 22.4*0.60 = 13.44)!
     const auto& score = p.LowerHudRegions[5];
     const auto& timer = p.UpperHudRegions[1];
     Require(score.WideSide == 1.0F && timer.WideSide == 1.0F,
@@ -265,9 +270,12 @@ void TestProfileInvariants() {
             "Score must sit cleanly to the left of Timer with breathing room");
     Require(std::fabs(score.TargetY - timer.TargetY) <= 1.0F,
             "Score and Timer must sit on the same top-right baseline");
+    Require(std::fabs(23.8F * score.Scale - 22.4F * timer.Scale) <= 0.15F,
+            "Wave 6: Score and Timer must have identical visual digit height");
 
-    // 4. USER-015: ZL/ZR distinct from L/R.
-    Require(!p.ZlZrAsShoulders, "ZlZrAsShoulders must be false for dedicated ZL/ZR Reserve Item");
+    // 4. USER-015 & Wave 6: ZlZrAsShoulders=true mirrors ZR -> R for Spin Jump
+    //    while CourseHud swallows ZL before mirroring for dedicated Reserve Item!
+    Require(p.ZlZrAsShoulders, "ZlZrAsShoulders must be true so ZR mirrors to R for Spin Jump");
 
     // 5. Fallback Title Menu never greys out the screen.
     Require(kNsmb2UndimmedTitleFallbackLayout.DimAlphaScale == 0.0F,
@@ -484,14 +492,25 @@ void TestOverlayModesAndRendering() {
 
         RecordingCanvas canvas(1920.0F, 1080.0F);
         ov.Draw(canvas, 2.2);
-        Require(canvas.FillRects > 6 && canvas.Texts.size() >= 3U, "PlayerSelect drew all 3 floating pills");
+        Require(canvas.FillRects >= 6 && canvas.Texts.size() >= 3U, "PlayerSelect drew all 3 vertical buttons");
 
+        // Vertical stack: tapping top-center (Solo Play, y ~ 0.60H) forwards to button 0 (160, 96),
+        // middle-center (Co-op Play, y ~ 0.71H) forwards to button 1 (160, 163),
+        // bottom-center (Options, y ~ 0.80H) forwards to button 2 (160, 224).
         in.PointerDown = true;
-        in.PointerX = 0.38F;
-        in.PointerY = 0.68F;
-        const auto touchRes = ov.HandleInput(in, snap);
-        Require(touchRes.GuestTouch && touchRes.GuestTouchX == 160U && touchRes.GuestTouchY == 96U,
-                "Tapping Solo Play pill forwards directly to PlayerSelect_00 button 0");
+        in.PointerX = 0.50F;
+        in.PointerY = 0.60F;
+        const auto touchSolo = ov.HandleInput(in, snap);
+        Require(touchSolo.GuestTouch && touchSolo.GuestTouchX == 160U && touchSolo.GuestTouchY == 96U,
+                "Tapping vertical top Solo Play button forwards directly to PlayerSelect_00 button 0");
+        in.PointerY = 0.71F;
+        const auto touchCoop = ov.HandleInput(in, snap);
+        Require(touchCoop.GuestTouch && touchCoop.GuestTouchX == 160U && touchCoop.GuestTouchY == 163U,
+                "Tapping vertical middle Co-op Play button forwards directly to PlayerSelect_00 button 1");
+        in.PointerY = 0.80F;
+        const auto touchOpt = ov.HandleInput(in, snap);
+        Require(touchOpt.GuestTouch && touchOpt.GuestTouchX == 160U && touchOpt.GuestTouchY == 224U,
+                "Tapping vertical bottom Options button forwards directly to PlayerSelect_00 button 2");
     }
 
     // 3. Title FileSelect & Title Option.
@@ -539,11 +558,12 @@ void TestOverlayModesAndRendering() {
 
         RecordingCanvas canvas(1920.0F, 1080.0F);
         ov.Draw(canvas, 4.3);
-        Require(canvas.Regions.size() == 1U, "WorldMapHud emits 1 ScreenRegion for live map");
+        Require(canvas.Regions.size() == 1U, "WorldMapHud emits 1 ScreenRegion for native map widget");
         const auto& reg = canvas.Regions[0];
-        Require((reg.Target.W / 1920.0F) >= 0.34F && (reg.Target.H / 1080.0F) >= 0.18F,
-                "USER-011: World Map overview strip must be >= 34% screen width and >= 18% height");
-        Require(canvas.Glyphs >= 3, "WorldMapHud draws (-), (+), (A) Switch caps");
+        Require((reg.Target.W / 1920.0F) >= 0.30F && (reg.Target.H / 1080.0F) >= 0.16F,
+                "Wave 6: Native World Map overview widget is cleanly sized without synthetic outer card");
+        Require(canvas.Glyphs == 1 && canvas.Texts.empty(),
+                "Wave 6: Native World Map HUD draws ONLY compact (-) badge with zero red-footer card");
 
         snap.CourseSelectValid = true;
         snap.UnlockedWorldsMask = (1U << 0U) | (1U << 1U) | (1U << 6U);
@@ -600,12 +620,26 @@ void TestOverlayModesAndRendering() {
         RecordingCanvas canvas(1280.0F, 720.0F);
         ov.Draw(canvas, 5.1);
         Require(canvas.Regions.empty(), "Single-layer Pause emits ZERO raw 3DS ScreenRegions");
-        Require(canvas.Texts.size() >= 6U, "Pause card renders title, 3 options, and footer");
+        Require(canvas.Texts.size() == 4U, "Authentic World Map Pause renders PAUSE title + 3 buttons (no bloated footer)");
 
+        // Wave 6 Post-Pause Lockstep Sync: In-Course Pause sets res.HideHud = true
+        // for ALL of Opening, Active, AND Closing so every HUD element hides and
+        // returns together in 1-frame lockstep!
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CommonWindowLayoutType = 2U;
+        for (const auto st : {Nsmb2PanelLifecycle::Opening, Nsmb2PanelLifecycle::Active,
+                              Nsmb2PanelLifecycle::Closing}) {
+            snap.CommonWindowState = st;
+            const auto pRes = ov.HandleInput(in, snap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CoursePause && pRes.HideHud && pRes.SuppressAutoModal,
+                    "Wave 6: CoursePause must set HideHud=true across Opening/Active/Closing for lockstep return");
+        }
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
         // Sub-confirmation (Yes/No LayoutType == 3) must NOT be hidden behind Pause card!
         snap.CommonWindowLayoutType = 3U;
         const auto confirmRes = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::None && !confirmRes.SuppressAutoModal,
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !confirmRes.SuppressAutoModal && !confirmRes.HideHud,
                 "Yes/No confirmation dialog (LayoutType == 3) falls through cleanly");
     }
 
@@ -641,7 +675,7 @@ void TestOverlayModesAndRendering() {
         const auto s2_2p = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(2U, 1920.0F, 1080.0F, true);
         Require(s0.CenterX < 150.0F && s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX,
                 "USER-013: 1P Star Coin slots sit left-to-right in Top-Left column");
-        Require(std::fabs(s2_2p.CenterX - (12.0F + (210.0F - 90.0F) * 0.36F) * 4.5F) < 0.1F,
+        Require(std::fabs(s2_2p.CenterX - (12.0F + (210.0F - 90.0F) * 0.41F) * 4.5F) < 0.1F,
                 "2P Star Coin slot 2 aligns sub-pixel accurately with LowerHudRegion 3");
 
         RecordingCanvas canvasAll3(1920.0F, 1080.0F);
@@ -650,9 +684,15 @@ void TestOverlayModesAndRendering() {
                 "ZERO dashed rings drawn when all 3 Star Coins are collected");
         Require(canvasAll3.Glyphs == 1, "CourseHud draws [ZL] cap under Reserve Item box");
 
-        // 2P Co-op via direct guest RAM.
-        in.LowerMarkCount = 0U;
+        // Wave 6: ZR must NOT be swallowed by CourseHud so ZlZrAsShoulders mirrors ZR -> R (Spin Jump)!
         in.Held = StarboardCtr::TitleOverlayButton::ZR;
+        const auto zrRes = ov.HandleInput(in, snap);
+        Require(!zrRes.GuestTouch && (zrRes.SwallowButtons & StarboardCtr::TitleOverlayButton::ZR) == 0U,
+                "Wave 6: ZR stays unswallowed in CourseHud for NSMBUD Spin Jump / Mid-Air Twirl");
+
+        // 2P Co-op via direct guest RAM + ZL Reserve Item hold.
+        in.LowerMarkCount = 0U;
+        in.Held = StarboardCtr::TitleOverlayButton::ZL;
         snap.CourseStarCoinsValid = true;
         snap.CourseIs2P = true;
         snap.CourseStarCoinsMask = 0x01U;
@@ -662,7 +702,7 @@ void TestOverlayModesAndRendering() {
                 "Direct guest RAM StarCoin mask decoded cleanly");
         Require(res2P.GuestTouch && res2P.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
                     res2P.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
-                "2P ZR hold forwards to 2P StockIcon_00 center (276, 146)");
+                "2P ZL hold forwards to 2P StockIcon_00 center (276, 146)");
         RecordingCanvas canvas2P(1920.0F, 1080.0F);
         ov.Draw(canvas2P, 6.2);
         bool sawBubblePrompt = false;
@@ -675,7 +715,7 @@ void TestOverlayModesAndRendering() {
 
         in.Held = 0U;
         const auto releaseRes = ov.HandleInput(in, snap);
-        Require(!releaseRes.GuestTouch, "Releasing ZR immediately stops GuestTouch (zero timers)");
+        Require(!releaseRes.GuestTouch, "Releasing ZL immediately stops GuestTouch (zero timers)");
     }
 
     ov.Shutdown();

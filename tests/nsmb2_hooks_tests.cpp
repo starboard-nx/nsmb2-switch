@@ -351,7 +351,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.BottomScreenOverlayMinBootDraws == 0xFFFFFFFFU,
             "legacy boot auto-open must stay disabled from Frame 1");
     Require(profile.StubUnknownServices, "unknown CTR services should auto-stub");
-    Require(!profile.ZlZrAsShoulders, "ZL/ZR stay distinct from L/R for dedicated Reserve Item drop");
+    Require(profile.ZlZrAsShoulders,
+            "ZlZrAsShoulders=true mirrors ZR -> R for Spin Jump while CourseHud swallows ZL for Reserve Item");
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,
@@ -1019,6 +1020,66 @@ void TestStarCoinSlotsOverlayAndDecoders() {
     overlay.Shutdown();
 }
 
+void TestTitleLogoScaleHook() {
+    const auto& eur = kNsmb2KnownBuilds[0];
+    Require(eur.TitleMenuDrawVtableSlot == 0x005A731CU &&
+                eur.TitleMenuDrawOrigPc == 0x0024AEA0U &&
+                eur.OpeningDemoMgrPtr == 0x005E5080U,
+            "EUR v0 build info must expose verified ScTitleMenu::execute title logo hook targets");
+
+    FakeHookMemory mem;
+    for (const auto& [addr, word] : eur.Words) {
+        mem.Words[addr] = word;
+    }
+    mem.Words[eur.CourseSceneDrawVtableSlot] = eur.CourseSceneDrawOrigPc;
+    mem.Words[eur.TitleMenuDrawVtableSlot] = eur.TitleMenuDrawOrigPc;
+
+    constexpr uint32_t kDemoPtr = 0x14001000U;
+    constexpr uint32_t kAnimPtr = 0x14005000U;
+    constexpr uint32_t kNwModel = 0x14006000U;
+    mem.Words[eur.OpeningDemoMgrPtr] = kDemoPtr;
+    mem.Words[kDemoPtr + Nsmb2RuntimeHooks::kOpeningDemoTitleLogoOff] = kAnimPtr;
+    mem.Words[kAnimPtr + Nsmb2RuntimeHooks::kAnimModelNwModelOff] = kNwModel;
+    // Populate 3x4 identity transform matrix + ty = 10.0F + dirtyFlags = 0.
+    for (uint32_t off = 0U; off < 0x40U; off += 4U) {
+        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + off] = 0U;
+    }
+    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U] = std::bit_cast<uint32_t>(1.0F);
+    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U] = std::bit_cast<uint32_t>(1.0F);
+    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U] = std::bit_cast<uint32_t>(1.0F);
+    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU] = std::bit_cast<uint32_t>(10.0F);
+
+    Nsmb2RuntimeHooks hooks;
+    Require(hooks.Update(mem) && hooks.GetStats().TitleLogoHookPatched,
+            "Update() must patch ScTitleMenu::draw vtable slot on EUR v0");
+    Require(mem.Words[eur.TitleMenuDrawVtableSlot] == Nsmb2RuntimeHooks::kTitleDrawPreHookPc,
+            "ScTitleMenu::draw vtable slot must hold kTitleDrawPreHookPc");
+
+    uint32_t regs[16]{};
+    StarboardCtr::TitleCheatGuestState st{regs};
+    uint32_t nextPc = 0U;
+    Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
+                nextPc == eur.TitleMenuDrawOrigPc,
+            "TitleLogo pre-hook must branch cleanly to ScTitleMenu::draw");
+    Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U]) -
+                      Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
+                std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U]) -
+                          Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
+                std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U]) -
+                          Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F,
+            "TitleLogo pre-hook must smoothly scale title_logo.bcres to 0.75x on Frame 0");
+    Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU]) -
+                      (10.0F + Nsmb2RuntimeHooks::kTitleLogoLiftY)) < 1e-5F &&
+                (mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelDirtyFlagsOff] &
+                 Nsmb2RuntimeHooks::kNwModelDirtyBit) != 0U,
+            "TitleLogo pre-hook must lift Y and mark nw::gfx::Model dirty bit 0x800");
+
+    // Second frame with matrix already at 0.75x must NOT compound scale or Y lift!
+    Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
+                hooks.GetStats().TitleLogoScaledCalls == 1U,
+            "TitleLogo pre-hook must stay idempotent and never compound scale across frames");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1039,6 +1100,7 @@ int main() {
     TestBuildSignaturesAllRegions();
     TestProfileAndLayoutBounds();
     TestRuntimeTileCullHook();
+    TestTitleLogoScaleHook();
     TestStarCoinSlotsOverlayAndDecoders();
 
     if (gFailures != 0) {

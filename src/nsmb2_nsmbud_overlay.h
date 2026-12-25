@@ -236,15 +236,17 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kStarCoinAnchorY = 99.0F;
     static constexpr float kStarCoinTargetX = 12.0F;
     static constexpr float kStarCoinTargetY = 27.5F;
-    static constexpr float kStarCoinScale = 0.36F;
+    static constexpr float kStarCoinScale = 0.41F;
 
     // Top-Center Reserve Item box center in 400x240 logical coords (LowerHudRegion 0).
+    // Compact NSMBUD scale (0.165 -> ~57x57 px at 720p) framed with NSMB2's own
+    // ht_ItemWindowLT/LD_00.bclim chrome!
     static constexpr float kReserveTargetX = 200.0F;
     static constexpr float kReserveTargetY = 6.0F;
-    static constexpr float kReserveScale = 0.22F;
+    static constexpr float kReserveScale = 0.165F;
     static constexpr float kReserveLowerSize = 116.0F;
 
-    // Exact StockIcon_00 lower-screen touch centers (player-driven ZL/ZR hold).
+    // Exact StockIcon_00 lower-screen touch centers (player-driven ZL hold).
     static constexpr uint16_t kReserve1PTouchX = 248U;
     static constexpr uint16_t kReserve1PTouchY = 147U;
     static constexpr uint16_t kReserve2PTouchX = 276U;
@@ -255,8 +257,8 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kWorldMapSrcTop = 1.0F;
     static constexpr float kWorldMapSrcRight = 310.0F;
     static constexpr float kWorldMapSrcBottom = 87.0F;
-    // USER-011: Bold NSMBUD World Map overview strip (0.185H -> ~35.5% of 16:9 width).
-    static constexpr float kWorldMapHeightFrac = 0.185F;
+    // Native NSMB2 World Map overview widget (no synthetic outer card or footer).
+    static constexpr float kWorldMapHeightFrac = 0.165F;
 
     // Pure geometry helpers (unit-tested directly on host).
     [[nodiscard]] static constexpr Nsmb2StarCoinSlotRect ComputeStarCoinSlotRect(
@@ -301,21 +303,16 @@ class Nsmb2NsmbudOverlay {
         const float aspect = (kWorldMapSrcRight - kWorldMapSrcLeft) /
                              (kWorldMapSrcBottom - kWorldMapSrcTop);
         const float mapW = mapH * aspect;
-        const float padX = 10.0F * s;
-        const float padTop = 9.0F * s;
-        const float barH = 26.0F * s;
-        const float barGap = 5.0F * s;
-        const float marginX = 24.0F * s;
-        const float marginY = 18.0F * s;
+        const float marginX = 22.0F * s;
+        const float marginY = 16.0F * s;
+        const float mapX = canvasWidth - marginX - mapW;
+        const float mapY = canvasHeight - marginY - mapH;
 
-        const float outerW = mapW + padX * 2.0F;
-        const float outerH = padTop + mapH + barGap + barH + 7.0F * s;
-        const float outerX = canvasWidth - marginX - outerW;
-        const float outerY = canvasHeight - marginY - outerH;
-
-        out.OuterCard = {outerX, outerY, outerW, outerH};
-        out.MapScreenRect = {outerX + padX, outerY + padTop, mapW, mapH};
-        out.ActionBar = {outerX + padX, outerY + padTop + mapH + barGap, mapW, barH};
+        // 100% native CourseSelect_00 map widget: zero synthetic outer card or
+        // red action bar! OuterCard mirrors MapScreenRect for touch hit-testing.
+        out.OuterCard = {mapX, mapY, mapW, mapH};
+        out.MapScreenRect = {mapX, mapY, mapW, mapH};
+        out.ActionBar = {};
         return out;
     }
 
@@ -476,6 +473,7 @@ class Nsmb2NsmbudOverlay {
 
     Nsmb2OverlayMode mMode = Nsmb2OverlayMode::None;
     Nsmb2OverlayMode mPrevMode = Nsmb2OverlayMode::None;
+    uint32_t mModeFrames = 0U;
     double mModeEnteredAt = 0.0;
     Nsmb2UiGuestSnapshot mSnap{};
 
@@ -506,6 +504,16 @@ class Nsmb2NsmbudOverlay {
     uint32_t mTexMarioHead = 0U;
     uint32_t mTexGoldStar = 0U;
     uint32_t mTexTotalCoin = 0U;
+    uint32_t mTexBtnLeft = 0U;
+    uint32_t mTexBtnCenter = 0U;
+    uint32_t mTexWhiteBtnLeft = 0U;
+    uint32_t mTexWhiteBtnCenter = 0U;
+    uint32_t mTexCursorTop = 0U;
+    uint32_t mTexCursorBot = 0U;
+    uint32_t mTexWinCornerTop = 0U;
+    uint32_t mTexWinCornerBot = 0U;
+    uint32_t mTexItemWinTop = 0U;
+    uint32_t mTexItemWinBot = 0U;
     std::array<uint32_t, 9> mTexWorldArt{};
 
     std::string_view mLangOverride{};
