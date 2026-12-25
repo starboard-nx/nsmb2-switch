@@ -1,0 +1,683 @@
+// Host unit tests for NSMB2 NSMBUD Native Single-Screen UI (USER-009/011/012/013/015/016)
+// and 97-Rule Nintendo Switch HD Rumble DSP tables.
+
+#include "nsmb2_hd_rumble.h"
+#include "nsmb2_nsmbud_overlay.h"
+#include "nsmb2_title_hooks.h"
+#include "nsmb2_ui_guest_state.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace StarboardCtr {
+uint32_t RegisterTitleOverlayTexture(uint32_t existingKey, std::span<const uint8_t>, uint32_t, uint32_t) {
+    return existingKey != 0U ? existingKey : 1U;
+}
+uint32_t RegisterTitleOverlayTextureMove(uint32_t existingKey, std::vector<uint8_t>&&, uint32_t, uint32_t) {
+    return existingKey != 0U ? existingKey : 1U;
+}
+void UnregisterTitleOverlayTexture(uint32_t) {}
+std::optional<std::vector<uint8_t>> ReadTitleGameFile(std::string_view) { return std::nullopt; }
+std::optional<std::vector<uint8_t>> ReadTitleGameArchive(std::string_view) { return std::nullopt; }
+std::string TitleActiveLanguageCode() { return "en"; }
+uint64_t TitleOverlayAssetGeneration() noexcept { return 1ULL; }
+float TitleOverlayVisualAlpha() noexcept { return 1.0F; }
+std::optional<TitleOverlayPixels> ReadTitleLayoutImage(std::string_view, std::string_view, uint32_t) {
+    return std::nullopt;
+}
+std::optional<TitleOverlayPixels> DecodeTitlePicaTexture(
+    std::span<const uint8_t>, uint32_t, uint32_t, uint8_t, uint32_t) {
+    return std::nullopt;
+}
+void ReleaseTitleLayoutArchive() {}
+} // namespace StarboardCtr
+
+namespace {
+
+int gFailures = 0;
+
+void Require(bool cond, const char* msg) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        ++gFailures;
+    }
+}
+
+class MockMemory {
+  public:
+    void Write8(uint32_t addr, uint8_t v) { mBytes[addr] = v; }
+    void Write16(uint32_t addr, uint16_t v) {
+        mBytes[addr] = static_cast<uint8_t>(v & 0xFFU);
+        mBytes[addr + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+    }
+    void Write32(uint32_t addr, uint32_t v) {
+        mBytes[addr] = static_cast<uint8_t>(v & 0xFFU);
+        mBytes[addr + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        mBytes[addr + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        mBytes[addr + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    }
+
+    bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+        auto it = mBytes.find(addr);
+        if (it == mBytes.end()) {
+            return false;
+        }
+        *out = it->second;
+        return true;
+    }
+    bool Read16(uint32_t addr, uint16_t* out) const noexcept {
+        uint8_t b0 = 0U, b1 = 0U;
+        if (!Read8(addr, &b0) || !Read8(addr + 1U, &b1)) {
+            return false;
+        }
+        *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+        return true;
+    }
+    bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+        uint16_t lo = 0U, hi = 0U;
+        if (!Read16(addr, &lo) || !Read16(addr + 2U, &hi)) {
+            return false;
+        }
+        *out = static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16U);
+        return true;
+    }
+
+  private:
+    std::unordered_map<uint32_t, uint8_t> mBytes;
+};
+
+class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
+  public:
+    RecordingCanvas(float w, float h) : mW(w), mH(h) {}
+    float Width() const noexcept override { return mW; }
+    float Height() const noexcept override { return mH; }
+
+    void FillRect(const StarboardCtr::TitleOverlayRect& r, uint32_t, float) override {
+        CheckRect(r);
+        ++FillRects;
+    }
+    void FillRectCorners(const StarboardCtr::TitleOverlayRect& r, uint32_t, float, uint32_t) override {
+        CheckRect(r);
+        ++FillRects;
+    }
+    void StrokeRect(const StarboardCtr::TitleOverlayRect& r, uint32_t, float, float) override {
+        CheckRect(r);
+        ++StrokeRects;
+    }
+    void FillCircle(float cx, float cy, float radius, uint32_t) override {
+        Require(std::isfinite(cx) && std::isfinite(cy) && radius > 0.0F, "FillCircle finite");
+        ++Circles;
+    }
+    void StrokeCircle(float cx, float cy, float radius, uint32_t, float) override {
+        Require(std::isfinite(cx) && std::isfinite(cy) && radius > 0.0F, "StrokeCircle finite");
+        ++Circles;
+    }
+    void FillTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t) override {
+        Require(std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) &&
+                    std::isfinite(y1) && std::isfinite(x2) && std::isfinite(y2),
+                "FillTriangle finite");
+        ++Triangles;
+    }
+    StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float size,
+                                               std::string_view text) override {
+        return {static_cast<float>(text.size()) * size * 0.52F, size};
+    }
+    void Text(StarboardCtr::TitleOverlayFont, float size, float x, float y, uint32_t,
+              std::string_view text, float) override {
+        Require(std::isfinite(x) && std::isfinite(y) && size > 0.0F, "Text finite");
+        Texts.emplace_back(text);
+    }
+    void Image(uint32_t, const StarboardCtr::TitleOverlayRect& r, float, float, float, float, uint32_t) override {
+        CheckRect(r);
+        ++Images;
+    }
+    void ButtonGlyph(uint32_t, float cx, float cy, float size, float) override {
+        Require(std::isfinite(cx) && std::isfinite(cy) && size > 0.0F, "ButtonGlyph finite");
+        ++Glyphs;
+    }
+    void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion& region) override {
+        Require(region.Valid(), "ScreenRegion must be valid");
+        Regions.push_back(region);
+    }
+
+    int FillRects = 0;
+    int StrokeRects = 0;
+    int Circles = 0;
+    int Triangles = 0;
+    int Images = 0;
+    int Glyphs = 0;
+    std::vector<std::string> Texts;
+    std::vector<StarboardCtr::TitleOverlayScreenRegion> Regions;
+
+  private:
+    void CheckRect(const StarboardCtr::TitleOverlayRect& r) {
+        Require(std::isfinite(r.X) && std::isfinite(r.Y) &&
+                    std::isfinite(r.W) && std::isfinite(r.H) &&
+                    r.W >= 0.0F && r.H >= 0.0F,
+                "Canvas rect finite and non-negative");
+    }
+    float mW;
+    float mH;
+};
+
+void TestHdRumbleTablesAndWiring() {
+    using namespace StarboardTitle;
+    RegisterTitleHooks();
+    const auto& h = StarboardCtr::GetTitleHooks();
+
+    Require(kNsmb2DspHaptics.size() == 97U, "kNsmb2DspHaptics must hold exactly 97 rules");
+    Require(kNsmb2DspMusicWaveHashes.size() == 2U, "kNsmb2DspMusicWaveHashes must hold 2 hurry-up hashes");
+    Require(h.DspHaptics.size() == 97U, "TitleHooks must register all 97 HD Rumble rules");
+    Require(h.DspMusicWaveHashes.size() == 2U, "TitleHooks must register both hurry-up music hashes");
+    Require(h.IsGameplayHapticsSuppressed != nullptr, "TitleHooks must wire IsGameplayHapticsSuppressed");
+
+    std::unordered_set<uint64_t> seen;
+    size_t armCount = 0U;
+    size_t consumeCount = 0U;
+    size_t disarmCount = 0U;
+    for (size_t i = 0U; i < kNsmb2DspHaptics.size(); ++i) {
+        const auto& r = kNsmb2DspHaptics[i];
+        Require(r.WaveformHash != 0ULL, "HD Rumble waveform hash must be non-zero");
+        Require(seen.insert(r.WaveformHash).second, "HD Rumble table must have zero duplicates");
+        if (i > 0U) {
+            Require(kNsmb2DspHaptics[i - 1U].WaveformHash < r.WaveformHash,
+                    "HD Rumble table must be strictly ascending");
+        }
+        if ((r.Flags & StarboardCtr::kDspHapticFlagArmLanding) != 0U) ++armCount;
+        if ((r.Flags & StarboardCtr::kDspHapticFlagConsumeLanding) != 0U) ++consumeCount;
+        if ((r.Flags & StarboardCtr::kDspHapticFlagDisarmLanding) != 0U) ++disarmCount;
+    }
+    Require(armCount >= 6U && consumeCount >= 5U && disarmCount >= 8U,
+            "HD Rumble table must include arm, consume, and footstep-suppressor landing-latch flags");
+
+    Require(kNsmb2DspMusicWaveHashes[0] < kNsmb2DspMusicWaveHashes[1],
+            "Music wave hashes must be strictly ascending");
+
+    // Verify gameplay haptics suppression on TitleMenu vs active in Course.
+    Nsmb2UiGuestSnapshot snap{};
+    snap.Valid = true;
+    snap.Scene = Nsmb2SceneId::TitleMenu;
+    PublishNsmb2UiGuestSnapshot(snap);
+    Require(h.IsGameplayHapticsSuppressed(), "Gameplay haptics suppressed on TitleMenu");
+    snap.Scene = Nsmb2SceneId::Course;
+    PublishNsmb2UiGuestSnapshot(snap);
+    Require(!h.IsGameplayHapticsSuppressed(), "Gameplay haptics active in Course");
+    SharedNsmb2UiGuestBridge().Reset();
+}
+
+void TestProfileInvariants() {
+    using namespace StarboardTitle;
+    const auto p = SelectProfile(0x000400000007AF00ULL);
+
+    // 1. Boot hijack removed (fixes tiny boot prompts, greyed Title, black box on Peach's Castle).
+    Require(!p.BottomScreenAutoHideAfterBoot, "BottomScreenAutoHideAfterBoot must be false");
+    Require(p.BottomScreenOverlayMinBootDraws == 0xFFFFFFFFU,
+            "Legacy boot auto-open must stay disabled so LowerAutoModeRules + SuppressAutoModal govern Frame 1");
+    Require(!Sm3dlNativeGame::CtrBootOverlayPhaseActive(p, false),
+            "CtrBootOverlayPhaseActive must be false from frame 1");
+
+    // 2. USER-011: Bold World Map HUD + generous World Map overview strip.
+    Require(p.CornerMinimap.HeightFraction >= 0.175F, "World Map CornerMinimap must be >= 0.175H");
+    Require(p.UpperHudRegions[3].Scale >= 0.80F, "World Map Course Name/StarCoins must be >= 0.80x");
+    Require(p.UpperHudRegions[4].Scale >= 0.80F, "World Map Lives/ReserveItem must be >= 0.80x");
+    Require(p.UpperHudRegions[5].Scale >= 0.80F, "World Map Total StarCoins must be >= 0.80x");
+
+    // 3. USER-013: Exact NSMBUD In-Course HUD alignment!
+    const auto& lives = p.LowerHudRegions[2];
+    const auto& starCoins = p.LowerHudRegions[3];
+    const auto& coins = p.UpperHudRegions[0];
+    Require(lives.WideSide == -1.0F && starCoins.WideSide == -1.0F && coins.WideSide == -1.0F,
+            "Lives, Star Coins, and Coins must all be left-anchored (WideSide == -1)");
+    Require(std::fabs(lives.AbsentTargetX - 12.0F) < 0.01F &&
+                std::fabs(starCoins.TargetX - 12.0F) < 0.01F &&
+                std::fabs(coins.TargetX - 12.0F) < 0.01F,
+            "Top-Left column must share identical left edge TargetX == 12");
+    Require(lives.TargetY < starCoins.TargetY && starCoins.TargetY < coins.TargetY,
+            "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
+
+    // Clip 5 Flicker Fix invariants:
+    Require(p.LowerHudRequiresUpper3dScene,
+            "Clip 5 fix: LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
+    Require(p.LowerHudRegionCount == 8U, "1P + 2P course HUD defines 8 LowerHudRegions");
+    for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
+        Require(p.LowerHudRegions[ri].YieldGroup == 1U,
+                "Clip 5 fix: all course LowerHudRegions must share YieldGroup=1U for lockstep wipes");
+    }
+    Require(p.LowerDrawProbeCount == 3U, "3 overflow-free LowerDrawProbes defined");
+    Require(p.LowerDrawProbes[0].TextureWidth == 64U && p.LowerDrawProbes[0].TextureHeight == 64U,
+            "Clip 5/6 fix: StarCoin probe must filter strictly on 64x64 PoT texture");
+    Require(p.LowerDrawProbes[1].TextureWidth == 64U && p.LowerDrawProbes[1].TextureHeight == 64U &&
+                p.LowerDrawProbes[1].MaxWidth <= 36.0F,
+            "Clip 5/6 fix: Probe 1 must match only single-quad 64x64 P_MarioA (zero 256x512 glyph overflow)");
+
+    // Top-Right horizontal row: Score (Lower 5) left of Timer (Upper 1) on same baseline.
+    const auto& score = p.LowerHudRegions[5];
+    const auto& timer = p.UpperHudRegions[1];
+    Require(score.WideSide == 1.0F && timer.WideSide == 1.0F,
+            "Score and Timer must both be right-anchored (WideSide == +1)");
+    Require(score.TargetX < timer.TargetX - 80.0F,
+            "Score must sit cleanly to the left of Timer with breathing room");
+    Require(std::fabs(score.TargetY - timer.TargetY) <= 1.0F,
+            "Score and Timer must sit on the same top-right baseline");
+
+    // 4. USER-015: ZL/ZR distinct from L/R.
+    Require(!p.ZlZrAsShoulders, "ZlZrAsShoulders must be false for dedicated ZL/ZR Reserve Item");
+
+    // 5. Fallback Title Menu never greys out the screen.
+    Require(kNsmb2UndimmedTitleFallbackLayout.DimAlphaScale == 0.0F,
+            "Title Menu fallback dim scale must be 0.0F");
+    Require(kNsmb2CenteredDialogLayout.HeightFraction >= 0.54F &&
+                std::fabs(kNsmb2CenteredDialogLayout.VerticalBias - 0.50F) < 0.01F,
+            "Boot/CommonWindowA dialogs must be large and dead-center");
+}
+
+void TestGuestSnapshotReader() {
+    using namespace StarboardTitle;
+    MockMemory mem;
+    const auto& a = kNsmb2UiAddrsEurV0;
+
+    // SceneMgr: ScTitleMenu (5)
+    mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+    mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrPrevId,
+                static_cast<uint16_t>(Nsmb2SceneId::StartUp));
+
+    // PlayerSelect active via live State* ([obj + 0x20] -> [state + 0x08] == StateIdActive), cursor = 2 (Co-op Play)
+    constexpr uint32_t kPsObj = 0x08100000U;
+    constexpr uint32_t kPsBtn = 0x08100500U;
+    constexpr uint32_t kPsState = kPsObj + 0x0CU; // mirrors embedded State* returned by mFactory
+    mem.Write32(a.PlayerSelectInstance, kPsObj);
+    mem.Write32(kPsObj + Nsmb2UiOffsets::kStateMgrNextStateId, 0U);
+    mem.Write32(kPsObj + Nsmb2UiOffsets::kStateMgrCurrentState, kPsState);
+    mem.Write32(kPsState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+    mem.Write32(kPsObj + Nsmb2UiOffsets::kPlayerSelectCursor, 2U);
+    mem.Write32(kPsObj + Nsmb2UiOffsets::kPlayerSelectBtnGroup +
+                    Nsmb2UiOffsets::kButtonGroupSelectedPtr, kPsBtn);
+    mem.Write32(kPsBtn + Nsmb2UiOffsets::kButtonIdOffset, 2U);
+
+    // SaveData: File 1 exists (World 2, 12 lives, 3 stars, Quick Save); File 2 empty.
+    constexpr uint32_t kSaveBuf = 0x08200000U;
+    const uint32_t saveBase = kSaveBuf + Nsmb2UiOffsets::kSaveBufferDataOff;
+    mem.Write32(a.SaveBufferPtr, kSaveBuf);
+    mem.Write8(saveBase + Nsmb2UiOffsets::kSaveSlotExistsOff, 1U);
+    mem.Write8(saveBase + Nsmb2UiOffsets::kSaveQuickSubOff + Nsmb2UiOffsets::kSaveSlotExistsOff, 1U);
+    const uint32_t qBase = saveBase + Nsmb2UiOffsets::kSaveQuickSubOff;
+    mem.Write8(qBase + Nsmb2UiOffsets::kSaveSlotWorldOff, 1U);
+    mem.Write16(qBase + Nsmb2UiOffsets::kSaveSlotLivesOff, 12U);
+    mem.Write8(qBase + Nsmb2UiOffsets::kSaveSlotStarFlagsOff, 0x07U);
+
+    const auto snap = ReadNsmb2UiGuestSnapshot(mem, a);
+    Require(snap.Valid, "EUR snapshot valid");
+    Require(snap.Scene == Nsmb2SceneId::TitleMenu, "Scene == TitleMenu");
+    Require(snap.PlayerSelectState == Nsmb2PanelLifecycle::Active, "PlayerSelect Active");
+    Require(snap.PlayerSelectCursor == 2, "PlayerSelect cursor == 2");
+    Require(snap.SaveSlots[0].Exists && snap.SaveSlots[0].HasQuickSave, "Slot 0 exists with Quick Save");
+    Require(snap.SaveSlots[0].World == 1U && snap.SaveSlots[0].Lives == 12U &&
+                snap.SaveSlots[0].StarCount == 3U,
+            "Slot 0 World/Lives/Stars decoded");
+    Require(!snap.SaveSlots[1].Exists, "Slot 1 empty");
+
+    const auto unsupported = ReadNsmb2UiGuestSnapshot(mem, Nsmb2UiAddressTable{});
+    Require(!unsupported.Valid, "Unsupported region returns Valid == false");
+
+    // Verify authoritative GameData (+0x4C0) unlocked worlds mask + PlaySceneInfoMeter 1P Star Coins.
+    MockMemory courseMem;
+    courseMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                      static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    constexpr uint32_t kGdObj = 0x08300000U;
+    courseMem.Write32(a.GameDataInstance, kGdObj);
+    courseMem.Write32(kGdObj + Nsmb2UiOffsets::kGameDataUnlockedWorlds,
+                      (1U << 0U) | (1U << 1U) | (1U << 6U));
+    const auto csSnap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+    Require(csSnap.Valid && csSnap.CourseSelectValid, "CourseSelect snapshot valid");
+    Require(csSnap.UnlockedWorldsMask == ((1U << 0U) | (1U << 1U) | (1U << 6U)),
+            "GameData +0x4C0 unlocked worlds bitmask decoded accurately");
+
+    courseMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                      static_cast<uint16_t>(Nsmb2SceneId::Course));
+    constexpr uint32_t kMeter1P = 0x08400000U;
+    constexpr uint32_t kMeter1PState = kMeter1P + 0x0CU;
+    courseMem.Write32(a.PlaySceneInfoMeter1PInstance, kMeter1P);
+    courseMem.Write32(kMeter1P + Nsmb2UiOffsets::kStateMgrCurrentState, kMeter1PState);
+    courseMem.Write32(kMeter1PState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+    for (uint32_t c = 0U; c < 3U; ++c) {
+        const uint32_t scPtr = 0x08410000U + c * 0x200U;
+        courseMem.Write32(kMeter1P + Nsmb2UiOffsets::kInfoMeter1PStarCoinArray + c * 4U, scPtr);
+        courseMem.Write8(scPtr + Nsmb2UiOffsets::kStarCoinVisibleFlag, 1U);
+    }
+    const auto cSnap = ReadNsmb2UiGuestSnapshot(courseMem, a);
+    Require(cSnap.CourseStarCoinsValid && !cSnap.CourseIs2P && cSnap.CourseStarCoinsMask == 0x07U,
+            "PlaySceneInfoMeter_00 StarCoin[0..2]+0x191 reports all 3 coins collected");
+
+    // Verify StateIdNull (0x5EC238), StateIdEnd (0x628C44), and StateIdInit (0x628C68)
+    // via live mCurrentState -> [state + 0x08] all resolve strictly to Hidden!
+    {
+        MockMemory idleMem;
+        idleMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                        static_cast<uint16_t>(Nsmb2SceneId::Course));
+        constexpr uint32_t kCw = 0x08500000U;
+        constexpr uint32_t kCwState = kCw + 0x0CU;
+        constexpr uint32_t kMeter2P = 0x08510000U;
+        constexpr uint32_t kMeter2PState = kMeter2P + 0x0CU;
+        constexpr uint32_t kNetMgr = 0x08520000U;
+        idleMem.Write32(a.CommonWindowAInstance, kCw);
+        idleMem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
+        idleMem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdEnd);
+        idleMem.Write32(a.PlaySceneInfoMeter2PInstance, kMeter2P);
+        idleMem.Write32(kMeter2P + Nsmb2UiOffsets::kStateMgrCurrentState, kMeter2PState);
+        idleMem.Write32(kMeter2PState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdInit);
+        idleMem.Write32(a.NetGameMgrInstance, kNetMgr);
+        idleMem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U); // Solo!
+        const auto idleSnap = ReadNsmb2UiGuestSnapshot(idleMem, a);
+        Require(idleSnap.CommonWindowState == Nsmb2PanelLifecycle::Hidden,
+                "CommonWindowA in State_End (0x628C44) must report Hidden");
+        Require(!idleSnap.CourseStarCoinsValid && !idleSnap.CourseIs2P,
+                "Idle PlaySceneInfoMeter_2P (0x628C68) in 1P solo must never set CourseIs2P");
+
+        idleMem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdNull);
+        const auto nullSnap = ReadNsmb2UiGuestSnapshot(idleMem, a);
+        Require(nullSnap.CommonWindowState == Nsmb2PanelLifecycle::Hidden,
+                "CommonWindowA in StateID::cNull (0x5EC238) must report Hidden");
+    }
+
+    // Verify TitleModeSelect (NumberSelect_00 @ 0x005EE008) normalizes raw IDs
+    // (0=Solo->1, 1=Options->0, 2=Co-op->2) and CommonWindowA normalizes 6/8/10 -> 0/1/2!
+    {
+        MockMemory tmMem;
+        tmMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                      static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+        constexpr uint32_t kTm = 0x08600000U;
+        constexpr uint32_t kTmState = kTm + 0x0CU;
+        constexpr uint32_t kBtn = 0x08601000U;
+        tmMem.Write32(a.TitleModeSelectInstance, kTm);
+        tmMem.Write32(kTm + Nsmb2UiOffsets::kStateMgrCurrentState, kTmState);
+        tmMem.Write32(kTmState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        tmMem.Write32(kTm + Nsmb2UiOffsets::kTitleModeBtnGroup +
+                          Nsmb2UiOffsets::kButtonGroupSelectedPtr, kBtn);
+        tmMem.Write32(kBtn + Nsmb2UiOffsets::kButtonIdOffset, 0U); // raw 0 = Solo Play
+        const auto tmSolo = ReadNsmb2UiGuestSnapshot(tmMem, a);
+        Require(tmSolo.PlayerSelectState == Nsmb2PanelLifecycle::Active &&
+                    tmSolo.PlayerSelectCursor == 1,
+                "TitleModeSelect raw 0 must normalize to canonical Solo Play (1)");
+        tmMem.Write32(kBtn + Nsmb2UiOffsets::kButtonIdOffset, 1U); // raw 1 = Options
+        const auto tmOpt = ReadNsmb2UiGuestSnapshot(tmMem, a);
+        Require(tmOpt.PlayerSelectCursor == 0,
+                "TitleModeSelect raw 1 must normalize to canonical Options (0)");
+        tmMem.Write32(kBtn + Nsmb2UiOffsets::kButtonIdOffset, 2U); // raw 2 = Co-op Play
+        const auto tmCoop = ReadNsmb2UiGuestSnapshot(tmMem, a);
+        Require(tmCoop.PlayerSelectCursor == 2,
+                "TitleModeSelect raw 2 must normalize to canonical Co-op Play (2)");
+
+        // CommonWindowA Pause button IDs 6/8/10 -> 0/1/2
+        constexpr uint32_t kCw = 0x08610000U;
+        constexpr uint32_t kCwState = kCw + 0x0CU;
+        constexpr uint32_t kCwBtn = 0x08612000U;
+        tmMem.Write32(a.CommonWindowAInstance, kCw);
+        tmMem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
+        tmMem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        tmMem.Write32(kCw + Nsmb2UiOffsets::kCommonWindowBtnGroup +
+                          Nsmb2UiOffsets::kButtonGroupSelectedPtr, kCwBtn);
+        tmMem.Write32(kCwBtn + Nsmb2UiOffsets::kButtonIdOffset, 6U);
+        Require(ReadNsmb2UiGuestSnapshot(tmMem, a).CommonWindowCursor == 0,
+                "CommonWindowA raw btnId 6 (Continue) normalizes to 0");
+        tmMem.Write32(kCwBtn + Nsmb2UiOffsets::kButtonIdOffset, 8U);
+        Require(ReadNsmb2UiGuestSnapshot(tmMem, a).CommonWindowCursor == 1,
+                "CommonWindowA raw btnId 8 (2nd Pause item) normalizes to 1");
+        tmMem.Write32(kCwBtn + Nsmb2UiOffsets::kButtonIdOffset, 10U);
+        Require(ReadNsmb2UiGuestSnapshot(tmMem, a).CommonWindowCursor == 2,
+                "CommonWindowA raw btnId 10 (3rd Pause item) normalizes to 2");
+    }
+}
+
+void TestOverlayModesAndRendering() {
+    using namespace StarboardTitle;
+    Nsmb2NsmbudOverlay ov;
+    ov.DisableAssetLoadForTest(true);
+    ov.SetLanguageOverrideForTest("en");
+
+    // 1. Opening Cutscene (ScOpeningDemo): immediate SuppressAutoModal, zero black box!
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 1.0;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::OpeningDemo;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean, "OpeningDemo -> CutsceneClean");
+        Require(res.SuppressAutoModal, "OpeningDemo suppresses raw lower modal");
+        Require(!ov.Visible(), "CutsceneClean draws nothing over Peach's Castle");
+    }
+
+    // 2. Title PlayerSelect: bright undimmed floating pills + handheld touch pass-through!
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 2.0;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::TitleMenu;
+        snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
+        snap.PlayerSelectCursor = 1;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitlePlayerSelect, "TitlePlayerSelect active");
+        Require(res.SuppressAutoModal, "TitlePlayerSelect suppresses greyed-out 3DS box");
+        Require(ov.Visible(), "TitlePlayerSelect visible");
+
+        RecordingCanvas canvas(1920.0F, 1080.0F);
+        ov.Draw(canvas, 2.2);
+        Require(canvas.FillRects > 6 && canvas.Texts.size() >= 3U, "PlayerSelect drew all 3 floating pills");
+
+        in.PointerDown = true;
+        in.PointerX = 0.38F;
+        in.PointerY = 0.68F;
+        const auto touchRes = ov.HandleInput(in, snap);
+        Require(touchRes.GuestTouch && touchRes.GuestTouchX == 160U && touchRes.GuestTouchY == 96U,
+                "Tapping Solo Play pill forwards directly to PlayerSelect_00 button 0");
+    }
+
+    // 3. Title FileSelect & Title Option.
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 3.0;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::TitleMenu;
+        snap.FileSelectState = Nsmb2PanelLifecycle::Active;
+        snap.FileSelectCursor = 0;
+        snap.SaveSlots[0] = {true, true, 0U, 3U, 15U};
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFileSelect && res.SuppressAutoModal,
+                "FileSelect suppresses greyed-out 3DS box");
+        RecordingCanvas canvas(1280.0F, 720.0F);
+        ov.Draw(canvas, 3.2);
+        Require(canvas.Texts.size() >= 8U, "FileSelect renders 3 cards + Back/Copy/Delete");
+
+        snap.OptionState = Nsmb2PanelLifecycle::Active;
+        snap.OptionControlsType = 0U;
+        snap.OptionSpotPass = 1U;
+        snap.OptionCursor = 0;
+        const auto optRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleOption && optRes.SuppressAutoModal,
+                "Option suppresses greyed-out 3DS box");
+        RecordingCanvas optCanvas(1280.0F, 720.0F);
+        ov.Draw(optCanvas, 3.5);
+        Require(optCanvas.Texts.size() >= 5U, "Option renders Controls/SpotPass/OK");
+    }
+
+    // 4. USER-011 & USER-016: World Map HUD + Native Full World Map View!
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 4.0;
+        in.LowerHudPresent = false;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && res.SuppressAutoModal,
+                "WorldMapHud active");
+        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                "WorldMapHud keeps lower map strip fresh");
+
+        RecordingCanvas canvas(1920.0F, 1080.0F);
+        ov.Draw(canvas, 4.3);
+        Require(canvas.Regions.size() == 1U, "WorldMapHud emits 1 ScreenRegion for live map");
+        const auto& reg = canvas.Regions[0];
+        Require((reg.Target.W / 1920.0F) >= 0.34F && (reg.Target.H / 1080.0F) >= 0.18F,
+                "USER-011: World Map overview strip must be >= 34% screen width and >= 18% height");
+        Require(canvas.Glyphs >= 3, "WorldMapHud draws (-), (+), (A) Switch caps");
+
+        snap.CourseSelectValid = true;
+        snap.UnlockedWorldsMask = (1U << 0U) | (1U << 1U) | (1U << 6U);
+        snap.ActiveSaveSlot = 0U;
+        snap.SaveSlots[0] = {true, false, 0U, 1U, 8U};
+        in.Pressed = StarboardCtr::TitleOverlayButton::Minus;
+        const auto openMapRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView,
+                "USER-016: Minus opens native WorldMapFullView");
+        Require(openMapRes.SuppressAutoModal && !openMapRes.ToggleLowerScreen,
+                "USER-016: Native Full World Map NEVER triggers raw 3DS ToggleLowerScreen");
+        Require((openMapRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Minus) != 0U,
+                "Minus swallowed by native Full World Map");
+
+        RecordingCanvas fullCanvas(1920.0F, 1080.0F);
+        ov.Draw(fullCanvas, 4.5);
+        Require(fullCanvas.Regions.size() == 1U && fullCanvas.Regions[0].Target.W >= 1920.0F * 0.48F,
+                "USER-016: Magnified Course-Line Map spans >= 48% of 16:9 screen width");
+        Require(fullCanvas.Triangles >= 18, "WorldMapFullView draws world-graph roads");
+
+        in.Pressed = StarboardCtr::TitleOverlayButton::Right;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 1U, "D-Pad Right advances to unlocked World 2");
+
+        in.Pressed = 0U;
+        in.Held = StarboardCtr::TitleOverlayButton::A;
+        const auto travelRes = ov.HandleInput(in, snap);
+        Require(travelRes.GuestTouch && travelRes.GuestTouchX == 81U && travelRes.GuestTouchY == 110U,
+                "USER-016: Holding A forwards player-driven GuestTouch to World 2 button center");
+
+        in.Held = 0U;
+        const auto relTravel = ov.HandleInput(in, snap);
+        Require(!relTravel.GuestTouch, "Releasing A stops GuestTouch immediately");
+        in.Pressed = StarboardCtr::TitleOverlayButton::B;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                "B closes native Full World Map cleanly back to WorldMapHud");
+    }
+
+    // 5. USER-012: Single-layer Pause card even on Frame 1 (State_Opening),
+    //    while Yes/No sub-confirmations (LayoutType == 3) pass through cleanly!
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 5.0;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        snap.CommonWindowLayoutType = 1U;
+        snap.CommonWindowCursor = 0;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapPause && res.SuppressAutoModal,
+                "USER-012: WorldMapPause suppresses raw CourseSelect bleed-through on State_Opening");
+        RecordingCanvas canvas(1280.0F, 720.0F);
+        ov.Draw(canvas, 5.1);
+        Require(canvas.Regions.empty(), "Single-layer Pause emits ZERO raw 3DS ScreenRegions");
+        Require(canvas.Texts.size() >= 6U, "Pause card renders title, 3 options, and footer");
+
+        // Sub-confirmation (Yes/No LayoutType == 3) must NOT be hidden behind Pause card!
+        snap.CommonWindowLayoutType = 3U;
+        const auto confirmRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !confirmRes.SuppressAutoModal,
+                "Yes/No confirmation dialog (LayoutType == 3) falls through cleanly");
+    }
+
+    // 6. USER-013, USER-015 & Clip 5/6 Fixes: 1P & 2P Star Coins, ZL Reserve hold, 2P Bubble pill!
+    {
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 6.0;
+        in.LowerHudPresent = true;
+        in.Held = StarboardCtr::TitleOverlayButton::ZL;
+        in.LowerMarkCount = 4U;
+        in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeMarioIcon, 217.0F, 5.0F, 245.0F, 35.0F};
+        in.LowerMarks[1] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 25.0F, 99.0F, 65.0F, 139.0F};
+        in.LowerMarks[2] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 76.0F, 99.0F, 116.0F, 139.0F};
+        in.LowerMarks[3] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 127.0F, 99.0F, 167.0F, 139.0F};
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud, "CourseHud active");
+        Require(ov.CollectedStarCoins()[0] && ov.CollectedStarCoins()[1] && ov.CollectedStarCoins()[2],
+                "All 3 Star Coins detected collected with zero probe overflow");
+        Require(res.GuestTouch && res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY,
+                "USER-015: Holding ZL passes player-driven GuestTouch to StockIcon_00");
+        Require((res.SwallowButtons & StarboardCtr::TitleOverlayButton::ZL) != 0U,
+                "ZL swallowed while dropping Reserve Item");
+
+        // Verify exact Top-Left Row 2 coordinates at 1080p for BOTH 1P and 2P!
+        const auto s0 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(0U, 1920.0F, 1080.0F, false);
+        const auto s1 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(1U, 1920.0F, 1080.0F, false);
+        const auto s2 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(2U, 1920.0F, 1080.0F, false);
+        const auto s2_2p = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(2U, 1920.0F, 1080.0F, true);
+        Require(s0.CenterX < 150.0F && s0.CenterX < s1.CenterX && s1.CenterX < s2.CenterX,
+                "USER-013: 1P Star Coin slots sit left-to-right in Top-Left column");
+        Require(std::fabs(s2_2p.CenterX - (12.0F + (210.0F - 90.0F) * 0.36F) * 4.5F) < 0.1F,
+                "2P Star Coin slot 2 aligns sub-pixel accurately with LowerHudRegion 3");
+
+        RecordingCanvas canvasAll3(1920.0F, 1080.0F);
+        ov.Draw(canvasAll3, 6.1);
+        Require(canvasAll3.Circles == 0,
+                "ZERO dashed rings drawn when all 3 Star Coins are collected");
+        Require(canvasAll3.Glyphs == 1, "CourseHud draws [ZL] cap under Reserve Item box");
+
+        // 2P Co-op via direct guest RAM.
+        in.LowerMarkCount = 0U;
+        in.Held = StarboardCtr::TitleOverlayButton::ZR;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseIs2P = true;
+        snap.CourseStarCoinsMask = 0x01U;
+        const auto res2P = ov.HandleInput(in, snap);
+        Require(ov.Is2PCourse(), "Direct guest RAM selects 2P Co-op course HUD");
+        Require(ov.CollectedStarCoins()[0] && !ov.CollectedStarCoins()[1] && !ov.CollectedStarCoins()[2],
+                "Direct guest RAM StarCoin mask decoded cleanly");
+        Require(res2P.GuestTouch && res2P.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
+                    res2P.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
+                "2P ZR hold forwards to 2P StockIcon_00 center (276, 146)");
+        RecordingCanvas canvas2P(1920.0F, 1080.0F);
+        ov.Draw(canvas2P, 6.2);
+        bool sawBubblePrompt = false;
+        for (const auto& txt : canvas2P.Texts) {
+            if (txt == "L+R") {
+                sawBubblePrompt = true;
+            }
+        }
+        Require(sawBubblePrompt, "2P Co-op CourseHud renders bottom-right [Bubble] L+R pill");
+
+        in.Held = 0U;
+        const auto releaseRes = ov.HandleInput(in, snap);
+        Require(!releaseRes.GuestTouch, "Releasing ZR immediately stops GuestTouch (zero timers)");
+    }
+
+    ov.Shutdown();
+}
+
+} // namespace
+
+int main() {
+    TestHdRumbleTablesAndWiring();
+    TestProfileInvariants();
+    TestGuestSnapshotReader();
+    TestOverlayModesAndRendering();
+    if (gFailures != 0) {
+        std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    std::printf("nsmb2_nsmbud_ui_tests: PASS\n");
+    return 0;
+}

@@ -33,6 +33,7 @@ add_subdirectory(deps/starboard-ctr "${CMAKE_BINARY_DIR}/starboard-ctr")
 starboard_ctr_add_title_sources(
     SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp"
     INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
     HOOKS_HEADER "nsmb2_title_hooks.h"
     HOOKS_REGISTER "StarboardTitle::RegisterTitleHooks"
@@ -41,7 +42,8 @@ starboard_ctr_add_title_sources(
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     add_executable(nsmb2_hooks_tests EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/nsmb2_hooks_tests.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
     target_include_directories(nsmb2_hooks_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
@@ -50,10 +52,21 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
 
     add_executable(nsmb2_coop_tests EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/nsmb2_coop_tests.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
     target_include_directories(nsmb2_coop_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
     target_compile_features(nsmb2_coop_tests PRIVATE cxx_std_20)
     add_test(NAME nsmb2_coop_tests COMMAND nsmb2_coop_tests)
+
+    add_executable(nsmb2_nsmbud_ui_tests EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/nsmb2_nsmbud_ui_tests.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_hooks_runtime.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
+    target_include_directories(nsmb2_nsmbud_ui_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+    target_compile_features(nsmb2_nsmbud_ui_tests PRIVATE cxx_std_20)
+    add_test(NAME nsmb2_nsmbud_ui_tests COMMAND nsmb2_nsmbud_ui_tests)
 endif()

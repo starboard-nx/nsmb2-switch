@@ -1,8 +1,9 @@
 #include "nsmb2_hooks_entry.h"
 
 #include "nsmb2_coop_hooks.h"
+#include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
-#include "nsmb2_star_coin_slots.h"
+#include "nsmb2_ui_guest_state.h"
 
 #include <atomic>
 #include <cstdio>
@@ -33,26 +34,31 @@ void SyncNsmb2CoopExtraPorts() noexcept {
     }
 }
 
-Nsmb2StarCoinSlotsOverlay& StarCoinSlotsOverlay() noexcept {
-    static Nsmb2StarCoinSlotsOverlay overlay;
+Nsmb2NsmbudOverlay& NsmbudOverlay() noexcept {
+    static Nsmb2NsmbudOverlay overlay;
     return overlay;
 }
 
 StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const StarboardCtr::TitleOverlayInput& input) noexcept {
-    return StarCoinSlotsOverlay().HandleInput(input);
+    return NsmbudOverlay().HandleInput(input, LoadNsmb2UiGuestSnapshot());
 }
 
 void Nsmb2OverlayDraw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept {
-    StarCoinSlotsOverlay().Draw(canvas, seconds);
+    NsmbudOverlay().Draw(canvas, seconds);
 }
 
 bool Nsmb2OverlayVisible() noexcept {
-    return StarCoinSlotsOverlay().Visible();
+    return NsmbudOverlay().Visible();
+}
+
+StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
+    return NsmbudOverlay().LowerPictureMode();
 }
 
 void Nsmb2OverlayShutdown() noexcept {
-    StarCoinSlotsOverlay().Shutdown();
+    NsmbudOverlay().Shutdown();
+    SharedNsmb2UiGuestBridge().Reset();
 }
 
 void LogBuildSignature(const Nsmb2RuntimeHooks& hooks) noexcept {
@@ -94,6 +100,10 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     if (hooks.Update(memory)) {
         LogBuildSignature(hooks);
     }
+    const Nsmb2BuildInfo* build = hooks.Build();
+    if (build != nullptr && build->Region == Nsmb2BuildRegion::Europe) {
+        PublishNsmb2UiGuestSnapshot(ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0));
+    }
     Nsmb2CoopHooks& coop = CoopHooks();
     auto mem = memory;
     if (coop.Update(mem)) {
@@ -110,6 +120,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
 void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
+    SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
 
@@ -120,6 +131,7 @@ size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
 void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
+    SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
 
@@ -173,6 +185,16 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
     }
 }
 
+bool IsNsmb2GameplayHapticsSuppressed() noexcept {
+    const auto snap = LoadNsmb2UiGuestSnapshot();
+    if (!snap.Valid) {
+        return false;
+    }
+    return snap.Scene == Nsmb2SceneId::Boot ||
+           snap.Scene == Nsmb2SceneId::StartUp ||
+           snap.Scene == Nsmb2SceneId::TitleMenu;
+}
+
 StarboardCtr::TitleSettingsProvider MakeNsmb2SettingsProvider() noexcept {
     StarboardCtr::TitleSettingsProvider provider{};
     provider.Rows = kNsmb2CoopSettingsRows;
@@ -200,8 +222,9 @@ StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexce
     provider.HandleInput = &Nsmb2OverlayHandleInput;
     provider.Draw = &Nsmb2OverlayDraw;
     provider.Visible = &Nsmb2OverlayVisible;
+    provider.LowerPicture = &Nsmb2OverlayLowerPicture;
     provider.Shutdown = &Nsmb2OverlayShutdown;
-    provider.NeedsLowerScreen = false;
+    provider.NeedsLowerScreen = true;
     return provider;
 }
 

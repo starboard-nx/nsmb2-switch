@@ -760,6 +760,12 @@ uint32_t RegisterTitleOverlayTexture(uint32_t, std::span<const uint8_t>, uint32_
 uint32_t RegisterTitleOverlayTextureMove(uint32_t, std::vector<uint8_t>&&, uint32_t, uint32_t) { return 0U; }
 void UnregisterTitleOverlayTexture(uint32_t) {}
 std::optional<std::vector<uint8_t>> ReadTitleGameFile(std::string_view) { return std::nullopt; }
+std::string TitleActiveLanguageCode() { return "en"; }
+uint64_t TitleOverlayAssetGeneration() noexcept { return 1ULL; }
+std::optional<TitleOverlayPixels> DecodeTitlePicaTexture(
+    std::span<const uint8_t>, uint32_t, uint32_t, uint8_t, uint32_t) {
+    return std::nullopt;
+}
 } // namespace StarboardCtr
 
 int main() {

@@ -209,8 +209,24 @@ void TestIdentityAndHooks() {
     Require(hooks.ShowMiiSettings, "Mii settings should be shown for NSMB2 Coin Rush");
     Require(hooks.DefaultPostBloomOff && hooks.DefaultPostAoOff,
             "NSMB2 Settings > Reset must keep crisp grade defaults (post_bloom=0, post_ao=0)");
+    Require(hooks.UpscaleUnmipmappedWorldTextures,
+            "NSMB2 must opt in to async 2D-world smart texture upscaling");
+    Require(hooks.DspHaptics.size() == 97U,
+            "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
+    Require(hooks.DspMusicWaveHashes.size() == 2U,
+            "NSMB2 must register both hurry-up music wave hashes");
+    Require(hooks.IsGameplayHapticsSuppressed != nullptr,
+            "NSMB2 must wire gameplay haptics suppression callback");
     Require(hooks.Settings.OnSettingChanged != nullptr,
             "settings change callback should be registered");
+    for (size_t i = 1U; i < hooks.DspHaptics.size(); ++i) {
+        Require(hooks.DspHaptics[i - 1U].WaveformHash < hooks.DspHaptics[i].WaveformHash,
+                "kNsmb2DspHaptics must be strictly ascending with zero duplicates");
+    }
+    for (size_t i = 1U; i < hooks.DspMusicWaveHashes.size(); ++i) {
+        Require(hooks.DspMusicWaveHashes[i - 1U] < hooks.DspMusicWaveHashes[i],
+                "kNsmb2DspMusicWaveHashes must be strictly ascending with zero duplicates");
+    }
 }
 
 void TestBuildSignaturesAllRegions() {
@@ -319,11 +335,12 @@ void TestProfileAndLayoutBounds() {
     Require(profile.WidescreenUpperScreen, "NSMB2 should run in true 16:9 widescreen");
     Require(profile.BottomScreenPictureInPicture, "lower screen PiP should be enabled");
     Require(profile.BottomScreenCenteredOverlay, "centered overlay mode should be configured");
-    Require(profile.BottomScreenAutoHideAfterBoot, "boot overlay should auto-hide into gameplay");
-    Require(profile.BottomScreenOverlayMinBootDraws == 14U,
-            "boot overlay min draws should skip BgGrassland(2) and WaitParts(10)");
+    Require(!profile.BottomScreenAutoHideAfterBoot,
+            "NSMBUD UI disables legacy boot hijack so LowerAutoModeRules + SuppressAutoModal govern Frame 1");
+    Require(profile.BottomScreenOverlayMinBootDraws == 0xFFFFFFFFU,
+            "legacy boot auto-open must stay disabled from Frame 1");
     Require(profile.StubUnknownServices, "unknown CTR services should auto-stub");
-    Require(profile.ZlZrAsShoulders, "Old3DS title should map ZL/ZR to L/R");
+    Require(!profile.ZlZrAsShoulders, "ZL/ZR stay distinct from L/R for dedicated Reserve Item drop");
     Require(profile.ForegroundSpinSlices == 8U, "foreground spin slices should be 8");
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,
@@ -333,8 +350,14 @@ void TestProfileAndLayoutBounds() {
             "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
     Require(profile.LowerHudRegionCount == 8U,
             "profile should register 8 verified LowerHudRegions (1P + 2P co-op HUD parity)");
-    Require(profile.LowerDrawProbeCount == 2U,
-            "profile should register 2 LowerDrawProbes (collected Star Coins + 1P Score gate)");
+    Require(profile.LowerHudRequiresUpper3dScene,
+            "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
+    for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
+        Require(profile.LowerHudRegions[i].YieldGroup == 1U,
+                "all course LowerHudRegions must share YieldGroup=1U for 1-frame lockstep wipes");
+    }
+    Require(profile.LowerDrawProbeCount == 3U,
+            "profile should register 3 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin)");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
     Require(profile.LowerAutoModeRules[0].EnterStreak == 1U,
@@ -487,15 +510,15 @@ void TestProfileAndLayoutBounds() {
             "FileSelect 16x16 cursor at y=224 must NOT false-match Rule 2 commonDialog");
 
     // 4. World Map bottom screen (CourseSelect_00 = 99 draws, with P_TotalCoin_00 32x32) ->
-    //    Rule 3 (AutoCornerCard), NOT AutoModal and NOT gameplay HUD!
+    //    Rule 3 (SuppressOverlay so Nsmb2NsmbudOverlay::WorldMapHud draws ONE crisp card).
     const std::array<DrawRect, 3> worldMapBottom{{
         {40.5F, -2.0F, 279.5F, 88.0F, 4U, 90U},     // P_MapBaceC_0_00
         {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, // P_IconShadow_05 (64x64)
         {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, // P_TotalCoin_00 (32x32 PoT)
     }};
     Require(ClassifyLowerAutoMode(profile, 99U, worldMapBottom) == 3 &&
-                profile.LowerAutoModeRules[3].Action == LowerScreenAutoAction::AutoCornerCard,
-            "World Map CourseSelect_00 must classify as Rule 3 AutoCornerCard");
+                profile.LowerAutoModeRules[3].Action == LowerScreenAutoAction::SuppressOverlay,
+            "World Map CourseSelect_00 must classify as Rule 3 SuppressOverlay for native WorldMapHud");
 
     // 5. File Select / Mode Select (61/32 draws, no StockIcon, rivet, or TotalCoin32) ->
     //    Rule 5 (generic AutoModal).
@@ -512,17 +535,18 @@ void TestProfileAndLayoutBounds() {
                     profile.OverlayBaseLayout.VerticalBias &&
                 profile.OverlayBaseLayout.HeightFraction >= 0.50F,
             "post-boot generic menus (Shop/Coin Rush) keep the larger centered modal");
-    // Boot phase ignores auto-mode rules (ResolveActiveOverlayLayout returns
-    // OverlayBootLayout), so the boot layout itself must be the below-logo card.
-    Require(profile.OverlayBootLayout.HeightFraction ==
-                    profile.LowerAutoModeRules[4].ModalLayout.HeightFraction &&
-                profile.OverlayBootLayout.VerticalBias ==
-                    profile.LowerAutoModeRules[4].ModalLayout.VerticalBias &&
+    // Boot layout uses large dead-center dialog (Welcome / SpotPass / Saving),
+    // while Rule 4 Title Menu fallback stays completely undimmed (DimAlphaScale == 0.0F).
+    Require(profile.OverlayBootLayout.HeightFraction >= 0.54F &&
+                profile.OverlayBootLayout.VerticalBias == 0.50F &&
                 profile.OverlayBootLayout.HideFooterLegend,
-            "boot-phase title menus must use the compact below-logo card");
+            "boot/system dialogs must use large dead-center layout");
+    Require(profile.LowerAutoModeRules[4].ModalLayout.DimAlphaScale == 0.0F &&
+                profile.LowerAutoModeRules[4].ModalLayout.HideFooterLegend,
+            "Title menu fallback layout must never dim the 16:9 Title Screen");
 
     // 5b. Title mode select (Solo Play / Co-op Play / Options, 31 draws; dumped
-    //     from hidden Ryujinx frame 1200) -> Rule 4 compact card BELOW the logo.
+    //     from hidden Ryujinx frame 1200) -> Rule 4 undimmed card BELOW the logo.
     const std::array<DrawRect, 4> titleModeSelectBottom{{
         {8.2F, 32.2F, 278.6F, 98.8F, 32U, 64U},     // Solo Play button frame
         {14.0F, 112.3F, 274.0F, 176.3F, 32U, 64U},  // Co-op Play button frame
@@ -534,17 +558,16 @@ void TestProfileAndLayoutBounds() {
             "Title mode select must classify as Rule 4 below-logo AutoModal");
     {
         const auto& lay = profile.LowerAutoModeRules[4].ModalLayout;
-        // Mirrors PlaceUiOverlayLayout(Center): margin 0.032H, top = margin + avail*bias.
         const float hf = lay.HeightFraction;
         const float top = 0.032F + (1.0F - hf - 2.0F * 0.032F) * lay.VerticalBias;
         const float bottom = top + hf;
         const float width1080 = hf * 1080.0F * 320.0F / 240.0F;
         Require(lay.Anchor == Sm3dl::Renderer::UiOverlayAnchor::Center && lay.HideFooterLegend,
                 "title menu card must be horizontally centered with no footer legend");
-        Require(top >= 0.595F, "title menu card must start below the 3D logo (bottom ~0.58H)");
-        Require(bottom <= 0.912F, "title menu card must end above the copyright/coin bar (~0.92H)");
-        Require(hf >= 0.28F && width1080 >= 420.0F,
-                "title menu card must stay legible (>= 0.28H, >= 420 px wide at 1080p)");
+        Require(top >= 0.50F && bottom <= 0.96F,
+                "title menu fallback card must stay cleanly in lower portion of screen");
+        Require(hf >= 0.34F && width1080 >= 500.0F,
+                "title menu fallback card must stay legible (>= 0.34H, >= 500 px wide at 1080p)");
         Require(hf < profile.OverlayBaseLayout.HeightFraction,
                 "title menu card must be more compact than the post-boot centered modal");
     }
@@ -586,16 +609,16 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerHudRegions[5].TargetX < 345.0F &&
                 profile.LowerHudRegions[5].TargetY < 16.0F,
             "NSMBUD Score digits must sit cleanly in top-right row to the left of Timer");
-    Require(profile.UpperHudRegions[0].Scale <= 0.62F && profile.UpperHudRegions[1].Scale <= 0.62F,
-            "upper gameplay HUD must use compact Switch-native NSMBUD scale");
-    Require(profile.LowerHudRegions[0].Scale <= 0.22F && profile.CornerMinimap.HeightFraction <= 0.10F,
-            "reserve box and World Map bar must use compact Switch-native scale");
+    Require(profile.UpperHudRegions[0].Scale <= 0.64F && profile.UpperHudRegions[1].Scale <= 0.70F,
+            "upper gameplay HUD must use crisp Switch-native NSMBUD scale");
+    Require(profile.LowerHudRegions[0].Scale <= 0.24F && profile.CornerMinimap.HeightFraction >= 0.175F,
+            "reserve box stays compact while World Map overview strip scales boldly to >= 0.175H");
     Require(profile.LowerAutoModeRules[1].CardSpec.HasCrop() &&
                 profile.LowerAutoModeRules[1].ModalLayout.HeightFraction <= 0.60F,
             "Pause AutoModal should crop cleanly to CommonWindowA at compact Switch-native scale");
-    Require(Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, false) &&
+    Require(!Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, false) &&
                 !Sm3dlNativeGame::CtrBootOverlayPhaseActive(profile, true),
-            "boot overlay phase helper must transition cleanly on gameplay entry");
+            "boot overlay hijack must remain disabled from Frame 1");
 }
 
 struct FakeHookMemory {
@@ -863,8 +886,9 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
 
 void TestStarCoinSlotsOverlayAndDecoders() {
     const auto& hooks = StarboardCtr::GetTitleHooks();
-    Require(hooks.NativeOverlay.Enabled() && !hooks.NativeOverlay.NeedsLowerScreen,
-            "NSMB2 must wire transparent Star Coin slot NativeOverlay without needing lower screen");
+    Require(hooks.NativeOverlay.Enabled() && hooks.NativeOverlay.NeedsLowerScreen &&
+                hooks.NativeOverlay.LowerPicture != nullptr,
+            "NSMB2 must wire NSMBUD NativeOverlay with dynamic LowerPicture mode");
 
     // Verify 1080p and 720p slot alignment matches LowerHudRegion 3 (collected Star Coins)
     // in NSMBUD top-left Row 2 directly beneath Lives and above Coins.
@@ -991,6 +1015,12 @@ uint32_t RegisterTitleOverlayTexture(uint32_t, std::span<const uint8_t>, uint32_
 uint32_t RegisterTitleOverlayTextureMove(uint32_t, std::vector<uint8_t>&&, uint32_t, uint32_t) { return 0U; }
 void UnregisterTitleOverlayTexture(uint32_t) {}
 std::optional<std::vector<uint8_t>> ReadTitleGameFile(std::string_view) { return std::nullopt; }
+std::string TitleActiveLanguageCode() { return "en"; }
+uint64_t TitleOverlayAssetGeneration() noexcept { return 1ULL; }
+std::optional<TitleOverlayPixels> DecodeTitlePicaTexture(
+    std::span<const uint8_t>, uint32_t, uint32_t, uint8_t, uint32_t) {
+    return std::nullopt;
+}
 } // namespace StarboardCtr
 
 int main() {
