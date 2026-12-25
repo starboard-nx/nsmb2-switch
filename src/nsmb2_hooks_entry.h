@@ -11,5 +11,6 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleSettingsProvider MakeNsmb2SettingsProvider() noexcept;
 [[nodiscard]] StarboardCtr::TitleCheatsProvider MakeNsmb2CheatsProvider() noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
+[[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
 } // namespace StarboardTitle

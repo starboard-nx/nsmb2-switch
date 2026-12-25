@@ -51,16 +51,21 @@ void Require(bool cond, const char* msg) {
 
 class MockMemory {
   public:
-    void Write8(uint32_t addr, uint8_t v) { mBytes[addr] = v; }
-    void Write16(uint32_t addr, uint16_t v) {
+    bool Write8(uint32_t addr, uint8_t v) const noexcept {
+        mBytes[addr] = v;
+        return true;
+    }
+    bool Write16(uint32_t addr, uint16_t v) const noexcept {
         mBytes[addr] = static_cast<uint8_t>(v & 0xFFU);
         mBytes[addr + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        return true;
     }
-    void Write32(uint32_t addr, uint32_t v) {
+    bool Write32(uint32_t addr, uint32_t v) const noexcept {
         mBytes[addr] = static_cast<uint8_t>(v & 0xFFU);
         mBytes[addr + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
         mBytes[addr + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
         mBytes[addr + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+        return true;
     }
 
     bool Read8(uint32_t addr, uint8_t* out) const noexcept {
@@ -89,7 +94,7 @@ class MockMemory {
     }
 
   private:
-    std::unordered_map<uint32_t, uint8_t> mBytes;
+    mutable std::unordered_map<uint32_t, uint8_t> mBytes;
 };
 
 class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
@@ -721,6 +726,123 @@ void TestOverlayModesAndRendering() {
     ov.Shutdown();
 }
 
+void TestOpeningCutsceneSkip() {
+    using namespace StarboardTitle;
+    RegisterTitleHooks();
+    const auto& h = StarboardCtr::GetTitleHooks();
+    Require(h.CutsceneSkip.Enabled(), "TitleHooks::CutsceneSkip must be wired");
+    Require(h.CutsceneSkip.ConsumePlusWhileActive, "CutsceneSkip must swallow + while active");
+
+    const auto& a = kNsmb2UiAddrsEurV0;
+    constexpr uint32_t kDemoMgr = 0x08700000U;
+    MockMemory mem;
+    mem.Write32(a.OpeningDemoMgrInstance, kDemoMgr);
+    mem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoModeOff, 0U);
+    mem.Write32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoFrameOff, 10U);
+    mem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, 0U);
+    mem.Write32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoEndDelayOff, 12U);
+
+    // 1. Must NEVER activate on TitleMenu, CourseSelect, or Course.
+    for (const auto sc : {Nsmb2SceneId::TitleMenu, Nsmb2SceneId::CourseSelect, Nsmb2SceneId::Course}) {
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(sc));
+        const auto snap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(!snap.OpeningDemoActive && !snap.OpeningDemoReadyToSkip,
+                "OpeningDemoActive must stay false outside OpeningDemo scene");
+        PublishNsmb2UiGuestSnapshot(snap);
+        const auto st = h.CutsceneSkip.QueryStatus(h.CutsceneSkip.UserData);
+        Require(!st.Active && !st.Waiting, "CutsceneSkip never active on Title/WorldMap/Course");
+        Require(!TryTriggerNsmb2OpeningCutsceneSkip(mem, a),
+                "TryTriggerNsmb2OpeningCutsceneSkip must refuse outside OpeningDemo");
+    }
+
+    // 2. Title backdrop mode (mode == 1) inside OpeningDemoMgr must also be refused.
+    mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                static_cast<uint16_t>(Nsmb2SceneId::OpeningDemo));
+    mem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoModeOff, 1U);
+    mem.Write32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoFrameOff, 120U);
+    Require(!ReadNsmb2UiGuestSnapshot(mem, a).OpeningDemoActive,
+            "OpeningDemoMgr mode==1 (Title backdrop) must never enable cutscene skip");
+
+    // 3. Early fade-in (frame < 30): Active=true (swallows +), Waiting=false (pill stays hidden).
+    mem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoModeOff, 0U);
+    mem.Write32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoFrameOff, 10U);
+    {
+        const auto earlySnap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(earlySnap.OpeningDemoActive && !earlySnap.OpeningDemoReadyToSkip,
+                "Early OpeningDemo frames (<30) hold back skip prompt until fade-in settles");
+        PublishNsmb2UiGuestSnapshot(earlySnap);
+        const auto earlySt = h.CutsceneSkip.QueryStatus(h.CutsceneSkip.UserData);
+        Require(earlySt.Active && !earlySt.Waiting, "Early OpeningDemo consumes + without showing ready");
+        Require(!TryTriggerNsmb2OpeningCutsceneSkip(mem, a),
+                "Early OpeningDemo refuses skip write before frame 30");
+    }
+
+    // 4. Ready during OpeningDemo (frame >= 30, endPhase == 0): HoldPlus 0.55s triggers clean fadeout!
+    mem.Write32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoFrameOff, 60U);
+    const auto readySnap = ReadNsmb2UiGuestSnapshot(mem, a);
+    Require(readySnap.OpeningDemoActive && readySnap.OpeningDemoReadyToSkip &&
+                readySnap.OpeningDemoEndPhase == 0U,
+            "OpeningDemo at frame 60 must be active and ready to skip");
+    PublishNsmb2UiGuestSnapshot(readySnap);
+
+    StarboardCtr::CutsceneSkipController ctrl;
+    StarboardCtr::CutsceneSkipFrameInput in{};
+    in.Seconds = 1.0;
+    in.PlusHeld = false;
+    (void)ctrl.Step(h.CutsceneSkip, in);
+    in.Seconds = 1.1;
+    const auto idleState = ctrl.Step(h.CutsceneSkip, in);
+    Require(idleState.Active && idleState.Waiting &&
+                idleState.Mode == StarboardCtr::CutsceneSkipTriggerMode::HoldPlus &&
+                idleState.ConsumePlus,
+            "OpeningDemo shows HoldPlus prompt and consumes +");
+
+    // Hold + for 0.60s in 0.10s steps -> reaches 100% and triggers once.
+    bool triggered = false;
+    for (int i = 0; i < 6; ++i) {
+        in.Seconds += 0.10;
+        in.PlusHeld = true;
+        const auto stepSt = ctrl.Step(h.CutsceneSkip, in);
+        if (stepSt.TriggerAcceptedThisFrame) {
+            triggered = true;
+        }
+    }
+    Require(triggered, "Holding + for 0.55s must trigger and accept OpeningDemo skip");
+
+    // Immediately after TriggerSkip, QueryStatus reports Waiting=false (pending) until game thread writes.
+    const auto pendSt = h.CutsceneSkip.QueryStatus(h.CutsceneSkip.UserData);
+    Require(pendSt.Active && !pendSt.Waiting, "Pending skip suppresses duplicate trigger immediately");
+
+    // Game-thread skip write sets mEndDelay=0 and mEndPhase=1 cleanly.
+    Require(TryTriggerNsmb2OpeningCutsceneSkip(mem, a),
+            "TryTriggerNsmb2OpeningCutsceneSkip must succeed on playing OpeningDemo");
+    uint32_t delayAfter = 99U;
+    uint8_t phaseAfter = 0U;
+    Require(mem.Read32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoEndDelayOff, &delayAfter) && delayAfter == 0U,
+            "OpeningDemo skip zeroes mEndDelay (+0x6590) for immediate fadeout");
+    Require(mem.Read8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, &phaseAfter) && phaseAfter == 1U,
+            "OpeningDemo skip sets mEndPhase (+0x6578) = 1 for native fadeout -> CourseSelect");
+    Require(!TryTriggerNsmb2OpeningCutsceneSkip(mem, a),
+            "Second skip trigger refused once mEndPhase != 0");
+
+    // Once Scene exits to CourseSelect while + is still held, + stays swallowed until released!
+    mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    PublishNsmb2UiGuestSnapshot(ReadNsmb2UiGuestSnapshot(mem, a));
+    in.Seconds += 0.05;
+    in.PlusHeld = true;
+    const auto latchSt = ctrl.Step(h.CutsceneSkip, in);
+    Require(!latchSt.Active && latchSt.ConsumePlus,
+            "Held + stays swallowed on World Map transition so Pause never opens accidentally");
+    in.Seconds += 0.05;
+    in.PlusHeld = false;
+    const auto relSt = ctrl.Step(h.CutsceneSkip, in);
+    Require(!relSt.ConsumePlus, "Releasing + clears the swallow latch cleanly");
+
+    SharedNsmb2UiGuestBridge().Reset();
+}
+
 } // namespace
 
 int main() {
@@ -728,6 +850,7 @@ int main() {
     TestProfileInvariants();
     TestGuestSnapshotReader();
     TestOverlayModesAndRendering();
+    TestOpeningCutsceneSkip();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

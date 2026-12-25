@@ -87,6 +87,10 @@ struct Nsmb2UiAddressTable {
     // SaveMgr::sInstance (+0x150 activeSlot) and SaveBufferPtr ([ptr] + 0x10 = SaveData*)
     uint32_t SaveMgrInstance = 0U;
     uint32_t SaveBufferPtr = 0U;
+
+    // OpeningDemoMgr::sInstance (+0x10 mode: 0=OpeningDemo cutscene, 1=Title;
+    // +0x3158 frame counter; +0x6578 endPhase; +0x6590 endDelay)
+    uint32_t OpeningDemoMgrInstance = 0U;
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
@@ -112,6 +116,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EC298U, // GameData::sInstance (+0x4C0 unlocked worlds bitmask, verified 0x0035FE44)
     0x005EC33CU, // SaveMgr::sInstance
     0x005EC320U, // SaveBufferPtr
+    0x005E5080U, // OpeningDemoMgr::sInstance (verified 0x002A6FB0, 0x003A5520)
 };
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
@@ -191,6 +196,17 @@ inline constexpr uint32_t kSaveSlotLivesOff = 0x001CU;
 inline constexpr uint32_t kSaveSlotWorldOff = 0x0021U;
 inline constexpr uint32_t kSaveSlotStarFlagsOff = 0x0420U;
 inline constexpr uint32_t kSaveSlotExistsOff = 0x0421U;
+
+// OpeningDemoMgr offsets (verified at 0x003A1390, 0x003A5530..0x003A5758):
+//   +0x0010: u8 mode (0 = ScOpeningDemo cutscene, 1 = ScTitleMenu backdrop)
+//   +0x3158: u32 total demo frame counter
+//   +0x6578: u8 endPhase (0 = playing, 1 = countdown to fadeout, 2 = fading out)
+//   +0x6590: u32 endDelay countdown before fadeout begins
+inline constexpr uint32_t kOpeningDemoModeOff = 0x0010U;
+inline constexpr uint32_t kOpeningDemoFrameOff = 0x3158U;
+inline constexpr uint32_t kOpeningDemoEndPhaseOff = 0x6578U;
+inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
+inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 } // namespace Nsmb2UiOffsets
 
 struct Nsmb2SaveSlotSummary {
@@ -241,6 +257,11 @@ struct Nsmb2UiGuestSnapshot {
     bool CourseStarCoinsValid = false;
     bool CourseIs2P = false;
     uint8_t CourseStarCoinsMask = 0U;
+
+    // Verified live OpeningDemoMgr state for safe native Opening Cutscene skip.
+    bool OpeningDemoActive = false;
+    bool OpeningDemoReadyToSkip = false;
+    uint8_t OpeningDemoEndPhase = 0U;
 };
 
 namespace ui_detail {
@@ -630,7 +651,61 @@ template <typename Memory>
         }
     }
 
+    if (snap.Scene == Nsmb2SceneId::OpeningDemo && addrs.OpeningDemoMgrInstance != 0U) {
+        uint32_t demoPtr = 0U;
+        uint8_t mode = 0xFFU;
+        uint32_t frame = 0U;
+        uint8_t endPhase = 0xFFU;
+        if (memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) &&
+            ui_detail::IsValidGuestPtr(demoPtr) &&
+            memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoModeOff, &mode) &&
+            mode == 0U &&
+            memory.Read32(demoPtr + Nsmb2UiOffsets::kOpeningDemoFrameOff, &frame) &&
+            memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, &endPhase) &&
+            endPhase <= 2U) {
+            snap.OpeningDemoActive = true;
+            snap.OpeningDemoEndPhase = endPhase;
+            snap.OpeningDemoReadyToSkip =
+                (frame >= Nsmb2UiOffsets::kOpeningDemoSkipReadyMinFrame && endPhase == 0U);
+        }
+    }
+
     return snap;
+}
+
+// Safely transitions ScOpeningDemo into NSMB2's own native end-of-cutscene
+// fadeout state (mEndDelay = 0, mEndPhase = 1 at OpeningDemoMgr::execute
+// 0x003A55A0) so both screens fade to black cleanly and ScOpeningDemo::destroy
+// runs full native cleanup + initial save before entering World 1 Map.
+template <typename Memory>
+[[nodiscard]] inline bool TryTriggerNsmb2OpeningCutsceneSkip(
+    const Memory& memory, const Nsmb2UiAddressTable& addrs) noexcept {
+    if (!addrs.Supported || addrs.OpeningDemoMgrInstance == 0U) {
+        return false;
+    }
+    uint16_t curScene = 0xFFFFU;
+    if (!memory.Read16(addrs.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId, &curScene) ||
+        static_cast<Nsmb2SceneId>(curScene) != Nsmb2SceneId::OpeningDemo) {
+        return false;
+    }
+    uint32_t demoPtr = 0U;
+    uint8_t mode = 0xFFU;
+    uint32_t frame = 0U;
+    uint8_t endPhase = 0xFFU;
+    if (!memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) ||
+        !ui_detail::IsValidGuestPtr(demoPtr) ||
+        !memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoModeOff, &mode) ||
+        mode != 0U ||
+        !memory.Read32(demoPtr + Nsmb2UiOffsets::kOpeningDemoFrameOff, &frame) ||
+        frame < Nsmb2UiOffsets::kOpeningDemoSkipReadyMinFrame ||
+        !memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, &endPhase) ||
+        endPhase != 0U) {
+        return false;
+    }
+    if (!memory.Write32(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndDelayOff, 0U)) {
+        return false;
+    }
+    return memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, 1U);
 }
 
 // Lock-free double-buffered snapshot bridge (game thread writer -> host thread reader).

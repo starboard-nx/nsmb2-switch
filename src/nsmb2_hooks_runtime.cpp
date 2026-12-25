@@ -28,6 +28,34 @@ std::atomic<uint32_t>& LastCoopExtraPorts() noexcept {
     return ports;
 }
 
+std::atomic<bool>& OpeningSkipPending() noexcept {
+    static std::atomic<bool> pending{false};
+    return pending;
+}
+
+StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
+    StarboardCtr::CutsceneSkipStatus status{};
+    status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
+    status.HoldDurationSec = StarboardCtr::CutsceneSkipController::kDefaultHoldDurationSec;
+    const auto snap = LoadNsmb2UiGuestSnapshot();
+    if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoActive) {
+        return status;
+    }
+    const bool pending = OpeningSkipPending().load(std::memory_order_acquire);
+    status.Active = true;
+    status.Waiting = snap.OpeningDemoReadyToSkip && !pending;
+    return status;
+}
+
+bool Nsmb2CutsceneSkipTrigger(void*) noexcept {
+    const auto snap = LoadNsmb2UiGuestSnapshot();
+    if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
+        return false;
+    }
+    OpeningSkipPending().store(true, std::memory_order_release);
+    return true;
+}
+
 void SyncNsmb2CoopExtraPorts() noexcept {
     const uint32_t want = CoopHooks().WantExtraPorts();
     if (LastCoopExtraPorts().exchange(want, std::memory_order_relaxed) != want) {
@@ -59,6 +87,7 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
 
 void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
+    OpeningSkipPending().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
 }
 
@@ -103,7 +132,17 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     }
     const Nsmb2BuildInfo* build = hooks.Build();
     if (build != nullptr && build->Region == Nsmb2BuildRegion::Europe) {
-        PublishNsmb2UiGuestSnapshot(ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0));
+        if (OpeningSkipPending().load(std::memory_order_acquire)) {
+            const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, kNsmb2UiAddrsEurV0);
+            if (triggered) {
+                OpeningSkipPending().store(false, std::memory_order_release);
+            }
+        }
+        const auto snap = ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0);
+        if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
+            OpeningSkipPending().store(false, std::memory_order_release);
+        }
+        PublishNsmb2UiGuestSnapshot(snap);
     }
     Nsmb2CoopHooks& coop = CoopHooks();
     auto mem = memory;
@@ -116,11 +155,13 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
 void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
+    OpeningSkipPending().store(false, std::memory_order_release);
 }
 
 void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
+    OpeningSkipPending().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -132,6 +173,7 @@ size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
 void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
+    OpeningSkipPending().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -227,6 +269,14 @@ StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexce
     provider.LowerPicture = &Nsmb2OverlayLowerPicture;
     provider.Shutdown = &Nsmb2OverlayShutdown;
     provider.NeedsLowerScreen = true;
+    return provider;
+}
+
+StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept {
+    StarboardCtr::CutsceneSkipProvider provider{};
+    provider.QueryStatus = &Nsmb2CutsceneSkipQueryStatus;
+    provider.TriggerSkip = &Nsmb2CutsceneSkipTrigger;
+    provider.ConsumePlusWhileActive = true;
     return provider;
 }
 

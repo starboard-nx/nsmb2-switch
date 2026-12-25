@@ -847,6 +847,7 @@ inline void RegisterTitleHooks() noexcept {
     h.Settings = MakeNsmb2SettingsProvider();
     h.Cheats = MakeNsmb2CheatsProvider();
     h.NativeOverlay = MakeNsmb2NativeOverlayProvider();
+    h.CutsceneSkip = MakeNsmb2CutsceneSkipProvider();
     StarboardCtr::SetTitleHooks(h);
 }
 
