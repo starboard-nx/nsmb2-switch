@@ -8,32 +8,9 @@ cmake_minimum_required(VERSION 3.26.0 FATAL_ERROR)
 
 project(Nsmb2Switch VERSION 0.1.0 LANGUAGES C CXX)
 
-# Derive a distinct dev version string (<=15 chars for Switch NACP, valid SemVer)
-# unless a release build explicitly passes -DSM3DL_SWITCH_NRO_VERSION=<ver> or
-# -DSTARBOARD_SWITCH_NRO_VERSION=<ver>.
-set(_nsmb2_dev_nro_version "${PROJECT_VERSION}-dev")
-find_package(Git QUIET)
-if(GIT_FOUND)
-    execute_process(
-        COMMAND "${GIT_EXECUTABLE}" -c "safe.directory=*" -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short=5 HEAD
-        OUTPUT_VARIABLE _nsmb2_git_short
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-        RESULT_VARIABLE _nsmb2_git_rc
-    )
-    if(_nsmb2_git_rc EQUAL 0 AND _nsmb2_git_short MATCHES "^[0-9a-fA-F]+$")
-        set(_nsmb2_candidate_ver "${PROJECT_VERSION}-dev.${_nsmb2_git_short}")
-        string(LENGTH "${_nsmb2_candidate_ver}" _nsmb2_candidate_len)
-        if(_nsmb2_candidate_len LESS_EQUAL 15)
-            set(_nsmb2_dev_nro_version "${_nsmb2_candidate_ver}")
-        endif()
-    endif()
-endif()
-if(NOT DEFINED STARBOARD_SWITCH_NRO_VERSION OR
-   STARBOARD_SWITCH_NRO_VERSION STREQUAL "" OR
-   STARBOARD_SWITCH_NRO_VERSION STREQUAL "0.1.0")
-    set(STARBOARD_SWITCH_NRO_VERSION "${_nsmb2_dev_nro_version}" CACHE STRING "" FORCE)
-endif()
+# Auto-stamp `<VERSION>-dev.<5sha>` (<= 15 chars for Switch NACP, valid SemVer)
+# unless a release build explicitly passes -DSM3DL_SWITCH_NRO_VERSION=<ver>.
+include("${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/CMake/StarboardSwitchVersion.cmake")
 
 set(STARBOARD_TITLE_NAME "New Super Mario Bros. 2" CACHE STRING "" FORCE)
 set(STARBOARD_TITLE_SLUG "nsmb2" CACHE STRING "" FORCE)
