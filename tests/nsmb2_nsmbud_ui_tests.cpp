@@ -1144,18 +1144,66 @@ void TestOverlayModesAndRendering() {
                     "ScCourse Frame 1 TopWipeActive=true must enter CutsceneClean and set SuppressLowerHud=true");
 
             // Frame 2: Iris opens (TopWipeActive = false), host feeds LowerHudPresent = false
-            // because Frame 1 suppressed it! MUST immediately return CourseHud with SuppressLowerHud = false!
+            // because Frame 1 suppressed it! MUST immediately return CourseHud with
+            // SuppressLowerHud = false (so lower HUD warms up with zero deadlock), while
+            // holding HideHud = true + empty DrawCourseHud for 1-2 warmup frames so
+            // native top-left Coins never flash giant/un-relocated before Mario x005!
             seqIn.Seconds = 6.32;
             seqIn.LowerHudPresent = false;
             seqSnap.TopWipeActive = false;
             const auto f2 = ov.HandleInput(seqIn, seqSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
-                        !f2.HideHud && !f2.SuppressLowerHud && !f2.SuppressAutoModal,
-                    "ScCourse Frame 2 after TopWipeActive clears MUST return CourseHud even when LowerHudPresent==false (no HUD deadlock!)");
+                        f2.HideHud && !f2.SuppressLowerHud && !f2.SuppressAutoModal,
+                    "ScCourse Frame 0 after TopWipeActive clears MUST enter CourseHud with SuppressLowerHud=false and warmup HideHud=true while LowerHudPresent==false");
+            RecordingCanvas warmup0(1920.0F, 1080.0F);
+            ov.Draw(warmup0, 6.32);
+            Require(warmup0.Glyphs == 0 && warmup0.Circles == 0,
+                    "CourseHud warmup frame 0 must hold chrome until LowerHudPresent warms up");
+
+            // Frame 2b: LowerHudPresent still lagging 1 more frame -> still bounded warmup HideHud=true.
+            seqIn.Seconds = 6.33;
+            const auto f2b = ov.HandleInput(seqIn, seqSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                        f2b.HideHud && !f2b.SuppressLowerHud,
+                    "CourseHud warmup frame 1 keeps HideHud=true (without SuppressLowerHud) while LowerHudPresent lags");
+            RecordingCanvas warmup1(1920.0F, 1080.0F);
+            ov.Draw(warmup1, 6.33);
+            Require(warmup1.Glyphs == 0 && warmup1.Circles == 0,
+                    "CourseHud warmup frame 1 holds Star Coins/Reserve chrome in lockstep with HideHud");
+
+            // Frame 2c: Once LowerHudPresent warms up -> HideHud clears and ALL HUD draws in lockstep!
+            seqIn.Seconds = 6.335;
+            seqIn.LowerHudPresent = true;
+            const auto f2c = ov.HandleInput(seqIn, seqSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                        !f2c.HideHud && !f2c.SuppressLowerHud,
+                    "CourseHud clears warmup HideHud immediately once LowerHudPresent warms up");
+            RecordingCanvas warmupReady(1920.0F, 1080.0F);
+            ov.Draw(warmupReady, 6.335);
+            Require(warmupReady.Glyphs == 1,
+                    "CourseHud draws full HUD chrome in exact lockstep once LowerHudPresent warms up");
+
+            // Bounded-warmup deadlock guard: even if LowerHudPresent NEVER warms up,
+            // HideHud MUST release by frame 3 (zero permanent missing-HUD deadlock!).
+            seqSnap.TopWipeActive = true;
+            (void)ov.HandleInput(seqIn, seqSnap);
+            seqSnap.TopWipeActive = false;
+            seqIn.LowerHudPresent = false;
+            for (int wf = 0; wf < 3; ++wf) {
+                seqIn.Seconds += 0.016;
+                const auto wRes = ov.HandleInput(seqIn, seqSnap);
+                Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !wRes.SuppressLowerHud && wRes.HideHud,
+                        "Warmup frames 0..2 hold HideHud=true with SuppressLowerHud=false");
+            }
+            seqIn.Seconds += 0.016;
+            const auto afterCap = ov.HandleInput(seqIn, seqSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !afterCap.HideHud && !afterCap.SuppressLowerHud,
+                    "Warmup HideHud MUST release at frame 3 even if LowerHudPresent stays false (zero deadlock!)");
 
             // Frame 3: Level end BottomWipeActive = true while TopWipeActive = false (0.4s early):
             // MUST stay CourseHud so zero 1-frame VRAM flash or stranded coins occur!
-            seqIn.Seconds = 6.34;
+            seqIn.Seconds = 6.42;
+            seqIn.LowerHudPresent = true;
             seqSnap.BottomWipeActive = true;
             seqSnap.TopWipeActive = false;
             const auto f3 = ov.HandleInput(seqIn, seqSnap);

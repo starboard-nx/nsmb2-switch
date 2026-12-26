@@ -822,6 +822,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     if (mMode != Nsmb2OverlayMode::CutsceneClean) {
         mCutsceneHidesHud = false;
     }
+    if (mMode != Nsmb2OverlayMode::CourseHud) {
+        mCourseHudWarmupHide = false;
+    }
 
     switch (mMode) {
     case Nsmb2OverlayMode::CutsceneClean:
@@ -1026,6 +1029,14 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Reserve bottom-left corner height above the Reserve Item medallion
         // (matching SM3DL so host notifications stack above without moving FPS).
         res.BottomLeftAvoidHeight = 177.0F;
+        // After CutsceneClean or CoursePauseHideHud cleared SuppressLowerHud,
+        // wait up to 3 frames for LowerHudPresent to warm back up so UpperHudRegion
+        // (Coins/Timer/P-Meter) never flashes giant/un-relocated for 1 frame on
+        // level entry while NEVER setting SuppressLowerHud (zero deadlock!).
+        mCourseHudWarmupHide = mPrevHidHud && !input.LowerHudPresent && mModeFrames < 3U;
+        if (mCourseHudWarmupHide) {
+            res.HideHud = true;
+        }
         // Pure player-driven pass-through hold on Minus (-) drops the Reserve Item
         // cleanly (while ZL maps to Ground Pound / Crouch in Nsmb2CoopHooks!).
         const bool holdReserve = !input.SettingsMenuOpen && ((heldButtons & B::Minus) != 0U);
@@ -1256,7 +1267,7 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
 
 void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexcept {
     // 0-frame post-pause / post-wipe lockstep so every HUD element returns together.
-    if (mPrevHidHud && mModeFrames == 0U) {
+    if ((mPrevHidHud && mModeFrames == 0U) || mCourseHudWarmupHide) {
         return;
     }
     const float w = canvas.Width();
@@ -1733,6 +1744,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mPrevMode = Nsmb2OverlayMode::None;
     mCutsceneHidesHud = false;
     mPrevHidHud = false;
+    mCourseHudWarmupHide = false;
     mModeFrames = 0U;
     mIsMoonCoinCourse = false;
     mTitleFadeAlpha = 0.0F;

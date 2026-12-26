@@ -620,6 +620,7 @@ class Nsmb2NsmbudOverlay {
     Nsmb2OverlayMode mPrevMode = Nsmb2OverlayMode::None;
     bool mCutsceneHidesHud = false;
     bool mPrevHidHud = false;
+    bool mCourseHudWarmupHide = false;
     uint32_t mModeFrames = 0U;
     double mModeEnteredAt = 0.0;
     Nsmb2UiGuestSnapshot mSnap{};
