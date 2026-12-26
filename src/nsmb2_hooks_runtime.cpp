@@ -1013,7 +1013,8 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
-    const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(reader, outFiles);
+    const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(
+        reader, outFiles, QueryNsmb2SyncBootPreloadBudgetBytes());
     const auto rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
 #if defined(__SWITCH__)
     if (!rules.empty()) {
@@ -1022,7 +1023,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
 #endif
     std::fprintf(
         stderr,
-        "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
+        "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) sync_budget=%llu (%.0f MiB) "
         "skipped_budget=%zu failed=%zu\n",
         preloadStats.FilesLoaded,
         static_cast<unsigned long long>(preloadStats.BytesLoaded),
@@ -1032,6 +1033,35 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
         preloadStats.FilesSkippedBudget,
         preloadStats.FilesFailedRead);
     std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
+}
+
+void PlanNsmb2BootRomFsWarm(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+    uint64_t* outSyncPrefixBytes) {
+    // CtrLayeredRomFs::BuildWithWarmPlan invokes PlanBootWarmRanges after
+    // BuildVirtualFiles has already promoted the <= 24 MiB sync prefix to
+    // MemoryBuffer (filtered out by reader.LocateFile), so syncSkipBudgetBytes=0.
+    const auto warmStats = PlanNsmb2BootRomFsWarmRanges(
+        reader, outRanges, outSyncPrefixBytes,
+        QueryNsmb2RomFsPreloadBudgetBytes(),
+        QueryNsmb2SyncBootPreloadBudgetBytes(),
+        0U);
+    std::fprintf(
+        stderr,
+        "NSMB2_BOOT_ROMFS_WARM ranges=%zu bytes=%llu (%.2f MiB) hot=%zu(%.2f MiB) "
+        "stage4=%zu(%.2f MiB) async_budget=%.0f MiB total_budget=%.0f MiB "
+        "skipped_budget=%zu\n",
+        warmStats.TotalRanges,
+        static_cast<unsigned long long>(warmStats.TotalBytes),
+        static_cast<double>(warmStats.TotalBytes) / (1024.0 * 1024.0),
+        warmStats.HotRanges,
+        static_cast<double>(warmStats.HotBytes) / (1024.0 * 1024.0),
+        warmStats.Stage4Ranges,
+        static_cast<double>(warmStats.Stage4Bytes) / (1024.0 * 1024.0),
+        static_cast<double>(warmStats.AsyncBudgetBytes) / (1024.0 * 1024.0),
+        static_cast<double>(warmStats.TotalBudgetBytes) / (1024.0 * 1024.0),
+        warmStats.FilesSkippedBudget);
 }
 
 } // namespace StarboardTitle

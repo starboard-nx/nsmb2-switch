@@ -103,11 +103,13 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
 // Neutral zero-CAS + Chroma-Aware Edge-Only Silhouette AA (edgeaa=1.0,
-// subpix=0.0) paired with Tegra X1 hardware MSAA (4x docked / 2x handheld via
-// DefaultDeko3dMsaa = 1, which auto-disables full FXAA on MSAA targets while
-// keeping fxaa=1 as a fallback if MSAA is disabled) + 8x anisotropy delivers
-// razor-clean silhouettes without CAS edge ringing, 2D HUD blur, or tile blur,
-// while preserving the authentic NSMB2 palette (no bloom haze, no depth AO).
+// subpix=0.0) paired with Tegra X1 hardware 2x MSAA (docked & handheld via
+// DefaultDeko3dMsaa = 2 for guaranteed locked 60.0 FPS everywhere on real
+// Tegra X1; 4x/8x MSAA remain 1-click selectable in Settings, and MSAA
+// automatically skips full FXAA while keeping fxaa=1 clean subpix=0.40 as a
+// fallback if MSAA is disabled) + 8x anisotropy delivers razor-clean
+// silhouettes without CAS edge ringing, 2D HUD blur, or tile blur, while
+// preserving the authentic NSMB2 palette (no bloom haze, no depth AO).
 inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 edgeaa=1.0\n";
 
 // One-time safe migration of Switch SD graphics defaults (.nsmb2_v4_msaa_edgeaa):
@@ -120,12 +122,21 @@ inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 
-// Boot-time RomFS mount hook: preloads RAM-safe hot NSMB2 RomFS archives into
-// CtrLayeredRomFs static memory extents (eliminating live synchronous microSD
-// hitches) and registers NSMB2's 16-frame 4x AI gold coin dynamic-atlas
-// sub-tile replacement rules from the player's own /Unit/J_*.sarc.
+// Phase 1 boot-time RomFS mount hook: preloads the <= 24 MiB sync boot prefix
+// into CtrLayeredRomFs static memory extents (overlapped on romFsSetupThread)
+// and registers NSMB2's 16-frame 4x AI gold coin dynamic-atlas sub-tile
+// replacement rules from the player's own /Unit/J_*.sarc.
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
+
+// Phase 2 metadata-only async boot RomFS warm planner: queues the remaining
+// hot NSMB2 RomFS archives (up to the active RAM tier budget: ~89 MiB on Full
+// 116 MiB Switch sessions) for non-blocking background warming into the shared
+// 192 MiB CtrRomFsBlockCache with zero payload reads on the boot critical path.
+void PlanNsmb2BootRomFsWarm(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+    uint64_t* outSyncPrefixBytes);
 
 } // namespace StarboardTitle

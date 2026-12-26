@@ -1,4 +1,5 @@
 #include "fast/backends/gfx_deko3d_pica_pipeline.h"
+#include "fast/backends/gfx_deko3d_pica_plan.h"
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
 #include "nsmb2_coop_signatures.h"
@@ -241,12 +242,19 @@ void TestIdentityAndHooks() {
             "NSMB2 must opt in to async 2D-world smart texture upscaling");
     Require(hooks.GpuScaleForceWorldTextures,
             "NSMB2 must opt in to Maxwell GPU 2x ScaleForce world & dynamic-atlas upscaling");
-    Require(hooks.DefaultDeko3dMsaa == 1U,
-            "NSMB2 must enable Tegra X1 GM20B hardware MSAA auto mode (4x docked / 2x handheld)");
+    Require(hooks.DefaultDeko3dMsaa == 2U,
+            "NSMB2 must default to Tegra X1 GM20B hardware 2x MSAA (docked & handheld) for locked 60 FPS");
+    Require(Fast::Deko3d::ResolveDeko3dMsaaSamples(hooks.DefaultDeko3dMsaa, true, false) == 2U &&
+                Fast::Deko3d::ResolveDeko3dMsaaSamples(hooks.DefaultDeko3dMsaa, false, false) == 2U,
+            "DefaultDeko3dMsaa = 2U must resolve to 2x MSAA in both docked and handheld modes");
     Require(!Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.0F, 4.5F, 4.5F, 4U) &&
+                !Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.0F, 4.5F, 4.5F, 2U) &&
                 !Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.0F, 3.0F, 3.0F, 2U) &&
                 Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.0F, 4.5F, 4.5F, 1U),
-            "NSMB2 MSAA targets (4x docked / 2x handheld) must auto-disable FXAA while keeping fxaa=1 fallback at 1x");
+            "NSMB2 MSAA targets (2x default / 4x optional) must auto-disable FXAA while keeping fxaa=1 fallback at 1x");
+    Require(hooks.BuildVirtualRomFsFiles != nullptr &&
+                hooks.PlanBootRomFsWarmRanges != nullptr,
+            "NSMB2 must wire both BuildVirtualRomFsFiles (sync <= 24 MiB) and PlanBootRomFsWarmRanges (async)");
     Require(hooks.InstallGraphicsDefaults != nullptr,
             "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
     Require(hooks.DefaultConfigFiles.size() == 6U,
@@ -2290,6 +2298,17 @@ void TestBootRomFsPreload() {
             "Full Switch Title-Override (~3.2 GiB heap) must select 116 MiB RomFS preload budget");
     Require(SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes,
             "Unknown memory info (0, 0) must default cleanly to 32 MiB lean budget");
+    Require(SelectNsmb2SyncBootPreloadBudgetBytes(440ULL * kMiB, 380ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetAppletBytes &&
+                SelectNsmb2SyncBootPreloadBudgetBytes(1024ULL * kMiB, 1024ULL * kMiB) ==
+                    kNsmb2RomFsSyncBootPreloadCapBytes &&
+                SelectNsmb2SyncBootPreloadBudgetBytes(3285ULL * kMiB, 1536ULL * kMiB) ==
+                    kNsmb2RomFsSyncBootPreloadCapBytes &&
+                SelectNsmb2SyncBootPreloadBudgetBytes(3189ULL * kMiB, 3159ULL * kMiB) ==
+                    kNsmb2RomFsSyncBootPreloadCapBytes &&
+                SelectNsmb2SyncBootPreloadBudgetBytes(0U, 0U) ==
+                    kNsmb2RomFsSyncBootPreloadCapBytes,
+            "Sync boot RomFS cap must stay <= 24 MiB across Lean/Medium/Full while keeping Applet at 16 MiB");
 
     // 3. End-to-end preload against a synthetic multi-directory RomFS with out-of-order offsets,
     //    zero-byte entries, giant non-preloaded looping .bcstm streams, and oversized files.
@@ -2453,6 +2472,108 @@ void TestBootRomFsPreload() {
     Require(partialStats.FilesFailedRead == 1U && partialStats.FilesLoaded == 10U &&
                 partialOut.size() == 10U,
             "Single ReadRange failure must increment FilesFailedRead without aborting other files");
+
+    // 6. Two-phase async boot RomFS warm planner (PlanNsmb2BootRomFsWarmRanges):
+    //    a) Masked reader (mirrors CtrLayeredRomFs::BuildWithWarmPlan where Phase 1
+    //       sync-preloaded files are promoted to MemoryBuffer and hidden from LocateFile):
+    //       must emit ZERO double-skips, ZERO ReadRange calls, *outSyncPrefixBytes == 0,
+    //       exact disjoint union sync U async == full 11 files (18560 B), and priority-band
+    //       ordering (hot Stage 3 before Stage 4, ascending base offset within each band).
+    mock.FailOffset = UINT64_MAX;
+    mock.ReadOffsets.clear();
+    constexpr uint64_t kPhase1SyncCap = 8500U; // Fits Stage 1+2 (7040 B) + dv_Sora (1280 B) = 8320 B
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> phase1Out;
+    const auto phase1Stats = BuildNsmb2BootVirtualRomFsFiles(mock.Reader(), phase1Out, kPhase1SyncCap);
+    Require(phase1Stats.BytesLoaded <= kPhase1SyncCap && phase1Stats.FilesLoaded > 0U &&
+                phase1Stats.FilesLoaded < 11U,
+            "Phase 1 sync cap must load a strict non-empty prefix of the synthetic RomFS");
+
+    MockRomFs maskedMock = mock;
+    maskedMock.ReadOffsets.clear();
+    std::unordered_set<uint64_t> syncOffsets;
+    for (const auto& vf : phase1Out) {
+        const auto it = maskedMock.Entries.find(vf.Path);
+        Require(it != maskedMock.Entries.end(), "Phase 1 file must exist in mock RomFS");
+        if (it != maskedMock.Entries.end()) {
+            syncOffsets.insert(it->second.Offset);
+            maskedMock.Entries.erase(it);
+        }
+    }
+
+    std::vector<StarboardCtr::TitleRomFsWarmRange> maskedRanges;
+    uint64_t syncPrefixOut = 12345U;
+    const auto maskedWarmStats = PlanNsmb2BootRomFsWarmRanges(
+        maskedMock.Reader(), maskedRanges, &syncPrefixOut,
+        /*totalBudgetBytes=*/32768U, /*syncBudgetBytes=*/kPhase1SyncCap,
+        /*syncSkipBudgetBytes=*/0U);
+    Require(syncPrefixOut == 0U,
+            "PlanNsmb2BootRomFsWarmRanges must set *outSyncPrefixBytes = 0 (Phase 1 already ran)");
+    Require(maskedMock.ReadOffsets.empty(),
+            "PlanNsmb2BootRomFsWarmRanges must be pure metadata-only (0 ReadRange calls)");
+    Require(maskedWarmStats.TotalRanges == maskedRanges.size() &&
+                phase1Stats.FilesLoaded + maskedWarmStats.TotalRanges == 11U &&
+                phase1Stats.BytesLoaded + maskedWarmStats.TotalBytes == 18560U,
+            "Masked Phase 1 + Phase 2 warm plan must cover 100% of eligible files with zero double-skip");
+    Require(maskedWarmStats.HotRanges > 0U && maskedWarmStats.Stage4Ranges == 1U,
+            "Phase 2 warm plan must separate hot Stage 3 files from Stage 4 Model/Demo/peach.bcres");
+    // Stage 4 Model/Demo/peach.bcres (offset 50000) must follow all Band 0/1 hot ranges.
+    Require(!maskedRanges.empty() && maskedRanges.back().AbsoluteOffset == 50000U &&
+                maskedRanges.back().Size == 3072U,
+            "Stage 4 cutscene model must be queued after higher-priority Stage 3 hot ranges");
+    // Verify ascending offset order within the hot prefix and zero overlap with Phase 1 offsets.
+    for (size_t i = 0U; i < maskedRanges.size(); ++i) {
+        Require(syncOffsets.count(maskedRanges[i].AbsoluteOffset) == 0U,
+                "Phase 2 warm plan must never duplicate a Phase 1 sync-resident file");
+        if (i > 0U && i < maskedWarmStats.HotRanges) {
+            Require(maskedRanges[i - 1U].AbsoluteOffset < maskedRanges[i].AbsoluteOffset,
+                    "Phase 2 hot ranges must be sorted by ascending base RomFS byte offset");
+        }
+    }
+
+    //    b) Standalone unfiltered reader with explicit syncSkipBudgetBytes must match the
+    //       exact same ranges as the masked CtrLayeredRomFs path.
+    mock.ReadOffsets.clear();
+    std::vector<StarboardCtr::TitleRomFsWarmRange> standaloneRanges;
+    uint64_t standaloneSyncPrefix = 999U;
+    const auto standaloneStats = PlanNsmb2BootRomFsWarmRanges(
+        mock.Reader(), standaloneRanges, &standaloneSyncPrefix,
+        /*totalBudgetBytes=*/32768U, /*syncBudgetBytes=*/kPhase1SyncCap,
+        /*syncSkipBudgetBytes=*/kPhase1SyncCap);
+    Require(standaloneSyncPrefix == 0U && mock.ReadOffsets.empty() &&
+                standaloneStats.TotalRanges == maskedWarmStats.TotalRanges &&
+                standaloneStats.TotalBytes == maskedWarmStats.TotalBytes &&
+                standaloneRanges.size() == maskedRanges.size(),
+            "Standalone PlanNsmb2BootRomFsWarmRanges with syncSkipBudgetBytes must match masked path");
+    for (size_t i = 0U; i < standaloneRanges.size(); ++i) {
+        Require(standaloneRanges[i].AbsoluteOffset == maskedRanges[i].AbsoluteOffset &&
+                    standaloneRanges[i].Size == maskedRanges[i].Size,
+                "Standalone and masked warm plans must emit bit-identical offset/size ranges");
+    }
+
+    //    c) Applet tier (total == sync == 16 MiB), null reader, and hooked PlanNsmb2BootRomFsWarm
+    //       must behave cleanly with zero async ranges on Applet and non-empty ranges on default host.
+    std::vector<StarboardCtr::TitleRomFsWarmRange> appletRanges;
+    uint64_t appletSyncPrefix = 77U;
+    const auto appletWarmStats = PlanNsmb2BootRomFsWarmRanges(
+        maskedMock.Reader(), appletRanges, &appletSyncPrefix,
+        kNsmb2RomFsPreloadBudgetAppletBytes, kNsmb2RomFsPreloadBudgetAppletBytes, 0U);
+    Require(appletSyncPrefix == 0U && appletRanges.empty() &&
+                appletWarmStats.AsyncBudgetBytes == 0U && appletWarmStats.TotalRanges == 0U,
+            "Applet tier (16 MiB total == 16 MiB sync) must emit 0 async warm ranges");
+
+    std::vector<StarboardCtr::TitleRomFsWarmRange> nullRanges;
+    const auto nullWarmStats = PlanNsmb2BootRomFsWarmRanges(
+        nullReader, nullRanges, nullptr,
+        kNsmb2RomFsPreloadBudgetFullBytes, kNsmb2RomFsSyncBootPreloadCapBytes, 0U);
+    Require(nullRanges.empty() && nullWarmStats.TotalRanges == 0U,
+            "Null reader must return 0 warm ranges cleanly");
+
+    std::vector<StarboardCtr::TitleRomFsWarmRange> hookRanges;
+    uint64_t hookSyncPrefix = 55U;
+    PlanNsmb2BootRomFsWarm(maskedMock.Reader(), hookRanges, &hookSyncPrefix);
+    Require(hookSyncPrefix == 0U && hookRanges.size() == maskedRanges.size() &&
+                maskedMock.ReadOffsets.empty(),
+            "PlanNsmb2BootRomFsWarm hook entry point must emit all post-sync ranges without I/O");
 }
 
 } // namespace

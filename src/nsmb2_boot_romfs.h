@@ -1,19 +1,33 @@
 #pragma once
 
-// RAM-safe virtual RomFS boot preload for New Super Mario Bros. 2.
+// RAM-safe two-phase virtual RomFS boot preload + non-blocking background warm
+// planner for New Super Mario Bros. 2.
 //
-// Reads NSMB2's hot non-streaming RomFS archives (BigRedSound.bcsar, Shaders,
-// Effects, Fonts, Messages, Courses, Layouts, Player/Item/WorldMap/Stage/Enemy/
-// Distant_View/Demo models, Unit tilesets, and core boot/title/jingle streams)
-// sequentially once at RomFS mount time (during the loading screen) into
-// CtrLayeredRomFs static memory extents so Core-0 gameplay, World Map entry,
-// course loads, and pipe sub-area transitions hit RAM with zero microSD stalls.
+// Two-phase zero-regression boot architecture:
+//   Phase 1 (synchronous mount-time, overlapped on romFsSetupThread):
+//     BuildNsmb2BootVirtualRomFsFiles caps mount-time payload reads at <= 24 MiB
+//     (16 MiB Applet / 24 MiB Lean, Medium, Full: covering 100% of Stage 1 core
+//     sound/shaders/effects/fonts/players/items, Stage 2 messages/all 182
+//     courses/all 60 layouts, plus Title 3D, World 1 Map, and core Pa0/W1
+//     tilesets), read sequentially in one ascending-offset sweep while renderer,
+//     shaders, and audio init run in parallel.
+//   Phase 2 (non-blocking background warm via PlanBootRomFsWarmRanges):
+//     Pure metadata-only planning (zero payload reads on the boot critical path)
+//     for Lean (32 MiB total -> +8 MiB async), Medium (48 MiB total -> +24 MiB
+//     async), and Full (116 MiB total -> +92 MiB async) Switch sessions. Emits
+//     remaining Stage 3a/3b priority ranges first (W1/pipe backdrops and boot/
+//     jingle streams) followed by Stage 4 (all remaining World Maps, stage
+//     objects, tilesets, enemies, Distant_View backdrops & Demo cutscenes, so
+//     all 1,142 non-stream + hot-stream archives ~112.90 MiB reside in RAM with
+//     zero gameplay microSD stalls while giant looping BGM .bcstm tracks stay
+//     streamed). CtrRomFsWarmWorker streams these ranges in preemptible 128 KiB
+//     chunks into the shared 192 MiB CtrRomFsBlockCache during Title/FileSelect.
 //
 // Budget tiers scale automatically with effective Switch heap capacity via
 // Fast::Deko3d::MemoryPolicy::EffectiveRamBytes so constrained Album applet
 // sessions (~380-440 MiB heap) and 1.5 GiB emulator heaps never OOM while full
-// Title-Override sessions (~3.2 GiB heap) keep all 1,132 non-stream RomFS
-// archives + core boot/jingle streams resident in RAM from frame 0.
+// Title-Override sessions (~3.2 GiB heap) keep all 1,142 non-stream + hot-stream
+// RomFS archives warm in RAM without blocking cold boot.
 //
 // Pre-override savestates remain 100% compatible via Starboard's base RomFS
 // fallback (ResolveRestoredRomFsBinding), all tiers produce bit-identical
@@ -49,6 +63,11 @@ inline constexpr uint64_t kNsmb2RomFsPreloadBudgetLeanBytes   = 32ULL * 1024ULL 
 inline constexpr uint64_t kNsmb2RomFsPreloadBudgetMediumBytes = 48ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kNsmb2RomFsPreloadBudgetFullBytes   = 116ULL * 1024ULL * 1024ULL;
 
+// Synchronous mount-time preload cap (<= 24 MiB) so cold boot stays snappy
+// while remaining Lean (32 MiB) / Medium (48 MiB) / Full (116 MiB) RomFS
+// archives warm asynchronously via TitleHooks::PlanBootRomFsWarmRanges.
+inline constexpr uint64_t kNsmb2RomFsSyncBootPreloadCapBytes  = 24ULL * 1024ULL * 1024ULL;
+
 // Single-file safety caps (largest non-stream archive is BigRedSound.bcsar at
 // 7.25 MiB; largest model/stream entry in the preload set is CS_W2.bcres at
 // 1.96 MiB and STRM_BGM_TITLE.bcstm at 1.60 MiB).
@@ -71,6 +90,15 @@ inline constexpr uint64_t kNsmb2RomFsMaxSoundArchiveBytes = 12ULL * 1024ULL * 10
     return kNsmb2RomFsPreloadBudgetLeanBytes;
 }
 
+[[nodiscard]] constexpr uint64_t SelectNsmb2SyncBootPreloadBudgetBytes(
+    uint64_t processTotalBytes, uint64_t heapCapacityBytes) noexcept {
+    const uint64_t total =
+        SelectNsmb2RomFsPreloadBudgetBytes(processTotalBytes, heapCapacityBytes);
+    return total < kNsmb2RomFsSyncBootPreloadCapBytes
+               ? total
+               : kNsmb2RomFsSyncBootPreloadCapBytes;
+}
+
 [[nodiscard]] inline uint64_t QueryNsmb2RomFsPreloadBudgetBytes() noexcept {
 #if defined(__SWITCH__)
     return SelectNsmb2RomFsPreloadBudgetBytes(
@@ -78,6 +106,16 @@ inline constexpr uint64_t kNsmb2RomFsMaxSoundArchiveBytes = 12ULL * 1024ULL * 10
         Fast::Deko3d::MemoryPolicy::QueryHeapCapacityBytes());
 #else
     return SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U);
+#endif
+}
+
+[[nodiscard]] inline uint64_t QueryNsmb2SyncBootPreloadBudgetBytes() noexcept {
+#if defined(__SWITCH__)
+    return SelectNsmb2SyncBootPreloadBudgetBytes(
+        Fast::Deko3d::MemoryPolicy::QueryProcessTotalBytes(),
+        Fast::Deko3d::MemoryPolicy::QueryHeapCapacityBytes());
+#else
+    return SelectNsmb2SyncBootPreloadBudgetBytes(0U, 0U);
 #endif
 }
 
@@ -352,7 +390,8 @@ static_assert(
 static_assert(
     kNsmb2RomFsMaxFileBytes <= kNsmb2RomFsMaxSoundArchiveBytes &&
         kNsmb2RomFsMaxSoundArchiveBytes <= kNsmb2RomFsPreloadBudgetAppletBytes &&
-        kNsmb2RomFsPreloadBudgetAppletBytes <= kNsmb2RomFsPreloadBudgetLeanBytes &&
+        kNsmb2RomFsPreloadBudgetAppletBytes <= kNsmb2RomFsSyncBootPreloadCapBytes &&
+        kNsmb2RomFsSyncBootPreloadCapBytes <= kNsmb2RomFsPreloadBudgetLeanBytes &&
         kNsmb2RomFsPreloadBudgetLeanBytes <= kNsmb2RomFsPreloadBudgetMediumBytes &&
         kNsmb2RomFsPreloadBudgetMediumBytes <= kNsmb2RomFsPreloadBudgetFullBytes &&
         SelectNsmb2RomFsPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
@@ -363,7 +402,16 @@ static_assert(
             kNsmb2RomFsPreloadBudgetMediumBytes &&
         SelectNsmb2RomFsPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
             kNsmb2RomFsPreloadBudgetFullBytes &&
-        SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes,
+        SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes &&
+        SelectNsmb2SyncBootPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
+            kNsmb2RomFsPreloadBudgetAppletBytes &&
+        SelectNsmb2SyncBootPreloadBudgetBytes(1024ULL << 20, 1024ULL << 20) ==
+            kNsmb2RomFsSyncBootPreloadCapBytes &&
+        SelectNsmb2SyncBootPreloadBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
+            kNsmb2RomFsSyncBootPreloadCapBytes &&
+        SelectNsmb2SyncBootPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
+            kNsmb2RomFsSyncBootPreloadCapBytes &&
+        SelectNsmb2SyncBootPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsSyncBootPreloadCapBytes,
     "NSMB2 boot RomFS preload budgets must scale cleanly across Switch RAM tiers");
 
 struct Nsmb2RomFsPreloadStats {
@@ -374,29 +422,38 @@ struct Nsmb2RomFsPreloadStats {
     size_t FilesFailedRead = 0U;
 };
 
-inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
+struct Nsmb2RomFsWarmPlanStats {
+    size_t HotRanges = 0U;
+    uint64_t HotBytes = 0U;
+    size_t Stage4Ranges = 0U;
+    uint64_t Stage4Bytes = 0U;
+    size_t TotalRanges = 0U;
+    uint64_t TotalBytes = 0U;
+    uint64_t AsyncBudgetBytes = 0U;
+    uint64_t TotalBudgetBytes = 0U;
+    uint64_t SyncBudgetBytes = 0U;
+    size_t FilesSkippedBudget = 0U;
+};
+
+namespace boot_romfs_detail {
+
+struct PlannedRomFsExtent {
+    std::string Path;
+    uint64_t Offset = 0U;
+    uint64_t Size = 0U;
+    uint8_t Band = 0U;
+};
+
+template <typename EmitFn>
+inline void VisitNsmb2BootRomFsCatalog(
     const StarboardCtr::TitleRomFsReader& reader,
-    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles,
-    uint64_t budgetBytes = QueryNsmb2RomFsPreloadBudgetBytes()) {
-    Nsmb2RomFsPreloadStats stats{};
-    stats.BudgetBytes = budgetBytes;
-    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr || budgetBytes == 0U) {
-        return stats;
-    }
-
-    struct PendingRead {
-        std::string Path;
-        uint64_t Offset = 0U;
-        uint64_t Size = 0U;
-    };
-
-    std::vector<PendingRead> pending;
-    pending.reserve(kNsmb2CoreRomFsPaths.size() + kNsmb2HotLayoutRomFsPaths.size() +
-                    kNsmb2HotGameplayRomFsPaths.size() + kNsmb2HotStreamRomFsPaths.size() + 256U);
-    std::unordered_set<std::string> seen;
-    uint64_t plannedBytes = 0U;
-
-    const auto enqueuePath = [&](std::string_view rawPath, uint64_t maxSingleBytes) {
+    std::unordered_set<std::string>& seen,
+    uint64_t budgetBytes,
+    uint64_t& plannedBytes,
+    size_t& filesSkippedBudget,
+    EmitFn&& onAccepted) {
+    const auto enqueuePath = [&](std::string_view rawPath, uint64_t maxSingleBytes,
+                                 uint8_t band) {
         while (!rawPath.empty() && rawPath.front() == '/') {
             rawPath.remove_prefix(1U);
         }
@@ -416,16 +473,16 @@ inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
             return;
         }
         if (fileSize > budgetBytes || plannedBytes > budgetBytes - fileSize) {
-            ++stats.FilesSkippedBudget;
+            ++filesSkippedBudget;
             return;
         }
         seen.insert(key);
         plannedBytes += fileSize;
-        pending.push_back(PendingRead{std::move(key), absOffset, fileSize});
+        onAccepted(PlannedRomFsExtent{std::move(key), absOffset, fileSize, band});
     };
 
     const auto enqueueDir = [&](std::string_view dirPrefix, uint64_t maxSingleBytes,
-                                bool excludeSoundStreams) {
+                                bool excludeSoundStreams, uint8_t band) {
         if (reader.ListFiles == nullptr) {
             return;
         }
@@ -436,51 +493,82 @@ inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
             if (excludeSoundStreams && path.find("/stream/") != std::string::npos) {
                 continue;
             }
-            enqueuePath(path, maxSingleBytes);
+            enqueuePath(path, maxSingleBytes, band);
         }
     };
 
-    // Stage 1: Core sound bank, shaders, effects, fonts, players & items.
+    // Band 0 (Stage 1 & Stage 2): Core sound bank, shaders, effects, fonts,
+    // players, items, messages, all 182 Course definitions, and all Layouts.
     for (std::string_view path : kNsmb2CoreRomFsPaths) {
-        enqueuePath(path, kNsmb2RomFsMaxSoundArchiveBytes);
+        enqueuePath(path, kNsmb2RomFsMaxSoundArchiveBytes, 0U);
     }
     for (std::string_view prefix : kNsmb2CoreDirPrefixes) {
-        enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false);
+        enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false, 0U);
     }
     // Catch any regional non-stream Sound/ archives (e.g. BigRedSound.bcsar)
     // while excluding the ~225 MiB Sound/stream/*.bcstm directory.
-    enqueueDir("/Sound/", kNsmb2RomFsMaxSoundArchiveBytes, true);
-
-    // Stage 2: Messages, all 182 Course definitions, priority HUD layouts, then remaining layouts.
-    enqueueDir("/Message/", kNsmb2RomFsMaxFileBytes, false);
-    enqueueDir("/Course/", kNsmb2RomFsMaxFileBytes, false);
+    enqueueDir("/Sound/", kNsmb2RomFsMaxSoundArchiveBytes, true, 0U);
+    enqueueDir("/Message/", kNsmb2RomFsMaxFileBytes, false, 0U);
+    enqueueDir("/Course/", kNsmb2RomFsMaxFileBytes, false, 0U);
     for (std::string_view path : kNsmb2HotLayoutRomFsPaths) {
-        enqueuePath(path, kNsmb2RomFsMaxFileBytes);
+        enqueuePath(path, kNsmb2RomFsMaxFileBytes, 0U);
     }
-    enqueueDir("/Layout/", kNsmb2RomFsMaxFileBytes, false);
+    enqueueDir("/Layout/", kNsmb2RomFsMaxFileBytes, false, 0U);
 
-    // Stage 3: Priority Title 3D, World 1 Map, core tilesets, pipe backdrops & boot/jingle streams.
+    // Band 1 (Stage 3): Priority Title 3D, World 1 Map, core tilesets, pipe
+    // backdrops & boot/jingle streams.
     for (std::string_view path : kNsmb2HotGameplayRomFsPaths) {
-        enqueuePath(path, kNsmb2RomFsMaxFileBytes);
+        enqueuePath(path, kNsmb2RomFsMaxFileBytes, 1U);
     }
     for (std::string_view path : kNsmb2HotStreamRomFsPaths) {
-        enqueuePath(path, kNsmb2RomFsMaxFileBytes);
+        enqueuePath(path, kNsmb2RomFsMaxFileBytes, 1U);
     }
 
-    // Stage 4: Remaining World Maps, stage objects, tilesets, enemies, backdrops & cutscenes.
+    // Band 2 (Stage 4): Remaining World Maps, stage objects, tilesets, enemies,
+    // Distant_View backdrops & Demo cutscenes.
     for (std::string_view prefix : kNsmb2GameplayDirPrefixes) {
-        enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false);
+        enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false, 2U);
     }
+}
+
+} // namespace boot_romfs_detail
+
+inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles,
+    uint64_t budgetBytes = QueryNsmb2SyncBootPreloadBudgetBytes()) {
+    Nsmb2RomFsPreloadStats stats{};
+    stats.BudgetBytes = budgetBytes;
+    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr || budgetBytes == 0U) {
+        return stats;
+    }
+
+    std::vector<boot_romfs_detail::PlannedRomFsExtent> pending;
+    pending.reserve(kNsmb2CoreRomFsPaths.size() + kNsmb2HotLayoutRomFsPaths.size() +
+                    kNsmb2HotGameplayRomFsPaths.size() + kNsmb2HotStreamRomFsPaths.size() + 256U);
+    std::unordered_set<std::string> seen;
+    seen.reserve(1024U);
+    uint64_t plannedBytes = 0U;
+
+    boot_romfs_detail::VisitNsmb2BootRomFsCatalog(
+        reader, seen, budgetBytes, plannedBytes, stats.FilesSkippedBudget,
+        [&](boot_romfs_detail::PlannedRomFsExtent extent) {
+            pending.push_back(std::move(extent));
+        });
 
     // Sort by base RomFS byte offset so Switch microSD reads execute in a
     // forward sequential sweep with minimal seeks.
     std::sort(pending.begin(), pending.end(),
-              [](const PendingRead& a, const PendingRead& b) noexcept {
-                  return a.Offset < b.Offset;
+              [](const boot_romfs_detail::PlannedRomFsExtent& a,
+                 const boot_romfs_detail::PlannedRomFsExtent& b) noexcept {
+                  if (a.Offset != b.Offset) {
+                      return a.Offset < b.Offset;
+                  }
+                  return a.Size < b.Size;
               });
 
     outFiles.reserve(outFiles.size() + pending.size());
-    for (const PendingRead& item : pending) {
+    for (const auto& item : pending) {
         std::vector<uint8_t> bytes(static_cast<size_t>(item.Size));
         if (!reader.ReadRange(reader.Context, item.Offset, bytes)) {
             ++stats.FilesFailedRead;
@@ -495,6 +583,95 @@ inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
         stats.BytesLoaded += item.Size;
     }
 
+    return stats;
+}
+
+// Metadata-only planner for StarboardCtr::TitleHooks::PlanBootRomFsWarmRanges.
+// Never invokes reader.ReadRange: collects priority-ordered remaining hot
+// Stage 3 ranges (Band 0/1) followed by Stage 4 ranges (Band 2), each sorted
+// by ascending base RomFS byte offset for minimal Switch microSD seeks and
+// clean 64 KiB block coalescing in CtrRomFsWarmWorker.
+//
+// When invoked from CtrLayeredRomFs::BuildWithWarmPlan after BuildVirtualFiles,
+// every synchronously preloaded file (<= 24 MiB) has already been promoted to
+// ExtentSource::MemoryBuffer and is automatically omitted by reader.LocateFile,
+// so syncSkipBudgetBytes defaults to 0 (preventing double-skip of post-sync
+// hot gameplay assets). Standalone callers on an unfiltered RomFS reader may
+// pass an explicit syncSkipBudgetBytes cap. Always sets *outSyncPrefixBytes = 0
+// because Phase 1 (<= 24 MiB) already ran overlapped on romFsSetupThread.
+inline Nsmb2RomFsWarmPlanStats PlanNsmb2BootRomFsWarmRanges(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+    uint64_t* outSyncPrefixBytes = nullptr,
+    uint64_t totalBudgetBytes = QueryNsmb2RomFsPreloadBudgetBytes(),
+    uint64_t syncBudgetBytes = QueryNsmb2SyncBootPreloadBudgetBytes(),
+    uint64_t syncSkipBudgetBytes = 0U) {
+    outRanges.clear();
+    if (outSyncPrefixBytes != nullptr) {
+        *outSyncPrefixBytes = 0U;
+    }
+
+    const uint64_t cappedSync =
+        syncBudgetBytes < totalBudgetBytes ? syncBudgetBytes : totalBudgetBytes;
+    const uint64_t asyncBudget = totalBudgetBytes - cappedSync;
+
+    Nsmb2RomFsWarmPlanStats stats{};
+    stats.TotalBudgetBytes = totalBudgetBytes;
+    stats.SyncBudgetBytes = cappedSync;
+    stats.AsyncBudgetBytes = asyncBudget;
+    if (reader.LocateFile == nullptr || asyncBudget == 0U) {
+        return stats;
+    }
+
+    std::unordered_set<std::string> seen;
+    seen.reserve(1536U);
+
+    if (syncSkipBudgetBytes > 0U) {
+        const uint64_t effectiveSkip =
+            syncSkipBudgetBytes < cappedSync ? syncSkipBudgetBytes : cappedSync;
+        uint64_t skippedSyncBytes = 0U;
+        size_t skippedSyncCountUnused = 0U;
+        boot_romfs_detail::VisitNsmb2BootRomFsCatalog(
+            reader, seen, effectiveSkip, skippedSyncBytes, skippedSyncCountUnused,
+            [](boot_romfs_detail::PlannedRomFsExtent&&) noexcept {});
+    }
+
+    std::vector<boot_romfs_detail::PlannedRomFsExtent> asyncPending;
+    asyncPending.reserve(512U);
+    uint64_t asyncPlannedBytes = 0U;
+
+    boot_romfs_detail::VisitNsmb2BootRomFsCatalog(
+        reader, seen, asyncBudget, asyncPlannedBytes, stats.FilesSkippedBudget,
+        [&](boot_romfs_detail::PlannedRomFsExtent extent) {
+            if (extent.Band <= 1U) {
+                ++stats.HotRanges;
+                stats.HotBytes += extent.Size;
+            } else {
+                ++stats.Stage4Ranges;
+                stats.Stage4Bytes += extent.Size;
+            }
+            asyncPending.push_back(std::move(extent));
+        });
+
+    std::sort(asyncPending.begin(), asyncPending.end(),
+              [](const boot_romfs_detail::PlannedRomFsExtent& a,
+                 const boot_romfs_detail::PlannedRomFsExtent& b) noexcept {
+                  if (a.Band != b.Band) {
+                      return a.Band < b.Band;
+                  }
+                  if (a.Offset != b.Offset) {
+                      return a.Offset < b.Offset;
+                  }
+                  return a.Size < b.Size;
+              });
+
+    outRanges.reserve(asyncPending.size());
+    for (const auto& item : asyncPending) {
+        outRanges.push_back(StarboardCtr::TitleRomFsWarmRange{item.Offset, item.Size});
+    }
+
+    stats.TotalRanges = outRanges.size();
+    stats.TotalBytes = stats.HotBytes + stats.Stage4Bytes;
     return stats;
 }
 

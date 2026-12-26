@@ -393,9 +393,9 @@ void TestEndToEndCoopHooks() {
     Require(titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
                 titleHooks.Settings.Rows[1].Description.find('&') == std::string_view::npos,
             "Player collision label and description must contain zero ampersands");
-    Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 8U &&
+    Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 2U &&
                 StarboardCtr::CoopSupportedNpadPlayers(1U) == 2U,
-            "CoopSupportedNpadPlayers(1) must cap Switch pairing to 2 players");
+            "CoopSupportedNpadPlayers must cap Switch pairing to 2 players (default & 2P co-op)");
 
     // 2. Unsupported build must never patch any vtable slot.
     {

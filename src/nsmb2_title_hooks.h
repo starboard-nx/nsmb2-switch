@@ -1246,6 +1246,7 @@ inline void RegisterTitleHooks() noexcept {
     h.SelectProfile = &SelectProfile;
     h.InstallGraphicsDefaults = &Nsmb2InstallGraphicsDefaultsOutOfLine;
     h.BuildVirtualRomFsFiles = &BuildNsmb2VirtualRomFsAndSubTileRules;
+    h.PlanBootRomFsWarmRanges = &PlanNsmb2BootRomFsWarm;
     h.EnableRightEyeSkip = false;
     h.EnableWidescreenFrustum = false;
     h.Native60Hz = true;
@@ -1260,11 +1261,13 @@ inline void RegisterTitleHooks() noexcept {
     h.DefaultPostAoOff = true;
     h.UpscaleUnmipmappedWorldTextures = true;
     h.GpuScaleForceWorldTextures = true;
-    // Enable Tegra X1 GM20B hardware MSAA (auto: 4x docked / 2x handheld) on
-    // primary top-screen 3D render targets. Automatically skips full FXAA blur
-    // on MSAA targets while activating zero-CAS Edge-Only Silhouette AA
-    // (edgeaa=1.0, subpix=0.0) and crisp 1x post-resolve HUD.
-    h.DefaultDeko3dMsaa = 1U;
+    // Enable Tegra X1 GM20B hardware 2x MSAA (docked & handheld) on primary
+    // top-screen 3D render targets for guaranteed locked 60.0 FPS everywhere on
+    // real Switch hardware (4x/8x MSAA remain 1-click selectable in Settings ->
+    // Display -> Graphics). Automatically skips full FXAA blur on MSAA targets
+    // while activating zero-CAS Edge-Only Silhouette AA (edgeaa=1.0,
+    // subpix=0.0) and crisp 1x post-resolve HUD.
+    h.DefaultDeko3dMsaa = 2U;
     h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = kNsmb2NsmbudButtonMapLabels;
