@@ -40,7 +40,7 @@ namespace StarboardTitle {
 
 inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2PlayerCollisionOptions{{
     {"Off", "0"},
-    {"Vanilla", std::nullopt},
+    {"On", std::nullopt},
 }};
 
 inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 2U> kNsmb2CoopSettingsRows{{
@@ -56,7 +56,7 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 2U> kNsmb2CoopSet
      "coop_player_collision",
      "NSMB2_COOP_PLAYER_COLLISION",
      "Player collision",
-     "Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+     "On uses vanilla NSMB player bumping and bouncing; Off uses Super Mario Bros. Wonder-style pass-through while still popping bubbles",
      kNsmb2PlayerCollisionOptions,
      "Controls",
      false},
@@ -389,6 +389,7 @@ class Nsmb2CoopHooks {
         mPairingState.store(PairingState::Idle, std::memory_order_release);
         mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
+        mLiveCollisionPatched = false;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
         mStats.Enabled = EffectiveEnabled();
@@ -426,40 +427,50 @@ class Nsmb2CoopHooks {
         // Always intercept Title Menu "Co-op Play" (ScTitleMenu::State_EnterMatching)
         // on verified EUR v0 so clicking it never enters ScMatching / nwm::UDS thread 16,
         // and instead enables local 2P Couch Co-op and routes cleanly into File Select.
-        const auto tmBeginSpec = TitleMatchBeginSlotSpec();
-        const auto tmExecSpec = TitleMatchExecSlotSpec();
-        const auto tm1 = starboard::coop::ApplySlotPatch(memory, tmBeginSpec);
-        const auto tm2 = starboard::coop::ApplySlotPatch(memory, tmExecSpec);
-        mStats.TitleMatchPatched = (tm1 == starboard::coop::SlotState::Patched &&
-                                    tm2 == starboard::coop::SlotState::Patched);
+        // Skip redundant reads once immutable .rodata vtable slots are latched (cleared
+        // cleanly by NoteStateRestored on any savestate load).
         if (!mStats.TitleMatchPatched) {
-            if (tm1 == starboard::coop::SlotState::Patched) {
-                (void)starboard::coop::RevertSlotPatch(memory, tmBeginSpec);
-            }
-            if (tm2 == starboard::coop::SlotState::Patched) {
-                (void)starboard::coop::RevertSlotPatch(memory, tmExecSpec);
+            const auto tmBeginSpec = TitleMatchBeginSlotSpec();
+            const auto tmExecSpec = TitleMatchExecSlotSpec();
+            const auto tm1 = starboard::coop::ApplySlotPatch(memory, tmBeginSpec);
+            const auto tm2 = starboard::coop::ApplySlotPatch(memory, tmExecSpec);
+            mStats.TitleMatchPatched = (tm1 == starboard::coop::SlotState::Patched &&
+                                        tm2 == starboard::coop::SlotState::Patched);
+            if (!mStats.TitleMatchPatched) {
+                if (tm1 == starboard::coop::SlotState::Patched) {
+                    (void)starboard::coop::RevertSlotPatch(memory, tmBeginSpec);
+                }
+                if (tm2 == starboard::coop::SlotState::Patched) {
+                    (void)starboard::coop::RevertSlotPatch(memory, tmExecSpec);
+                }
             }
         }
 
         // Always intercept ScTitleMenu::State_TitleModeSelect::exec on verified
         // EUR v0 so selecting Solo Play when 2+ controllers are connected prompts
         // Switch's 1P Controller Support Applet (zero overhead passthrough when <= 1).
-        const auto modeExecSpec = TitleModeExecSlotSpec();
-        const auto modeExecState = starboard::coop::ApplySlotPatch(memory, modeExecSpec);
-        mStats.TitleModePatched = (modeExecState == starboard::coop::SlotState::Patched);
+        if (!mStats.TitleModePatched) {
+            const auto modeExecSpec = TitleModeExecSlotSpec();
+            const auto modeExecState = starboard::coop::ApplySlotPatch(memory, modeExecSpec);
+            mStats.TitleModePatched = (modeExecState == starboard::coop::SlotState::Patched);
+        }
 
         const auto rootSpec = RootTaskSlotSpec();
-        const auto wipeSpec = WipeMgrSlotSpec();
 
         // Keep WipeMgr::calc patched on verified EUR v0 so 1P solo mode also gets
         // NSMBUD controls (ZL Ground Pound / Crouch, ZR Spin / World Next).
-        const auto wipeState = starboard::coop::ApplySlotPatch(memory, wipeSpec);
-        mStats.WipeMgrPatched = (wipeState == starboard::coop::SlotState::Patched);
+        if (!mStats.WipeMgrPatched) {
+            const auto wipeSpec = WipeMgrSlotSpec();
+            const auto wipeState = starboard::coop::ApplySlotPatch(memory, wipeSpec);
+            mStats.WipeMgrPatched = (wipeState == starboard::coop::SlotState::Patched);
+        }
 
         if (EffectiveEnabled() || mGuestCoopActive) {
             if (mStats.WipeMgrPatched) {
-                const auto s1 = starboard::coop::ApplySlotPatch(memory, rootSpec);
-                mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+                if (!mStats.RootTaskPatched) {
+                    const auto s1 = starboard::coop::ApplySlotPatch(memory, rootSpec);
+                    mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+                }
             } else {
                 mStats.RootTaskPatched = false;
             }
@@ -472,31 +483,36 @@ class Nsmb2CoopHooks {
         // When Off, patch the 3 PlayerObject ActivePhysics .rodata template
         // callbacks AND live spawned players' 4 ActivePhysics + 0x3C callbacks
         // so toggling takes effect immediately mid-course; when Vanilla, revert
-        // cleanly for zero runtime overhead.
+        // once and skip all PlayerMgr/ActivePhysics reads (0 reads/frame idle!).
         const bool wantCollisionBypass = !PlayerCollisionEnabled();
         const auto bodySpec = PlayerBodyCollideSlotSpec();
         const auto atkSpec = PlayerAttackCollideSlotSpec();
         const auto bubSpec = PlayerBubbleCollideSlotSpec();
         if (wantCollisionBypass) {
-            const auto c1 = starboard::coop::ApplySlotPatch(memory, bodySpec);
-            const auto c2 = starboard::coop::ApplySlotPatch(memory, atkSpec);
-            const auto c3 = starboard::coop::ApplySlotPatch(memory, bubSpec);
-            mStats.PlayerCollisionHookPatched =
-                (c1 == starboard::coop::SlotState::Patched &&
-                 c2 == starboard::coop::SlotState::Patched &&
-                 c3 == starboard::coop::SlotState::Patched);
             if (!mStats.PlayerCollisionHookPatched) {
-                if (c1 == starboard::coop::SlotState::Patched) {
-                    (void)starboard::coop::RevertSlotPatch(memory, bodySpec);
-                }
-                if (c2 == starboard::coop::SlotState::Patched) {
-                    (void)starboard::coop::RevertSlotPatch(memory, atkSpec);
-                }
-                if (c3 == starboard::coop::SlotState::Patched) {
-                    (void)starboard::coop::RevertSlotPatch(memory, bubSpec);
+                const auto c1 = starboard::coop::ApplySlotPatch(memory, bodySpec);
+                const auto c2 = starboard::coop::ApplySlotPatch(memory, atkSpec);
+                const auto c3 = starboard::coop::ApplySlotPatch(memory, bubSpec);
+                mStats.PlayerCollisionHookPatched =
+                    (c1 == starboard::coop::SlotState::Patched &&
+                     c2 == starboard::coop::SlotState::Patched &&
+                     c3 == starboard::coop::SlotState::Patched);
+                if (!mStats.PlayerCollisionHookPatched) {
+                    if (c1 == starboard::coop::SlotState::Patched) {
+                        (void)starboard::coop::RevertSlotPatch(memory, bodySpec);
+                    }
+                    if (c2 == starboard::coop::SlotState::Patched) {
+                        (void)starboard::coop::RevertSlotPatch(memory, atkSpec);
+                    }
+                    if (c3 == starboard::coop::SlotState::Patched) {
+                        (void)starboard::coop::RevertSlotPatch(memory, bubSpec);
+                    }
                 }
             }
-            SyncLivePlayerCollisionCallbacks(memory, mStats.PlayerCollisionHookPatched);
+            if (mStats.PlayerCollisionHookPatched) {
+                SyncLivePlayerCollisionCallbacks(memory, true);
+                mLiveCollisionPatched = true;
+            }
         } else {
             if (mStats.PlayerCollisionHookPatched) {
                 (void)starboard::coop::RevertSlotPatch(memory, bodySpec);
@@ -504,7 +520,10 @@ class Nsmb2CoopHooks {
                 (void)starboard::coop::RevertSlotPatch(memory, bubSpec);
                 mStats.PlayerCollisionHookPatched = false;
             }
-            SyncLivePlayerCollisionCallbacks(memory, false);
+            if (mLiveCollisionPatched) {
+                SyncLivePlayerCollisionCallbacks(memory, false);
+                mLiveCollisionPatched = false;
+            }
         }
 
         return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
@@ -1305,16 +1324,25 @@ class Nsmb2CoopHooks {
                 const bool onCourse = (scene == nsmb2_coop::Nsmb2SceneId::Course);
                 const bool onWorldMap = (scene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
                 if (onCourse || onWorldMap) {
-                    nsmb2_coop::Nsmb2SyncedPad p1Pad{};
-                    if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
-                        const uint32_t zlTargetBit =
-                            (onCourse && !IsCoursePaused())
-                                ? nsmb2_coop::kSeadBtnDown
-                                : (onWorldMap ? nsmb2_coop::kSeadBtnL : 0U);
-                        bool modified = MirrorP1ZrIntoPad(p1Pad, true);
-                        modified = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || modified;
-                        if (modified) {
-                            WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                    const uint32_t zlTargetBit =
+                        (onCourse && !IsCoursePaused())
+                            ? nsmb2_coop::kSeadBtnDown
+                            : (onWorldMap ? nsmb2_coop::kSeadBtnL : 0U);
+                    const bool zrHeldNow =
+                        (mP1ZrSource != nullptr) && mP1ZrSource(mP1ZrContext);
+                    const bool zlHeldNow =
+                        (zlTargetBit != 0U) && (mP1ZlSource != nullptr) &&
+                        mP1ZlSource(mP1ZlContext);
+                    // Skip all 5 SyncedPadP1 guest RAM reads on idle 1P frames
+                    // when neither ZR nor ZL is pressed or releasing!
+                    if (zrHeldNow || mPrevP1ZrHeld || zlHeldNow || mPrevP1ZlBit != 0U) {
+                        nsmb2_coop::Nsmb2SyncedPad p1Pad{};
+                        if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
+                            bool modified = MirrorP1ZrIntoPad(p1Pad, true);
+                            modified = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || modified;
+                            if (modified) {
+                                WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
+                            }
                         }
                     }
                 } else {
@@ -1625,6 +1653,7 @@ class Nsmb2CoopHooks {
     std::atomic<PairingState> mSoloPairingState{PairingState::Idle};
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
+    bool mLiveCollisionPatched = false;
     bool mPendingMidFrameSync = false;
     uint32_t mPendingNetData = 0U;
     uint32_t mPendingTitleLayout = 0U;

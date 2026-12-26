@@ -25,6 +25,7 @@
 //     Bottom-Left (SM3DL parity) with [-] Switch badge + Minus (-) drop.
 
 #include "nsmb2_ui_guest_state.h"
+#include "nsmb2_ui_i18n.h"
 #include "starboard_title_overlay.h"
 
 #include <array>
@@ -78,25 +79,15 @@ struct Nsmb2LocalizedUiStrings {
 };
 
 [[nodiscard]] constexpr Nsmb2LocalizedUiStrings GetNsmb2LocalizedStrings(std::string_view lang) noexcept {
-    Nsmb2LocalizedUiStrings s{};
-    if (lang == "fr") {
-        s.ChooseWorldHint = "Monde";
-        s.TravelHint = "Aller";
-        s.CloseHint = "Fermer";
-    } else if (lang == "de") {
-        s.ChooseWorldHint = "Welt";
-        s.TravelHint = "Reisen";
-        s.CloseHint = "Schliessen";
-    } else if (lang == "es") {
-        s.ChooseWorldHint = "Mundo";
-        s.TravelHint = "Viajar";
-        s.CloseHint = "Cerrar";
-    } else if (lang == "it") {
-        s.ChooseWorldHint = "Mondo";
-        s.TravelHint = "Vai";
-        s.CloseHint = "Chiudi";
-    }
-    return s;
+    const auto resolve = [&](std::string_view key) noexcept -> std::string_view {
+        const char* tr = TranslateNsmb2UiText(key, lang);
+        return (tr != nullptr && tr[0] != '\0') ? std::string_view(tr) : key;
+    };
+    return {
+        resolve("World"),
+        resolve("Travel"),
+        resolve("Close"),
+    };
 }
 
 class Nsmb2NsmbudOverlay {
@@ -611,6 +602,21 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] uint8_t CoursePauseCursor() const noexcept { return mCoursePauseCursor; }
     void SetLanguageOverrideForTest(std::string_view lang) noexcept { mLangOverride = lang; }
     void DisableAssetLoadForTest(bool disable) noexcept { mSkipAssetLoadForTest = disable; }
+    void SetTestTexturesForTest(uint32_t starCoinSlot, uint32_t starCoinGold,
+                                uint32_t moonCoinGold, uint32_t reserveRing,
+                                uint32_t pauseCardBg, uint32_t pauseCardFrame,
+                                uint32_t pauseBtnLeft, uint32_t pauseBtnCenter,
+                                uint32_t selectCursorCorner) noexcept {
+        mTexStarCoinSlot = starCoinSlot;
+        mTexStarCoinGold = starCoinGold;
+        mTexMoonCoinGold = moonCoinGold;
+        mTexReserveRing = reserveRing;
+        mTexPauseCardBg = pauseCardBg;
+        mTexPauseCardFrame = pauseCardFrame;
+        mTexPauseBtnLeft = pauseBtnLeft;
+        mTexPauseBtnCenter = pauseBtnCenter;
+        mTexSelectCursorCorner = selectCursorCorner;
+    }
 
   private:
     struct PreloadedAssetBundle {
@@ -644,12 +650,18 @@ class Nsmb2NsmbudOverlay {
     void DrawPauseCardBackground(StarboardCtr::TitleOverlayCanvas& canvas,
                                  const StarboardCtr::TitleOverlayRect& card,
                                  float s, float animAlpha) const noexcept;
-    void DrawPausePillButton(StarboardCtr::TitleOverlayCanvas& canvas,
-                             const StarboardCtr::TitleOverlayRect& pill,
-                             float cardH, float s, float animAlpha,
-                             std::string_view label, std::string_view lang,
-                             bool selected, bool disabled,
-                             float cursorPulse, float slotFlash) const noexcept;
+    struct PausePillButtonSpec {
+        StarboardCtr::TitleOverlayRect Pill{};
+        std::string_view Label{};
+        bool Selected = false;
+        bool Disabled = false;
+        float SlotFlash = 0.0F;
+    };
+
+    void DrawPausePillButtons(StarboardCtr::TitleOverlayCanvas& canvas,
+                              const PausePillButtonSpec* buttons, size_t count,
+                              float cardH, float s, float animAlpha,
+                              std::string_view lang, float cursorPulse) const noexcept;
     void DrawNativeCoursePause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
@@ -674,8 +686,9 @@ class Nsmb2NsmbudOverlay {
             return true; // Assume occupied when unreadable so we never dim a live PICA sprite.
         }
         // Host 3DS lower screen StockIcon_00 always renders P1's reserve item slot
-        // (even in 2P co-op), so check ReserveItemP1 unconditionally.
-        return mSnap.ReserveItemP1 != Nsmb2UiOffsets::kReserveItemNone;
+        // (even in 2P co-op), and NSMB2 (0x0035E1C8) treats IDs < 9 (0..8) as valid
+        // populated power-ups while 9 (kReserveItemNone) / >= 9 means empty.
+        return mSnap.ReserveItemP1 < Nsmb2UiOffsets::kReserveItemNone;
     }
 
     Nsmb2OverlayMode mMode = Nsmb2OverlayMode::None;

@@ -582,6 +582,9 @@ void TestProfileAndLayoutBounds() {
             "1P StockIcon P_Item_00 (72x72, 64x64) must match LowerHudRegion 3");
     Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 1U)) == 4,
             "2P 0.70x StockIcon P_Item_00 (50.4x50.4, 64x64) must match LowerHudRegion 4");
+    Require(MatchLowerRegion(profile, {192.0F, 72.0F, 242.0F, 122.0F, 64U, 64U}, true, (1U << 0U)) == -1 &&
+                MatchLowerRegion(profile, {241.0F, 109.0F, 276.0F, 144.0F, 64U, 64U}, true, (1U << 1U)) == -1,
+            "StockIcon W_SelectItem_00 64x64 tt_StockW_LU_00 corner quads (50x50 1P / 35x35 2P) must NOT match Regions 3/4");
     Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, true, (1U << 1U)) == -1,
             "2P rough 32x32 W_Item_00 box must NOT be lifted");
     Require(MatchLowerRegion(profile, {279.0F, 115.6F, 301.4F, 160.4F, 32U, 64U}, true, (1U << 0U)) == -1,

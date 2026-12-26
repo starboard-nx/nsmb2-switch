@@ -243,6 +243,14 @@ inline constexpr uint32_t kGameDataUnlockedWorlds = 0x04C0U;
 //     world == 8: byte = [[GameDataInstance] + 0x260 + (course >> 1)],
 //                 nibble = ((course & 1) == 0) ? (byte & 7) : ((byte >> 4) & 7).
 inline constexpr uint32_t kScCourseStarCoinCollectors = 0x00B8U; // int8_t[3] (0x5C + 0x5C)
+// Live in-course Reserve / Stock Item IDs (verified EUR v0 disassembly:
+//   ScCourse::create 0x0042B104 copies GameInfo+0x10 into ScCourse+0x5C;
+//   StockIcon_00::setStockItem 0x00350D24 -> 0x00410028, tryGiveStockItem
+//   0x00267938 -> 0x00410114, and StockIcon_00::update 0x0035172C..0x00351738
+//   read/write live [ScCourse+0x5C+0x83+playerId] = [ScCourse+0xDF+playerId],
+//   whereas GameInfo+0x93 is NOT updated until course clear/exit!).
+inline constexpr uint32_t kScCourseReserveP1Off = 0x00DFU;       // uint8_t (0x5C + 0x83; 9 = none)
+inline constexpr uint32_t kScCourseReserveP2Off = 0x00E0U;       // uint8_t (0x5C + 0x84; 9 = none)
 inline constexpr uint32_t kCourseInfoWorldOffset = 0x0011U;      // uint8_t (0..8)
 inline constexpr uint32_t kCourseInfoCourseOffset = 0x0012U;     // uint8_t (0..30)
 inline constexpr uint32_t kGameDataSavedStarCoinsW07 = 0x01DCU;  // 0x13C + 0x94 + 0x0C (124 bytes)
@@ -547,262 +555,290 @@ template <typename Memory>
     snap.Scene = static_cast<Nsmb2SceneId>(curScene);
     snap.PrevScene = static_cast<Nsmb2SceneId>(prevScene);
 
-    // TitleModeSelect (NumberSelect_00 @ 0x005EE008: raw 0=Solo, 1=Options, 2=Co-op),
-    // normalized to canonical PlayerSelectCursor (0=Options, 1=Solo Play, 2=Co-op Play),
-    // falling back to PlayerSelect_00 (0x005EE300) when TitleModeSelect is hidden.
-    bool titleModeVisible = false;
-    uint32_t tmPtr = 0U;
-    if (addrs.TitleModeSelectInstance != 0U &&
-        memory.Read32(addrs.TitleModeSelectInstance, &tmPtr) && ui_detail::IsValidGuestPtr(tmPtr)) {
-        const auto tmState = ui_detail::ReadPanelLifecycle(memory, tmPtr, addrs);
-        if (IsPanelVisible(tmState)) {
-            titleModeVisible = true;
-            snap.PlayerSelectState = tmState;
-            int32_t rawId = 0;
-            uint32_t cursor = 0U;
-            if (memory.Read32(tmPtr + Nsmb2UiOffsets::kTitleModeCursor, &cursor) && cursor < 4U) {
-                rawId = static_cast<int32_t>(cursor);
-            }
-            const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
-                memory, tmPtr, Nsmb2UiOffsets::kTitleModeBtnGroup, -1);
-            if (grpId >= 0 && grpId < 4) {
-                rawId = grpId;
-            }
-            // Verified 0x00371ABC..0x00371B98: NumberSelect_00 0=Solo, 1=Options, 2/3=Co-op.
-            if (rawId == 0) {
-                snap.PlayerSelectCursor = 1; // Solo Play
-            } else if (rawId == 1) {
-                snap.PlayerSelectCursor = 0; // Options
-            } else {
-                snap.PlayerSelectCursor = 2; // Co-op Play
+    // Title-menu panels only exist/matter during ScTitleMenu; skip all ~25+
+    // guest RAM reads on every frame of Course, CourseSelect, OpeningDemo, etc.
+    if (snap.Scene == Nsmb2SceneId::TitleMenu) {
+        // TitleModeSelect (NumberSelect_00 @ 0x005EE008: raw 0=Solo, 1=Options, 2=Co-op),
+        // normalized to canonical PlayerSelectCursor (0=Options, 1=Solo Play, 2=Co-op Play),
+        // falling back to PlayerSelect_00 (0x005EE300) when TitleModeSelect is hidden.
+        bool titleModeVisible = false;
+        uint32_t tmPtr = 0U;
+        if (addrs.TitleModeSelectInstance != 0U &&
+            memory.Read32(addrs.TitleModeSelectInstance, &tmPtr) && ui_detail::IsValidGuestPtr(tmPtr)) {
+            const auto tmState = ui_detail::ReadPanelLifecycle(memory, tmPtr, addrs);
+            if (IsPanelVisible(tmState)) {
+                titleModeVisible = true;
+                snap.PlayerSelectState = tmState;
+                int32_t rawId = 0;
+                uint32_t cursor = 0U;
+                if (memory.Read32(tmPtr + Nsmb2UiOffsets::kTitleModeCursor, &cursor) && cursor < 4U) {
+                    rawId = static_cast<int32_t>(cursor);
+                }
+                const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
+                    memory, tmPtr, Nsmb2UiOffsets::kTitleModeBtnGroup, -1);
+                if (grpId >= 0 && grpId < 4) {
+                    rawId = grpId;
+                }
+                // Verified 0x00371ABC..0x00371B98: NumberSelect_00 0=Solo, 1=Options, 2/3=Co-op.
+                if (rawId == 0) {
+                    snap.PlayerSelectCursor = 1; // Solo Play
+                } else if (rawId == 1) {
+                    snap.PlayerSelectCursor = 0; // Options
+                } else {
+                    snap.PlayerSelectCursor = 2; // Co-op Play
+                }
             }
         }
-    }
-    if (!titleModeVisible) {
-        uint32_t psPtr = 0U;
-        if (memory.Read32(addrs.PlayerSelectInstance, &psPtr) && ui_detail::IsValidGuestPtr(psPtr)) {
-            snap.PlayerSelectState = ui_detail::ReadPanelLifecycle(memory, psPtr, addrs);
-            uint32_t cursor = 0U;
-            if (memory.Read32(psPtr + Nsmb2UiOffsets::kPlayerSelectCursor, &cursor) && cursor < 4U) {
-                snap.PlayerSelectCursor = static_cast<int32_t>(cursor);
+        if (!titleModeVisible) {
+            uint32_t psPtr = 0U;
+            if (memory.Read32(addrs.PlayerSelectInstance, &psPtr) && ui_detail::IsValidGuestPtr(psPtr)) {
+                snap.PlayerSelectState = ui_detail::ReadPanelLifecycle(memory, psPtr, addrs);
+                if (IsPanelVisible(snap.PlayerSelectState)) {
+                    uint32_t cursor = 0U;
+                    if (memory.Read32(psPtr + Nsmb2UiOffsets::kPlayerSelectCursor, &cursor) && cursor < 4U) {
+                        snap.PlayerSelectCursor = static_cast<int32_t>(cursor);
+                    }
+                    const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
+                        memory, psPtr, Nsmb2UiOffsets::kPlayerSelectBtnGroup, -1);
+                    if (grpId >= 0 && grpId < 4) {
+                        snap.PlayerSelectCursor = grpId;
+                    }
+                }
             }
-            const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
-                memory, psPtr, Nsmb2UiOffsets::kPlayerSelectBtnGroup, -1);
-            if (grpId >= 0 && grpId < 4) {
-                snap.PlayerSelectCursor = grpId;
+        }
+
+        // MarioSelect
+        uint32_t msPtr = 0U;
+        if (memory.Read32(addrs.MarioSelectInstance, &msPtr) && ui_detail::IsValidGuestPtr(msPtr)) {
+            snap.MarioSelectState = ui_detail::ReadPanelLifecycle(memory, msPtr, addrs);
+            if (IsPanelVisible(snap.MarioSelectState)) {
+                uint32_t cursor = 0U;
+                if (memory.Read32(msPtr + Nsmb2UiOffsets::kMarioSelectCursor, &cursor) && cursor < 6U) {
+                    snap.MarioSelectCursor = static_cast<int32_t>(cursor);
+                }
+                const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
+                    memory, msPtr, Nsmb2UiOffsets::kMarioSelectBtnGroup, -1);
+                if (grpId >= 0 && grpId < 6) {
+                    snap.MarioSelectCursor = grpId;
+                }
+            }
+        }
+
+        // FileSelect
+        uint32_t fsPtr = 0U;
+        if (memory.Read32(addrs.FileSelectInstance, &fsPtr) && ui_detail::IsValidGuestPtr(fsPtr)) {
+            snap.FileSelectState = ui_detail::ReadPanelLifecycle(memory, fsPtr, addrs);
+            if (IsPanelVisible(snap.FileSelectState)) {
+                snap.FileSelectCursor = ui_detail::ReadButtonGroupSelectedId(
+                    memory, fsPtr, Nsmb2UiOffsets::kFileSelectBtnGroup, 0);
+            }
+        }
+
+        // Option
+        uint32_t optPtr = 0U;
+        if (memory.Read32(addrs.OptionInstance, &optPtr) && ui_detail::IsValidGuestPtr(optPtr)) {
+            snap.OptionState = ui_detail::ReadPanelLifecycle(memory, optPtr, addrs);
+            if (IsPanelVisible(snap.OptionState)) {
+                uint8_t ctrlType = 0U;
+                uint8_t spotPass = 0U;
+                uint32_t optCursor = 0U;
+                if (memory.Read8(optPtr + Nsmb2UiOffsets::kOptionControlsType, &ctrlType)) {
+                    snap.OptionControlsType = ctrlType != 0U ? 1U : 0U;
+                }
+                if (memory.Read8(optPtr + Nsmb2UiOffsets::kOptionSpotPass, &spotPass)) {
+                    snap.OptionSpotPass = spotPass != 0U ? 1U : 0U;
+                }
+                // Option_00 ButtonGroup (0x0CC8) IDs verified from 0x0058428C = {3, 2, 1}:
+                //   grpId 0 = B_OnOff_03 (OK), grpId 1 = B_OnOff_02 (Controls),
+                //   grpId 2 = B_OnOff_01 (SpotPass).
+                // Normalize to DrawTitleOption vertical rows: 0=Controls, 1=SpotPass, 2=OK.
+                int32_t rawOptId = -1;
+                const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
+                    memory, optPtr, Nsmb2UiOffsets::kOptionBtnGroup, -1);
+                if (grpId >= 0 && grpId < 3) {
+                    rawOptId = grpId;
+                } else if (memory.Read32(optPtr + Nsmb2UiOffsets::kOptionCursor, &optCursor) && optCursor < 3U) {
+                    rawOptId = (optCursor == 1U) ? 1 : 0;
+                }
+                if (rawOptId == 1) {
+                    snap.OptionCursor = 0; // Controls
+                } else if (rawOptId == 2) {
+                    snap.OptionCursor = 1; // SpotPass
+                } else {
+                    snap.OptionCursor = 2; // OK
+                }
             }
         }
     }
 
-    // MarioSelect
-    uint32_t msPtr = 0U;
-    if (memory.Read32(addrs.MarioSelectInstance, &msPtr) && ui_detail::IsValidGuestPtr(msPtr)) {
-        snap.MarioSelectState = ui_detail::ReadPanelLifecycle(memory, msPtr, addrs);
-        uint32_t cursor = 0U;
-        if (memory.Read32(msPtr + Nsmb2UiOffsets::kMarioSelectCursor, &cursor) && cursor < 6U) {
-            snap.MarioSelectCursor = static_cast<int32_t>(cursor);
-        }
-        const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
-            memory, msPtr, Nsmb2UiOffsets::kMarioSelectBtnGroup, -1);
-        if (grpId >= 0 && grpId < 6) {
-            snap.MarioSelectCursor = grpId;
-        }
-    }
-
-    // FileSelect
-    uint32_t fsPtr = 0U;
-    if (memory.Read32(addrs.FileSelectInstance, &fsPtr) && ui_detail::IsValidGuestPtr(fsPtr)) {
-        snap.FileSelectState = ui_detail::ReadPanelLifecycle(memory, fsPtr, addrs);
-        snap.FileSelectCursor = ui_detail::ReadButtonGroupSelectedId(
-            memory, fsPtr, Nsmb2UiOffsets::kFileSelectBtnGroup, 0);
-    }
-
-    // Option
-    uint32_t optPtr = 0U;
-    if (memory.Read32(addrs.OptionInstance, &optPtr) && ui_detail::IsValidGuestPtr(optPtr)) {
-        snap.OptionState = ui_detail::ReadPanelLifecycle(memory, optPtr, addrs);
-        uint8_t ctrlType = 0U;
-        uint8_t spotPass = 0U;
-        uint32_t optCursor = 0U;
-        if (memory.Read8(optPtr + Nsmb2UiOffsets::kOptionControlsType, &ctrlType)) {
-            snap.OptionControlsType = ctrlType != 0U ? 1U : 0U;
-        }
-        if (memory.Read8(optPtr + Nsmb2UiOffsets::kOptionSpotPass, &spotPass)) {
-            snap.OptionSpotPass = spotPass != 0U ? 1U : 0U;
-        }
-        // Option_00 ButtonGroup (0x0CC8) IDs verified from 0x0058428C = {3, 2, 1}:
-        //   grpId 0 = B_OnOff_03 (OK), grpId 1 = B_OnOff_02 (Controls),
-        //   grpId 2 = B_OnOff_01 (SpotPass).
-        // Normalize to DrawTitleOption vertical rows: 0=Controls, 1=SpotPass, 2=OK.
-        int32_t rawOptId = -1;
-        const int32_t grpId = ui_detail::ReadButtonGroupSelectedId(
-            memory, optPtr, Nsmb2UiOffsets::kOptionBtnGroup, -1);
-        if (grpId >= 0 && grpId < 3) {
-            rawOptId = grpId;
-        } else if (memory.Read32(optPtr + Nsmb2UiOffsets::kOptionCursor, &optCursor) && optCursor < 3U) {
-            rawOptId = (optCursor == 1U) ? 1 : 0;
-        }
-        if (rawOptId == 1) {
-            snap.OptionCursor = 0; // Controls
-        } else if (rawOptId == 2) {
-            snap.OptionCursor = 1; // SpotPass
-        } else {
-            snap.OptionCursor = 2; // OK
-        }
-    }
-
-    // CommonWindowA
+    // CommonWindowA: always check lifecycle, and only read cursor/layout/pane/
+    // button-enabled fields when actually visible (saves ~14 reads/frame idle!).
     uint32_t cwPtr = 0U;
     if (memory.Read32(addrs.CommonWindowAInstance, &cwPtr) && ui_detail::IsValidGuestPtr(cwPtr)) {
         snap.CommonWindowState = ui_detail::ReadPanelLifecycle(memory, cwPtr, addrs);
-        const int32_t rawCwId = ui_detail::ReadButtonGroupSelectedId(
-            memory, cwPtr, Nsmb2UiOffsets::kCommonWindowBtnGroup, 0);
-        // Verified 0x005821F4: CommonWindowA vertical button IDs are 6, 8, 10, 12
-        // (btn[2..5]); normalize to 0..3 for Pause card highlighting.
-        if (rawCwId == 6) {
-            snap.CommonWindowCursor = 0;
-        } else if (rawCwId == 8) {
-            snap.CommonWindowCursor = 1;
-        } else if (rawCwId == 10) {
-            snap.CommonWindowCursor = 2;
-        } else if (rawCwId == 12) {
-            snap.CommonWindowCursor = 3;
-        } else {
-            snap.CommonWindowCursor = rawCwId;
-        }
-        uint8_t ltype = 0U;
-        uint8_t styleRaw = 0U;
-        uint8_t spinner = 0U;
-        if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowLayoutType, &ltype)) {
-            snap.CommonWindowLayoutType = ltype;
-        }
-        if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowStyle, &styleRaw)) {
-            snap.CommonWindowStyle = static_cast<int8_t>(styleRaw);
-        }
-        if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowWaitSpinner, &spinner)) {
-            snap.CommonWindowWaitSpinner = spinner != 0U;
-        }
-        uint32_t cwNullPanePtr = 0U;
-        uint32_t scaleXBits = 0U;
-        uint8_t paneAlpha = 255U;
-        if (memory.Read32(cwPtr + Nsmb2UiOffsets::kCommonWindowNullPane, &cwNullPanePtr) &&
-            ui_detail::IsValidGuestPtr(cwNullPanePtr) &&
-            memory.Read32(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneScaleXOff, &scaleXBits) &&
-            memory.Read8(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneAlphaOff, &paneAlpha)) {
-            const float sx = std::bit_cast<float>(scaleXBits);
-            if (std::isfinite(sx) && sx >= 0.05F && sx <= 1.50F) {
-                snap.CommonWindowAnimValid = true;
-                snap.CommonWindowScale = sx;
-                snap.CommonWindowAlpha = static_cast<float>(paneAlpha) * (1.0F / 255.0F);
+        if (IsPanelVisible(snap.CommonWindowState)) {
+            const int32_t rawCwId = ui_detail::ReadButtonGroupSelectedId(
+                memory, cwPtr, Nsmb2UiOffsets::kCommonWindowBtnGroup, 0);
+            // Verified 0x005821F4: CommonWindowA vertical button IDs are 6, 8, 10, 12
+            // (btn[2..5]); normalize to 0..3 for Pause card highlighting.
+            if (rawCwId == 6) {
+                snap.CommonWindowCursor = 0;
+            } else if (rawCwId == 8) {
+                snap.CommonWindowCursor = 1;
+            } else if (rawCwId == 10) {
+                snap.CommonWindowCursor = 2;
+            } else if (rawCwId == 12) {
+                snap.CommonWindowCursor = 3;
+            } else {
+                snap.CommonWindowCursor = rawCwId;
             }
-        }
-        uint8_t menuEnabledMask = 0U;
-        bool allMenuBtnsRead = true;
-        for (uint32_t slot = 0U; slot < 4U; ++slot) {
-            const uint32_t btnAddr =
-                cwPtr + Nsmb2UiOffsets::kCommonWindowBtnArray +
-                (Nsmb2UiOffsets::kCommonWindowMenuBtnStart + slot) * Nsmb2UiOffsets::kCommonWindowBtnStride;
-            uint32_t btnFlags = 0U;
-            if (!memory.Read32(btnAddr + Nsmb2UiOffsets::kButtonFlagsOffset, &btnFlags)) {
-                allMenuBtnsRead = false;
-                break;
+            uint8_t ltype = 0U;
+            uint8_t styleRaw = 0U;
+            uint8_t spinner = 0U;
+            if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowLayoutType, &ltype)) {
+                snap.CommonWindowLayoutType = ltype;
             }
-            if ((btnFlags & Nsmb2UiOffsets::kButtonFlagEnabled) != 0U) {
-                menuEnabledMask |= static_cast<uint8_t>(1U << slot);
+            if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowStyle, &styleRaw)) {
+                snap.CommonWindowStyle = static_cast<int8_t>(styleRaw);
             }
-        }
-        if (allMenuBtnsRead) {
-            snap.CommonWindowBtnEnabledValid = true;
-            snap.CommonWindowMenuBtnEnabledMask = menuEnabledMask;
-        }
-    }
-
-    // SaveData summaries for File 1 / 2 / 3
-    uint32_t saveMgrPtr = 0U;
-    if (memory.Read32(addrs.SaveMgrInstance, &saveMgrPtr) && ui_detail::IsValidGuestPtr(saveMgrPtr)) {
-        uint8_t activeSlot = 0U;
-        if (memory.Read8(saveMgrPtr + Nsmb2UiOffsets::kSaveMgrActiveSlot, &activeSlot) && activeSlot < 3U) {
-            snap.ActiveSaveSlot = activeSlot;
-        }
-    }
-    uint32_t saveBufPtr = 0U;
-    if (memory.Read32(addrs.SaveBufferPtr, &saveBufPtr) && ui_detail::IsValidGuestPtr(saveBufPtr)) {
-        const uint32_t saveBase = saveBufPtr + Nsmb2UiOffsets::kSaveBufferDataOff;
-        for (uint32_t s = 0U; s < 3U; ++s) {
-            const uint32_t slotBase = saveBase + s * Nsmb2UiOffsets::kSaveSlotStride;
-            uint8_t exists = 0U;
-            uint8_t quickExists = 0U;
-            (void)memory.Read8(slotBase + Nsmb2UiOffsets::kSaveSlotExistsOff, &exists);
-            (void)memory.Read8(slotBase + Nsmb2UiOffsets::kSaveQuickSubOff +
-                               Nsmb2UiOffsets::kSaveSlotExistsOff, &quickExists);
-            auto& out = snap.SaveSlots[s];
-            out.Exists = (exists != 0U) || (quickExists != 0U);
-            out.HasQuickSave = (quickExists != 0U);
-            if (out.Exists) {
-                const uint32_t activeSub = (quickExists != 0U)
-                    ? (slotBase + Nsmb2UiOffsets::kSaveQuickSubOff) : slotBase;
-                uint8_t world = 0U;
-                uint8_t stars = 0U;
-                uint16_t lives = 5U;
-                if (memory.Read8(activeSub + Nsmb2UiOffsets::kSaveSlotWorldOff, &world)) {
-                    out.World = world;
+            if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowWaitSpinner, &spinner)) {
+                snap.CommonWindowWaitSpinner = spinner != 0U;
+            }
+            uint32_t cwNullPanePtr = 0U;
+            uint32_t scaleXBits = 0U;
+            uint8_t paneAlpha = 255U;
+            if (memory.Read32(cwPtr + Nsmb2UiOffsets::kCommonWindowNullPane, &cwNullPanePtr) &&
+                ui_detail::IsValidGuestPtr(cwNullPanePtr) &&
+                memory.Read32(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneScaleXOff, &scaleXBits) &&
+                memory.Read8(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneAlphaOff, &paneAlpha)) {
+                const float sx = std::bit_cast<float>(scaleXBits);
+                if (std::isfinite(sx) && sx >= 0.05F && sx <= 1.50F) {
+                    snap.CommonWindowAnimValid = true;
+                    snap.CommonWindowScale = sx;
+                    snap.CommonWindowAlpha = static_cast<float>(paneAlpha) * (1.0F / 255.0F);
                 }
-                if (memory.Read8(activeSub + Nsmb2UiOffsets::kSaveSlotStarFlagsOff, &stars)) {
-                    out.StarCount = ui_detail::CountLow5Bits(stars);
+            }
+            uint8_t menuEnabledMask = 0U;
+            bool allMenuBtnsRead = true;
+            for (uint32_t slot = 0U; slot < 4U; ++slot) {
+                const uint32_t btnAddr =
+                    cwPtr + Nsmb2UiOffsets::kCommonWindowBtnArray +
+                    (Nsmb2UiOffsets::kCommonWindowMenuBtnStart + slot) * Nsmb2UiOffsets::kCommonWindowBtnStride;
+                uint32_t btnFlags = 0U;
+                if (!memory.Read32(btnAddr + Nsmb2UiOffsets::kButtonFlagsOffset, &btnFlags)) {
+                    allMenuBtnsRead = false;
+                    break;
                 }
-                if (memory.Read16(activeSub + Nsmb2UiOffsets::kSaveSlotLivesOff, &lives)) {
-                    out.Lives = lives;
+                if ((btnFlags & Nsmb2UiOffsets::kButtonFlagEnabled) != 0U) {
+                    menuEnabledMask |= static_cast<uint8_t>(1U << slot);
                 }
+            }
+            if (allMenuBtnsRead) {
+                snap.CommonWindowBtnEnabledValid = true;
+                snap.CommonWindowMenuBtnEnabledMask = menuEnabledMask;
             }
         }
     }
 
-    // Authoritative 9-bit unlocked worlds bitmask from GameData ([0x005EC298] + 0x4C0,
-    // verified 0x0035FE44), plus CourseSelect selected world button.
+    // SaveData summaries: only needed on TitleMenu (File Select) and CourseSelect
+    // (active slot fallback world for World Map cursor); skip completely in Course!
+    if (snap.Scene == Nsmb2SceneId::TitleMenu || snap.Scene == Nsmb2SceneId::CourseSelect) {
+        uint32_t saveMgrPtr = 0U;
+        if (memory.Read32(addrs.SaveMgrInstance, &saveMgrPtr) && ui_detail::IsValidGuestPtr(saveMgrPtr)) {
+            uint8_t activeSlot = 0U;
+            if (memory.Read8(saveMgrPtr + Nsmb2UiOffsets::kSaveMgrActiveSlot, &activeSlot) && activeSlot < 3U) {
+                snap.ActiveSaveSlot = activeSlot;
+            }
+        }
+        uint32_t saveBufPtr = 0U;
+        if (memory.Read32(addrs.SaveBufferPtr, &saveBufPtr) && ui_detail::IsValidGuestPtr(saveBufPtr)) {
+            const uint32_t saveBase = saveBufPtr + Nsmb2UiOffsets::kSaveBufferDataOff;
+            const uint32_t firstSlot = (snap.Scene == Nsmb2SceneId::CourseSelect) ? snap.ActiveSaveSlot : 0U;
+            const uint32_t endSlot = (snap.Scene == Nsmb2SceneId::CourseSelect) ? (snap.ActiveSaveSlot + 1U) : 3U;
+            for (uint32_t s = firstSlot; s < endSlot; ++s) {
+                const uint32_t slotBase = saveBase + s * Nsmb2UiOffsets::kSaveSlotStride;
+                uint8_t exists = 0U;
+                uint8_t quickExists = 0U;
+                (void)memory.Read8(slotBase + Nsmb2UiOffsets::kSaveSlotExistsOff, &exists);
+                (void)memory.Read8(slotBase + Nsmb2UiOffsets::kSaveQuickSubOff +
+                                   Nsmb2UiOffsets::kSaveSlotExistsOff, &quickExists);
+                auto& out = snap.SaveSlots[s];
+                out.Exists = (exists != 0U) || (quickExists != 0U);
+                out.HasQuickSave = (quickExists != 0U);
+                if (out.Exists) {
+                    const uint32_t activeSub = (quickExists != 0U)
+                        ? (slotBase + Nsmb2UiOffsets::kSaveQuickSubOff) : slotBase;
+                    uint8_t world = 0U;
+                    if (memory.Read8(activeSub + Nsmb2UiOffsets::kSaveSlotWorldOff, &world)) {
+                        out.World = world;
+                    }
+                    if (snap.Scene == Nsmb2SceneId::TitleMenu) {
+                        uint8_t stars = 0U;
+                        uint16_t lives = 5U;
+                        if (memory.Read8(activeSub + Nsmb2UiOffsets::kSaveSlotStarFlagsOff, &stars)) {
+                            out.StarCount = ui_detail::CountLow5Bits(stars);
+                        }
+                        if (memory.Read16(activeSub + Nsmb2UiOffsets::kSaveSlotLivesOff, &lives)) {
+                            out.Lives = lives;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Authoritative 9-bit unlocked worlds bitmask & Bowser clear flag from GameData
+    // ([0x005EC298] + 0x4C0 / +0x31A) on CourseSelect, and gdPtr on Course for saved
+    // Star/Moon Coin nibbles; skip completely on Boot/StartUp/OpeningDemo/TitleMenu!
     uint32_t gdPtr = 0U;
-    uint32_t unlockedBits = 0U;
-    if (addrs.GameDataInstance != 0U &&
+    if ((snap.Scene == Nsmb2SceneId::CourseSelect || snap.Scene == Nsmb2SceneId::Course) &&
+        addrs.GameDataInstance != 0U &&
         memory.Read32(addrs.GameDataInstance, &gdPtr) && ui_detail::IsValidGuestPtr(gdPtr)) {
-        if (memory.Read32(gdPtr + Nsmb2UiOffsets::kGameDataUnlockedWorlds, &unlockedBits)) {
-            const uint16_t mask = static_cast<uint16_t>(unlockedBits & 0x01FFU);
-            snap.CourseSelectValid = true;
-            snap.UnlockedWorldsMask = (mask != 0U) ? mask : 0x0001U;
-        }
-        uint8_t bowserFlags = 0U;
-        if (memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataBowserClearFlags, &bowserFlags)) {
-            snap.SaveUnlocked = (bowserFlags & Nsmb2UiOffsets::kGameDataBowserClearMask) != 0U;
+        if (snap.Scene == Nsmb2SceneId::CourseSelect) {
+            uint32_t unlockedBits = 0U;
+            if (memory.Read32(gdPtr + Nsmb2UiOffsets::kGameDataUnlockedWorlds, &unlockedBits)) {
+                const uint16_t mask = static_cast<uint16_t>(unlockedBits & 0x01FFU);
+                snap.CourseSelectValid = true;
+                snap.UnlockedWorldsMask = (mask != 0U) ? mask : 0x0001U;
+            }
+            uint8_t bowserFlags = 0U;
+            if (memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataBowserClearFlags, &bowserFlags)) {
+                snap.SaveUnlocked = (bowserFlags & Nsmb2UiOffsets::kGameDataBowserClearMask) != 0U;
+            }
         }
     }
-    uint32_t csPtr = 0U;
-    if (addrs.CourseSelectInstance != 0U &&
-        memory.Read32(addrs.CourseSelectInstance, &csPtr) && ui_detail::IsValidGuestPtr(csPtr)) {
-        const int32_t selWorld = ui_detail::ReadButtonGroupSelectedId(
-            memory, csPtr, Nsmb2UiOffsets::kCourseSelectBtnGroup, -1);
-        if (selWorld >= 0 && selWorld < 9) {
-            snap.CourseSelectSelectedWorld = selWorld;
+    if (snap.Scene == Nsmb2SceneId::CourseSelect && addrs.CourseSelectInstance != 0U) {
+        uint32_t csPtr = 0U;
+        if (memory.Read32(addrs.CourseSelectInstance, &csPtr) && ui_detail::IsValidGuestPtr(csPtr)) {
+            const int32_t selWorld = ui_detail::ReadButtonGroupSelectedId(
+                memory, csPtr, Nsmb2UiOffsets::kCourseSelectBtnGroup, -1);
+            if (selWorld >= 0 && selWorld < 9) {
+                snap.CourseSelectSelectedWorld = selWorld;
+            }
         }
     }
 
-    // Check dNetGameMgr::mState == 50 so 1P solo courses never misidentify as 2P!
+    // Check dNetGameMgr::mState == 50 on Course & CourseSelect so 1P solo courses
+    // never misidentify as 2P and World Map Pause displays accurate Co-op state.
     bool netCoopActive = false;
-    bool netMgrReadable = false;
-    if (addrs.NetGameMgrInstance != 0U) {
+    if ((snap.Scene == Nsmb2SceneId::Course || snap.Scene == Nsmb2SceneId::CourseSelect) &&
+        addrs.NetGameMgrInstance != 0U) {
         uint32_t netPtr = 0U;
         uint32_t netState = 0U;
         if (memory.Read32(addrs.NetGameMgrInstance, &netPtr) && ui_detail::IsValidGuestPtr(netPtr) &&
             memory.Read32(netPtr + Nsmb2UiOffsets::kNetMgrStateOffset, &netState)) {
-            netMgrReadable = true;
             netCoopActive = (netState == Nsmb2UiOffsets::kNetStateCoopActive);
             snap.NetCoopActive = netCoopActive;
         }
     }
 
-    // Authoritative In-Course Star/Moon Coin collected state (both 1P and 2P!):
-    //   - Live current-run: int8_t [[ScCourseInstance] + 0xB8 + i] != -1
+    // Authoritative In-Course Star/Moon Coin collected state & LIVE Reserve Item (both 1P and 2P!):
+    //   - Live current-run Star Coins: int8_t [[ScCourseInstance] + 0xB8 + i] != -1
     //     (0 = P1 Mario, 1 = P2 Luigi, -1 = uncollected in this run).
-    //   - Previously saved: GameData nibble bitmask for (world, course) from
+    //   - Live current-run Reserve Item: uint8_t [[ScCourseInstance] + 0xDF/+0xE0]
+    //     (0=Mushroom, 1=FireFlower, 2=Star, 4=MiniMushroom, 6=SuperLeaf, 7=GoldFlower, 9=None).
+    //   - Previously saved Star Coins: GameData nibble bitmask for (world, course) from
     //     [CourseInfoInstance] + 0x11/+0x12 and [GameDataInstance] + 0x1DC/+0x260.
-    (void)netMgrReadable;
     if (snap.Scene == Nsmb2SceneId::Course && addrs.ScCourseInstance != 0U) {
         uint32_t scCoursePtr = 0U;
         if (memory.Read32(addrs.ScCourseInstance, &scCoursePtr) &&
@@ -820,6 +856,17 @@ template <typename Memory>
                 if (collector != -1) {
                     liveMask |= static_cast<uint8_t>(1U << c);
                 }
+            }
+
+            // Read live in-course Reserve Items directly from the already-fetched ScCourse pointer
+            // (zero extra pointer dereferences, updates immediately on mid-course pickup/use!).
+            uint8_t liveResP1 = Nsmb2UiOffsets::kReserveItemNone;
+            uint8_t liveResP2 = Nsmb2UiOffsets::kReserveItemNone;
+            if (memory.Read8(scCoursePtr + Nsmb2UiOffsets::kScCourseReserveP1Off, &liveResP1)) {
+                (void)memory.Read8(scCoursePtr + Nsmb2UiOffsets::kScCourseReserveP2Off, &liveResP2);
+                snap.ReserveItemValid = true;
+                snap.ReserveItemP1 = liveResP1;
+                snap.ReserveItemP2 = liveResP2;
             }
 
             uint8_t savedMask = 0U;
@@ -872,7 +919,8 @@ template <typename Memory>
         }
     }
 
-    if (addrs.OpeningDemoMgrInstance != 0U) {
+    if ((snap.Scene == Nsmb2SceneId::OpeningDemo || snap.Scene == Nsmb2SceneId::TitleMenu) &&
+        addrs.OpeningDemoMgrInstance != 0U) {
         uint32_t demoPtr = 0U;
         uint8_t mode = 0xFFU;
         if (memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) &&
@@ -905,20 +953,23 @@ template <typename Memory>
     };
     // Both 0x005EC250 (Scene WipeMgr) and 0x005EC254 (In-Course Area/Pipe/Door WipeMgr)
     // are dual-screen managers with Top fader at +0x04 and Bottom fader at +0x08.
-    // Combine slot +0x04 from BOTH managers into TopWipe* (catching in-course pipe/door
-    // WipeWave_00 wipes on 0x005EC254 + 0x04 without ever firing on Course Clear's
-    // early bottom-only +0x08 wipe!) and slot +0x08 from BOTH into BottomWipe*.
+    // Cache both WipeMgr pointers ONCE (eliminating 2 duplicate global pointer reads
+    // per frame), then combine slot +0x04 from BOTH managers into TopWipe* and slot
+    // +0x08 from BOTH into BottomWipe*.
+    uint32_t wipeMgrPtrs[2]{0U, 0U};
+    uint32_t wipeMgrCount = 0U;
+    for (const uint32_t wipeMgrPtrAddr :
+         {addrs.WipeMgrTopInstance, addrs.WipeMgrBottomInstance}) {
+        uint32_t mgrPtr = 0U;
+        if (wipeMgrPtrAddr != 0U &&
+            memory.Read32(wipeMgrPtrAddr, &mgrPtr) && ui_detail::IsValidGuestPtr(mgrPtr)) {
+            wipeMgrPtrs[wipeMgrCount++] = mgrPtr;
+        }
+    }
     const auto readScreenWipeInfo = [&](uint32_t slotOff) noexcept -> WipeReadResult {
         WipeReadResult out{};
-        for (const uint32_t wipeMgrPtrAddr :
-             {addrs.WipeMgrTopInstance, addrs.WipeMgrBottomInstance}) {
-            if (wipeMgrPtrAddr == 0U) {
-                continue;
-            }
-            uint32_t mgrPtr = 0U;
-            if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
-                continue;
-            }
+        for (uint32_t m = 0U; m < wipeMgrCount; ++m) {
+            const uint32_t mgrPtr = wipeMgrPtrs[m];
             uint32_t faderPtr = 0U;
             uint8_t faderState = Nsmb2UiOffsets::kFaderStateOpen;
             if (!memory.Read32(mgrPtr + slotOff, &faderPtr) ||
@@ -999,7 +1050,8 @@ template <typename Memory>
         }
     }
 
-    if (snap.Scene == Nsmb2SceneId::Course && addrs.GameInfoInstance != 0U) {
+    // Fallback to GameInfo + 0x93/+0x94 ONLY if ScCourse reserve bytes were unreadable.
+    if (snap.Scene == Nsmb2SceneId::Course && !snap.ReserveItemValid && addrs.GameInfoInstance != 0U) {
         uint32_t giPtr = 0U;
         uint8_t r1 = Nsmb2UiOffsets::kReserveItemNone;
         uint8_t r2 = Nsmb2UiOffsets::kReserveItemNone;

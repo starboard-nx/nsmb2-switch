@@ -72,6 +72,7 @@ class MockMemory {
     }
 
     bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+        ++ReadOps;
         auto it = mBytes.find(addr);
         if (it == mBytes.end()) {
             return false;
@@ -80,21 +81,33 @@ class MockMemory {
         return true;
     }
     bool Read16(uint32_t addr, uint16_t* out) const noexcept {
-        uint8_t b0 = 0U, b1 = 0U;
-        if (!Read8(addr, &b0) || !Read8(addr + 1U, &b1)) {
+        ++ReadOps;
+        const auto i0 = mBytes.find(addr);
+        const auto i1 = mBytes.find(addr + 1U);
+        if (i0 == mBytes.end() || i1 == mBytes.end()) {
             return false;
         }
-        *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+        *out = static_cast<uint16_t>(i0->second | (static_cast<uint16_t>(i1->second) << 8U));
         return true;
     }
     bool Read32(uint32_t addr, uint32_t* out) const noexcept {
-        uint16_t lo = 0U, hi = 0U;
-        if (!Read16(addr, &lo) || !Read16(addr + 2U, &hi)) {
+        ++ReadOps;
+        const auto i0 = mBytes.find(addr);
+        const auto i1 = mBytes.find(addr + 1U);
+        const auto i2 = mBytes.find(addr + 2U);
+        const auto i3 = mBytes.find(addr + 3U);
+        if (i0 == mBytes.end() || i1 == mBytes.end() || i2 == mBytes.end() || i3 == mBytes.end()) {
             return false;
         }
-        *out = static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16U);
+        *out = static_cast<uint32_t>(i0->second) |
+               (static_cast<uint32_t>(i1->second) << 8U) |
+               (static_cast<uint32_t>(i2->second) << 16U) |
+               (static_cast<uint32_t>(i3->second) << 24U);
         return true;
     }
+
+    void ResetReadOps() const noexcept { ReadOps = 0U; }
+    mutable uint64_t ReadOps = 0U;
 
   private:
     mutable std::unordered_map<uint32_t, uint8_t> mBytes;
@@ -102,36 +115,57 @@ class MockMemory {
 
 class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
   public:
+    struct CircleRecord {
+        float Cx = 0.0F;
+        float Cy = 0.0F;
+        float Radius = 0.0F;
+        uint32_t Color = 0U;
+    };
+    struct ImageRecord {
+        uint32_t Texture = 0U;
+        StarboardCtr::TitleOverlayRect Rect{};
+        uint32_t Tint = 0U;
+    };
+
     RecordingCanvas(float w, float h) : mW(w), mH(h) {}
     float Width() const noexcept override { return mW; }
     float Height() const noexcept override { return mH; }
 
     void FillRect(const StarboardCtr::TitleOverlayRect& r, uint32_t col, float) override {
         CheckRect(r);
+        NoteTextureBind(0U);
         ++FillRects;
         FillRectColors.push_back(col);
+        FillRectList.push_back(r);
     }
     void FillRectCorners(const StarboardCtr::TitleOverlayRect& r, uint32_t col, float, uint32_t) override {
         CheckRect(r);
+        NoteTextureBind(0U);
         ++FillRects;
         FillRectColors.push_back(col);
+        FillRectList.push_back(r);
     }
     void StrokeRect(const StarboardCtr::TitleOverlayRect& r, uint32_t, float, float) override {
         CheckRect(r);
+        NoteTextureBind(0U);
         ++StrokeRects;
     }
-    void FillCircle(float cx, float cy, float radius, uint32_t) override {
+    void FillCircle(float cx, float cy, float radius, uint32_t col) override {
         Require(std::isfinite(cx) && std::isfinite(cy) && radius > 0.0F, "FillCircle finite");
+        NoteTextureBind(0U);
         ++Circles;
+        FillCircleList.push_back({cx, cy, radius, col});
     }
     void StrokeCircle(float cx, float cy, float radius, uint32_t, float) override {
         Require(std::isfinite(cx) && std::isfinite(cy) && radius > 0.0F, "StrokeCircle finite");
+        NoteTextureBind(0U);
         ++Circles;
     }
     void FillTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t) override {
         Require(std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) &&
                     std::isfinite(y1) && std::isfinite(x2) && std::isfinite(y2),
                 "FillTriangle finite");
+        NoteTextureBind(0U);
         ++Triangles;
     }
     StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float size,
@@ -141,15 +175,22 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     void Text(StarboardCtr::TitleOverlayFont, float size, float x, float y, uint32_t col,
               std::string_view text, float) override {
         Require(std::isfinite(x) && std::isfinite(y) && size > 0.0F, "Text finite");
+        NoteTextureBind(0U);
         Texts.emplace_back(text);
         TextColors.push_back(col);
     }
-    void Image(uint32_t, const StarboardCtr::TitleOverlayRect& r, float, float, float, float, uint32_t) override {
+    void Image(uint32_t tex, const StarboardCtr::TitleOverlayRect& r, float, float, float, float,
+               uint32_t tint) override {
         CheckRect(r);
+        if (tex != 0U) {
+            NoteTextureBind(tex);
+        }
         ++Images;
+        ImageList.push_back({tex, r, tint});
     }
     void ButtonGlyph(uint32_t, float cx, float cy, float size, float) override {
         Require(std::isfinite(cx) && std::isfinite(cy) && size > 0.0F, "ButtonGlyph finite");
+        NoteTextureBind(0U);
         ++Glyphs;
     }
     void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion& region) override {
@@ -163,12 +204,25 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     int Triangles = 0;
     int Images = 0;
     int Glyphs = 0;
+    uint32_t DrawCmdBatches = 0U;
+    std::vector<uint32_t> DrawCmdTextures;
     std::vector<uint32_t> FillRectColors;
+    std::vector<StarboardCtr::TitleOverlayRect> FillRectList;
+    std::vector<CircleRecord> FillCircleList;
+    std::vector<ImageRecord> ImageList;
     std::vector<uint32_t> TextColors;
     std::vector<std::string> Texts;
     std::vector<StarboardCtr::TitleOverlayScreenRegion> Regions;
 
   private:
+    void NoteTextureBind(uint32_t texId) {
+        if (!mHasBoundTex || mLastBoundTex != texId) {
+            mHasBoundTex = true;
+            mLastBoundTex = texId;
+            ++DrawCmdBatches;
+            DrawCmdTextures.push_back(texId);
+        }
+    }
     void CheckRect(const StarboardCtr::TitleOverlayRect& r) {
         Require(std::isfinite(r.X) && std::isfinite(r.Y) &&
                     std::isfinite(r.W) && std::isfinite(r.H) &&
@@ -177,6 +231,8 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     }
     float mW;
     float mH;
+    bool mHasBoundTex = false;
+    uint32_t mLastBoundTex = 0U;
 };
 
 void TestHdRumbleTablesAndWiring() {
@@ -1753,14 +1809,17 @@ void TestOverlayModesAndRendering() {
                             "World Map Pause labels must avoid ')' (Fire Flower glyph in MarioFont32.bcfnt)");
                 }
                 const char* trCol = TranslateNsmb2UiText("Player collision", lang);
-                const char* trVan = TranslateNsmb2UiText("Vanilla", lang);
                 const char* trDesc = TranslateNsmb2UiText(
-                    "Vanilla keeps player bumps and bounces; Off lets players pass through each other while still popping bubbles",
+                    "On uses vanilla NSMB player bumping and bouncing; Off uses Super Mario Bros. Wonder-style pass-through while still popping bubbles",
                     lang);
                 Require(trCol != nullptr && trCol[0] != '\0' &&
-                            trVan != nullptr && trVan[0] != '\0' &&
                             trDesc != nullptr && trDesc[0] != '\0',
-                        "All 11 languages must translate Player collision, Vanilla, and its description");
+                        "All 11 languages must translate Player collision and its On/Off vanilla vs Wonder description");
+                const auto mapStr = GetNsmb2LocalizedStrings(lang);
+                Require(mapStr.ChooseWorldHint != "World" &&
+                            mapStr.TravelHint != "Travel" &&
+                            mapStr.CloseHint != "Close",
+                        "All 11 languages must translate WorldMapFullView World / Travel / Close hints");
             }
             ov.SetLanguageOverrideForTest("");
         }
@@ -2371,6 +2430,351 @@ void TestAuditStep1Fixes() {
     }
 }
 
+void TestReserveBrightnessBatchingAndCpuAudit() {
+    using namespace StarboardTitle;
+    const auto& a = kNsmb2UiAddrsEurV0;
+
+    // =========================================================================
+    // 1. Populated Reserve Item Brightness & Live ScCourse + 0xDF Reader
+    //    (User #13 root cause: GameInfo + 0x93 stays 9 mid-course when picking
+    //    up a power-up into reserve, while ScCourse + 0xDF updates live!)
+    // =========================================================================
+    {
+        MockMemory mem;
+        constexpr uint32_t kScCourse = 0x08B00000U;
+        constexpr uint32_t kGameInfo = 0x08B10000U;
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(a.ScCourseInstance, kScCourse);
+        mem.Write32(a.GameInfoInstance, kGameInfo);
+        // Simulate entering a course with an EMPTY persistent GameInfo slot (9 = None),
+        // then collecting every power-up mid-course into live ScCourse + 0xDF!
+        mem.Write8(kGameInfo + Nsmb2UiOffsets::kGameInfoReserveP1Off, Nsmb2UiOffsets::kReserveItemNone);
+        mem.Write8(kGameInfo + Nsmb2UiOffsets::kGameInfoReserveP2Off, Nsmb2UiOffsets::kReserveItemNone);
+        mem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP2Off, Nsmb2UiOffsets::kReserveItemNone);
+
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetTestTexturesForTest(101U, 102U, 103U, 104U, 105U, 106U, 107U, 108U, 109U);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 40.0;
+        in.LowerHudPresent = true;
+
+        const auto reserveBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(1920.0F, 1080.0F);
+        const float rCx = reserveBox.X + reserveBox.W * 0.5F;
+        const float rCy = reserveBox.Y + reserveBox.H * 0.5F;
+
+        // Every valid NSMB2 reserve power-up ID (0=Mushroom, 1=FireFlower, 2=Star,
+        // 4=MiniMushroom, 6=SuperLeaf, 7=GoldFlower, plus 3/5/8 coverage) MUST render
+        // at 100% full vibrant brightness: ZERO dark interior FillCircle + pure white
+        // Rgba(255,255,255,255) ring tint!
+        for (const uint8_t itemId : {uint8_t{0U}, uint8_t{1U}, uint8_t{2U}, uint8_t{3U},
+                                     uint8_t{4U}, uint8_t{5U}, uint8_t{6U}, uint8_t{7U}, uint8_t{8U}}) {
+            mem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP1Off, itemId);
+            const auto snap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(snap.ReserveItemValid && snap.ReserveItemP1 == itemId,
+                    "ReadNsmb2UiGuestSnapshot must read live mid-course Reserve Item from ScCourse+0xDF even when GameInfo+0x93==9");
+            (void)ov.HandleInput(in, snap);
+            (void)ov.HandleInput(in, snap);
+            Require(ov.HasActiveReserveItemForTest(),
+                    "Populated Reserve Item (IDs 0..8) must report HasActiveReserveItem == true");
+
+            RecordingCanvas can(1920.0F, 1080.0F);
+            ov.Draw(can, 40.1);
+            bool anyDarkDiskAtReserve = false;
+            for (const auto& c : can.FillCircleList) {
+                if (std::fabs(c.Cx - rCx) < 2.0F && std::fabs(c.Cy - rCy) < 2.0F) {
+                    anyDarkDiskAtReserve = true;
+                }
+            }
+            Require(!anyDarkDiskAtReserve,
+                    "Populated Reserve Item must draw ZERO dark interior FillCircle over PICA P_Item_00");
+            bool sawFullWhiteRing = false;
+            for (const auto& img : can.ImageList) {
+                if (img.Texture == 104U) {
+                    sawFullWhiteRing = (img.Tint == StarboardCtr::PackRgba32(255U, 255U, 255U, 255U));
+                }
+            }
+            Require(sawFullWhiteRing,
+                    "Populated Reserve Item medallion ring must render with full vibrant Rgba(255,255,255,255) tint");
+        }
+
+        // Empty (9) AND out-of-range (0xFF) MUST report HasActiveReserveItem == false
+        // and draw the subtle empty glass circle inside the medallion.
+        for (const uint8_t emptyId : {Nsmb2UiOffsets::kReserveItemNone, uint8_t{0xFFU}}) {
+            mem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP1Off, emptyId);
+            const auto snap = ReadNsmb2UiGuestSnapshot(mem, a);
+            (void)ov.HandleInput(in, snap);
+            Require(!ov.HasActiveReserveItemForTest(),
+                    "Empty (9) or invalid (>=9) Reserve Item must report HasActiveReserveItem == false");
+            RecordingCanvas can(1920.0F, 1080.0F);
+            ov.Draw(can, 40.2);
+            bool sawEmptyGlassDisk = false;
+            for (const auto& c : can.FillCircleList) {
+                if (std::fabs(c.Cx - rCx) < 2.0F && std::fabs(c.Cy - rCy) < 2.0F &&
+                    c.Color == StarboardCtr::PackRgba32(18U, 24U, 36U, 118U)) {
+                    sawEmptyGlassDisk = true;
+                }
+            }
+            Require(sawEmptyGlassDisk,
+                    "Empty Reserve Item slot must draw subtle empty glass disk inside gold medallion");
+        }
+
+        // Verify BuildReserveRingPixels() has strictly alpha == 0 across the entire
+        // inner clear opening (r <= 0.715 -> zero dimming pixels over P_Item_00!).
+        const auto ringPx = Nsmb2NsmbudOverlay::BuildReserveRingPixels();
+        bool innerFullyTransparent = true;
+        for (uint32_t py = 0U; py < ringPx.Height; ++py) {
+            const float ny = (static_cast<float>(py) + 0.5F - 128.0F) / 128.0F;
+            for (uint32_t px = 0U; px < ringPx.Width; ++px) {
+                const float nx = (static_cast<float>(px) + 0.5F - 128.0F) / 128.0F;
+                if (nx * nx + ny * ny <= 0.715F * 0.715F) {
+                    if (ringPx.Rgba8[(static_cast<size_t>(py) * ringPx.Width + px) * 4U + 3U] != 0U) {
+                        innerFullyTransparent = false;
+                    }
+                }
+            }
+        }
+        Require(innerFullyTransparent,
+                "BuildReserveRingPixels() must keep 100% alpha==0 across the entire inner icon opening (zero tint)");
+
+        // Fallback to GameInfo + 0x93 if ScCourse is unmapped.
+        MockMemory fallbackMem;
+        fallbackMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                            static_cast<uint16_t>(Nsmb2SceneId::Course));
+        fallbackMem.Write32(a.GameInfoInstance, kGameInfo);
+        fallbackMem.Write8(kGameInfo + Nsmb2UiOffsets::kGameInfoReserveP1Off, 6U); // Super Leaf
+        fallbackMem.Write8(kGameInfo + Nsmb2UiOffsets::kGameInfoReserveP2Off, 9U);
+        const auto fbSnap = ReadNsmb2UiGuestSnapshot(fallbackMem, a);
+        Require(fbSnap.ReserveItemValid && fbSnap.ReserveItemP1 == 6U,
+                "When ScCourse is unmapped, Reserve Item reader must gracefully fall back to GameInfo+0x93");
+    }
+
+    // =========================================================================
+    // 2. Draw-Batching & ImGui DrawCmd Reduction Verification (Target 3)
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+        constexpr uint32_t kTexSlot = 11U;
+        constexpr uint32_t kTexCoin = 12U;
+        constexpr uint32_t kTexMoon = 13U;
+        constexpr uint32_t kTexRing = 14U;
+        constexpr uint32_t kTexCardBg = 15U;
+        constexpr uint32_t kTexCardFrame = 16U;
+        constexpr uint32_t kTexBtnLeft = 17U;
+        constexpr uint32_t kTexBtnCenter = 18U;
+        constexpr uint32_t kTexCursor = 19U;
+        ov.SetTestTexturesForTest(kTexSlot, kTexCoin, kTexMoon, kTexRing,
+                                  kTexCardBg, kTexCardFrame, kTexBtnLeft, kTexBtnCenter, kTexCursor);
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 50.0;
+        in.LowerHudPresent = true;
+
+        // 2a. CourseHud (3 empty Star Coins + empty Reserve):
+        //     Batched: FontAtlas(4 circles) -> SlotTex(6 imgs) -> RingTex(1 img) -> FontAtlas([-] badge)
+        //     = 4 DrawCmd batches (down from 9 -> -56%!).
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseStarCoinsMask = 0U;
+        snap.ReserveItemValid = true;
+        snap.ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
+        (void)ov.HandleInput(in, snap);
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cEmpty(1920.0F, 1080.0F);
+        ov.Draw(cEmpty, 50.1);
+        Require(cEmpty.DrawCmdBatches == 4U && cEmpty.DrawCmdTextures.size() == 4U &&
+                    cEmpty.DrawCmdTextures[0] == 0U && cEmpty.DrawCmdTextures[1] == kTexSlot &&
+                    cEmpty.DrawCmdTextures[2] == kTexRing && cEmpty.DrawCmdTextures[3] == 0U,
+                "Batched CourseHud (3 empty slots) must emit exactly 4 ImGui DrawCmd batches with [-] badge on top of ring");
+
+        // 2b. CourseHud (all 3 collected & PICA-lifted + populated Reserve):
+        //     Batched: RingTex(1 img) -> FontAtlas([-] badge) = 2 DrawCmd batches!
+        snap.CourseStarCoinsMask = 0x07U;
+        snap.CourseStarCoinsLiveMask = 0x07U;
+        snap.ReserveItemP1 = 1U; // Fire Flower
+        in.LowerMarkCount = 3U;
+        in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 25.0F, 99.0F, 65.0F, 139.0F};
+        in.LowerMarks[1] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 76.0F, 99.0F, 116.0F, 139.0F};
+        in.LowerMarks[2] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 127.0F, 99.0F, 167.0F, 139.0F};
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cFull(1920.0F, 1080.0F);
+        ov.Draw(cFull, 50.2);
+        Require(cFull.DrawCmdBatches == 2U && cFull.DrawCmdTextures[0] == kTexRing &&
+                    cFull.DrawCmdTextures[1] == 0U,
+                "Batched CourseHud (all lifted + populated Reserve) must emit exactly 2 DrawCmd batches");
+
+        // 2c. WorldMapPause (4 buttons, textured):
+        //     Batched: CardBg -> BtnLeft(x8) -> BtnCenter(x4) -> FontAtlas(Text x8) -> CursorCorner(x4)
+        //     = 5 DrawCmd batches (down from 18 -> -72%!).
+        Nsmb2UiGuestSnapshot wmPause{};
+        wmPause.Valid = true;
+        wmPause.Scene = Nsmb2SceneId::CourseSelect;
+        wmPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        wmPause.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        wmPause.CommonWindowLayoutType = 1U;
+        in.LowerMarkCount = 0U;
+        (void)ov.HandleInput(in, wmPause);
+        RecordingCanvas cWmPause(1920.0F, 1080.0F);
+        ov.Draw(cWmPause, 50.3);
+        Require(cWmPause.DrawCmdBatches == 5U && cWmPause.DrawCmdTextures.size() == 5U &&
+                    cWmPause.DrawCmdTextures[0] == kTexCardBg &&
+                    cWmPause.DrawCmdTextures[1] == kTexBtnLeft &&
+                    cWmPause.DrawCmdTextures[2] == kTexBtnCenter &&
+                    cWmPause.DrawCmdTextures[3] == 0U &&
+                    cWmPause.DrawCmdTextures[4] == kTexCursor &&
+                    cWmPause.Images == 17,
+                "Batched 4-button WorldMapPause must emit exactly 5 DrawCmd batches (down from 18) with exact Z-order");
+
+        // 2d. Native Course Pause Menu3 (Coin Rush, 3 buttons) in Japanese CJK:
+        //     Still strictly 5 DrawCmd batches even with 8-direction CJK text outlines!
+        ov.SetLanguageOverrideForTest("ja");
+        Nsmb2UiGuestSnapshot crPause{};
+        crPause.Valid = true;
+        crPause.Scene = Nsmb2SceneId::Course;
+        crPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        crPause.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        crPause.CommonWindowLayoutType = 1U;
+        (void)ov.HandleInput(in, crPause);
+        RecordingCanvas cCrPause(1920.0F, 1080.0F);
+        ov.Draw(cCrPause, 50.4);
+        Require(cCrPause.DrawCmdBatches == 5U && cCrPause.DrawCmdTextures[0] == kTexCardBg &&
+                    cCrPause.DrawCmdTextures[1] == kTexBtnLeft &&
+                    cCrPause.DrawCmdTextures[2] == kTexBtnCenter &&
+                    cCrPause.DrawCmdTextures[3] == 0U &&
+                    cCrPause.DrawCmdTextures[4] == kTexCursor,
+                "Batched Coin Rush Course Pause (CJK) must emit strictly 5 DrawCmd batches");
+
+        // 2e. WorldMapFullView dynamic pill sizing across long localized strings (Russian/German)
+        //     and Frame-0 invisible alpha<=0.02 touch guard on WorldMapPause.
+        ov.SetLanguageOverrideForTest("ru");
+        Nsmb2UiGuestSnapshot wmFull{};
+        wmFull.Valid = true;
+        wmFull.Scene = Nsmb2SceneId::CourseSelect;
+        wmFull.CourseSelectValid = true;
+        wmFull.UnlockedWorldsMask = 0x01FFU;
+        StarboardCtr::TitleOverlayInput mapIn{};
+        mapIn.Seconds = 51.0;
+        mapIn.Pressed = StarboardCtr::TitleOverlayButton::Minus;
+        (void)ov.HandleInput(mapIn, wmFull);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView, "Minus opens WorldMapFullView");
+        RecordingCanvas cMapRu(1920.0F, 1080.0F);
+        ov.Draw(cMapRu, 51.1);
+        Require(cMapRu.DrawCmdBatches == 1U && cMapRu.FillRectList.size() >= 5U &&
+                    cMapRu.FillRectList.back().W >= 360.0F * (1080.0F / 720.0F),
+                "WorldMapFullView must render in 1 FontAtlas DrawCmd and size hint pill for localized text");
+
+        // Invisible Frame-0 WorldMapPause (alpha=0.0) must ignore stray pointer taps!
+        wmPause.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        wmPause.CommonWindowAnimValid = true;
+        wmPause.CommonWindowScale = 0.80F;
+        wmPause.CommonWindowAlpha = 0.00F;
+        const auto lay1080 = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(1920.0F, 1080.0F);
+        StarboardCtr::TitleOverlayInput tapIn{};
+        tapIn.Seconds = 52.0;
+        tapIn.PointerDown = true;
+        tapIn.PointerX = (lay1080.ButtonRects[2].X + lay1080.ButtonRects[2].W * 0.5F) / 1920.0F;
+        tapIn.PointerY = (lay1080.ButtonRects[2].Y + lay1080.ButtonRects[2].H * 0.5F) / 1080.0F;
+        (void)ov.HandleInput(tapIn, wmPause);
+        Require(!ov.ConsumeCoopToggleRequested(),
+                "WorldMapPause Frame 0 (alpha<=0.02) must ignore stray pointer taps on invisible buttons");
+    }
+
+    // =========================================================================
+    // 3. Per-Frame Guest RAM Read Budget Audit (Target 3)
+    // =========================================================================
+    {
+        MockMemory fullMem;
+        // Map EVERY subsystem in MockMemory (simulating full live 3DS RAM during gameplay)
+        // to prove scene- & visibility-gating eliminates all idle reads!
+        constexpr uint32_t kPanelObj = 0x08C00000U;
+        constexpr uint32_t kPanelState = 0x08C00100U;
+        constexpr uint32_t kSaveMgr = 0x08C10000U;
+        constexpr uint32_t kSaveBuf = 0x08C20000U;
+        constexpr uint32_t kGd = 0x08C30000U;
+        constexpr uint32_t kCs = 0x08C40000U;
+        constexpr uint32_t kNet = 0x08C50000U;
+        constexpr uint32_t kScCourse = 0x08C60000U;
+        constexpr uint32_t kCourseInfo = 0x08C70000U;
+        constexpr uint32_t kDemo = 0x08C80000U;
+        constexpr uint32_t kWipeTop = 0x08C90000U;
+        constexpr uint32_t kWipeBot = 0x08CA0000U;
+        constexpr uint32_t kFader0 = 0x08CB0000U;
+        constexpr uint32_t kPauseMgr = 0x08CC0000U;
+        constexpr uint32_t kPauseTop = 0x08CD0000U;
+        constexpr uint32_t kGameInfo = 0x08CE0000U;
+
+        fullMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                        static_cast<uint16_t>(Nsmb2SceneId::Course));
+        fullMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrPrevId,
+                        static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        // Title panels + CommonWindowA + PauseTop all mapped and Hidden (StateIdEnd)
+        fullMem.Write32(kPanelObj + Nsmb2UiOffsets::kStateMgrCurrentState, kPanelState);
+        fullMem.Write32(kPanelState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdEnd);
+        fullMem.Write32(a.TitleModeSelectInstance, kPanelObj);
+        fullMem.Write32(a.PlayerSelectInstance, kPanelObj);
+        fullMem.Write32(a.MarioSelectInstance, kPanelObj);
+        fullMem.Write32(a.FileSelectInstance, kPanelObj);
+        fullMem.Write32(a.OptionInstance, kPanelObj);
+        fullMem.Write32(a.CommonWindowAInstance, kPanelObj);
+        fullMem.Write32(a.SaveMgrInstance, kSaveMgr);
+        fullMem.Write8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrActiveSlot, 0U);
+        fullMem.Write32(a.SaveBufferPtr, kSaveBuf);
+        fullMem.Write32(a.GameDataInstance, kGd);
+        fullMem.Write32(kGd + Nsmb2UiOffsets::kGameDataUnlockedWorlds, 0x03U);
+        fullMem.Write8(kGd + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0U);
+        fullMem.Write8(kGd + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07, 0x01U);
+        fullMem.Write32(a.CourseSelectInstance, kCs);
+        fullMem.Write32(a.NetGameMgrInstance, kNet);
+        fullMem.Write32(kNet + Nsmb2UiOffsets::kNetMgrStateOffset, 0U);
+        fullMem.Write32(a.ScCourseInstance, kScCourse);
+        fullMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 0U, 0U);
+        fullMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 1U, 0xFFU);
+        fullMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 2U, 0xFFU);
+        fullMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP1Off, 0U);
+        fullMem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP2Off, 9U);
+        fullMem.Write32(a.CourseInfoInstance, kCourseInfo);
+        fullMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoWorldOffset, 0U);
+        fullMem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoCourseOffset, 0U);
+        fullMem.Write32(a.OpeningDemoMgrInstance, kDemo);
+        fullMem.Write32(a.WipeMgrTopInstance, kWipeTop);
+        fullMem.Write32(a.WipeMgrBottomInstance, kWipeBot);
+        fullMem.Write32(kWipeTop + Nsmb2UiOffsets::kWipeMgrTopFaderOff, kFader0);
+        fullMem.Write32(kWipeTop + Nsmb2UiOffsets::kWipeMgrBottomFaderOff, kFader0);
+        fullMem.Write32(kWipeBot + Nsmb2UiOffsets::kWipeMgrTopFaderOff, kFader0);
+        fullMem.Write32(kWipeBot + Nsmb2UiOffsets::kWipeMgrBottomFaderOff, kFader0);
+        fullMem.Write8(kFader0 + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        fullMem.Write32(a.CoursePauseMgrInstance, kPauseMgr);
+        fullMem.Write32(kPauseMgr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kPauseTop);
+        fullMem.Write32(kPauseTop + Nsmb2UiOffsets::kStateMgrCurrentState, kPanelState);
+        fullMem.Write32(a.GameInfoInstance, kGameInfo);
+
+        fullMem.ResetReadOps();
+        const auto cSnap = ReadNsmb2UiGuestSnapshot(fullMem, a);
+        const uint64_t courseReads = fullMem.ReadOps;
+        std::printf("  [bench] ReadNsmb2UiGuestSnapshot(Course unpaused): %llu guest RAM reads\n",
+                    static_cast<unsigned long long>(courseReads));
+        Require(cSnap.Valid && cSnap.CourseStarCoinsValid && cSnap.ReserveItemValid &&
+                    cSnap.ReserveItemP1 == 0U && courseReads <= 36U,
+                "Scene-gated Course snapshot must decode all live fields in <= 36 guest RAM reads (down from ~75+)");
+
+        fullMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                        static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        fullMem.Write32(a.MapPauseMgrInstance, kPauseMgr);
+        fullMem.ResetReadOps();
+        const auto mSnap = ReadNsmb2UiGuestSnapshot(fullMem, a);
+        const uint64_t mapReads = fullMem.ReadOps;
+        std::printf("  [bench] ReadNsmb2UiGuestSnapshot(CourseSelect unpaused): %llu guest RAM reads\n",
+                    static_cast<unsigned long long>(mapReads));
+        Require(mSnap.Valid && mSnap.CourseSelectValid && mapReads <= 36U,
+                "Scene-gated CourseSelect snapshot must decode World Map state in <= 36 guest RAM reads");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2380,6 +2784,7 @@ int main() {
     TestOverlayModesAndRendering();
     TestOpeningCutsceneSkip();
     TestAuditStep1Fixes();
+    TestReserveBrightnessBatchingAndCpuAudit();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

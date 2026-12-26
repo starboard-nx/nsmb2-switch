@@ -49,6 +49,11 @@ std::atomic<bool>& P1CoursePaused() noexcept {
     return paused;
 }
 
+std::atomic<bool>& HostUiHoldingInput() noexcept {
+    static std::atomic<bool> holding{false};
+    return holding;
+}
+
 bool ReadNsmb2P1ZrHeld(void*) noexcept {
     return P1ZrHeld().load(std::memory_order_acquire);
 }
@@ -338,6 +343,13 @@ Nsmb2CoopHooks& CoopHooks() noexcept;
     if (!connected) {
         return out;
     }
+    // Suppress P2 gameplay buttons/sticks while the Starboard Settings menu or
+    // another host modal holds input (including P2's L3+R3 / B release hold
+    // right after closing Settings), while preserving Connected=true so Luigi
+    // never triggers a false disconnect-bubble!
+    if (HostUiHoldingInput().load(std::memory_order_acquire)) {
+        return out;
+    }
 
     StarboardCtr::HdRumble::SetPlayer2NpadSlot(1U);
     HidNpadJoyHoldType holdType = HidNpadJoyHoldType_Vertical;
@@ -514,6 +526,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     P1ZrHeld().store(zrHeld, std::memory_order_release);
     P1ZlHeld().store(zlHeld, std::memory_order_release);
     P1CoursePaused().store(coursePaused, std::memory_order_release);
+    HostUiHoldingInput().store(input.SettingsMenuOpen || input.Blocked, std::memory_order_release);
     return res;
 }
 
@@ -537,6 +550,7 @@ void Nsmb2OverlayShutdown() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
 }
 
@@ -624,7 +638,11 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
              snap.PlayerSelectState == Nsmb2PanelLifecycle::Active)) {
             coop.NotifyTitleModeSelectVisible();
         }
-        (void)TryLiftNsmb2PauseBanner(memory, kNsmb2UiAddrsEurV0, snap);
+        // Only inspect/lift PauseTop_00 N_Pause_00 when PauseTop_00 is actually
+        // visible (saves 5 guest RAM reads on every unpaused gameplay/map frame).
+        if (IsPanelVisible(snap.CoursePauseTopState)) {
+            (void)TryLiftNsmb2PauseBanner(memory, kNsmb2UiAddrsEurV0, snap);
+        }
         PublishNsmb2UiGuestSnapshot(snap);
     }
     auto mem = memory;
@@ -643,6 +661,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    HostUiHoldingInput().store(false, std::memory_order_release);
 }
 
 void Nsmb2CheatsNoteStateRestored() noexcept {
@@ -654,6 +673,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -671,6 +691,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
 }
@@ -723,7 +744,7 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
         CoopHooks().SetEnabled(valueIndex == 1);
         SyncNsmb2CoopExtraPorts();
     } else if (key == "coop_player_collision") {
-        // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "Vanilla" (default).
+        // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "On" (default vanilla NSMB collision).
         CoopHooks().SetPlayerCollisionEnabled(valueIndex != 0);
     }
 }

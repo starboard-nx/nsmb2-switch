@@ -42,6 +42,9 @@ void Require(bool cond, const char* msg) {
 // Byte-addressable guest memory mock respecting .text/.rodata write protection.
 struct FakeGuestMemory {
     std::unordered_map<uint32_t, uint8_t> Bytes;
+    mutable uint64_t ReadOps = 0U;
+
+    void ResetReadOps() const noexcept { ReadOps = 0U; }
 
     void MapRange(uint32_t base, size_t size, uint8_t fill = 0U) {
         for (size_t i = 0U; i < size; ++i) {
@@ -75,6 +78,7 @@ struct FakeGuestMemory {
     }
 
     [[nodiscard]] bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+        ++ReadOps;
         const auto it = Bytes.find(addr);
         if (it == Bytes.end()) {
             return false;
@@ -86,27 +90,32 @@ struct FakeGuestMemory {
     }
 
     [[nodiscard]] bool Read16(uint32_t addr, uint16_t* out) const noexcept {
-        uint8_t b0 = 0U, b1 = 0U;
-        if (!Read8(addr, &b0) || !Read8(addr + 1U, &b1)) {
+        ++ReadOps;
+        const auto i0 = Bytes.find(addr);
+        const auto i1 = Bytes.find(addr + 1U);
+        if (i0 == Bytes.end() || i1 == Bytes.end()) {
             return false;
         }
         if (out != nullptr) {
-            *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+            *out = static_cast<uint16_t>(i0->second | (static_cast<uint16_t>(i1->second) << 8U));
         }
         return true;
     }
 
     [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
-        uint8_t b0 = 0U, b1 = 0U, b2 = 0U, b3 = 0U;
-        if (!Read8(addr + 0U, &b0) || !Read8(addr + 1U, &b1) ||
-            !Read8(addr + 2U, &b2) || !Read8(addr + 3U, &b3)) {
+        ++ReadOps;
+        const auto i0 = Bytes.find(addr + 0U);
+        const auto i1 = Bytes.find(addr + 1U);
+        const auto i2 = Bytes.find(addr + 2U);
+        const auto i3 = Bytes.find(addr + 3U);
+        if (i0 == Bytes.end() || i1 == Bytes.end() || i2 == Bytes.end() || i3 == Bytes.end()) {
             return false;
         }
         if (out != nullptr) {
-            *out = static_cast<uint32_t>(b0) |
-                   (static_cast<uint32_t>(b1) << 8U) |
-                   (static_cast<uint32_t>(b2) << 16U) |
-                   (static_cast<uint32_t>(b3) << 24U);
+            *out = static_cast<uint32_t>(i0->second) |
+                   (static_cast<uint32_t>(i1->second) << 8U) |
+                   (static_cast<uint32_t>(i2->second) << 16U) |
+                   (static_cast<uint32_t>(i3->second) << 24U);
         }
         return true;
     }
@@ -309,9 +318,12 @@ void TestEndToEndCoopHooks() {
                 titleHooks.Settings.Rows[1].Options.size() == 2U &&
                 titleHooks.Settings.Rows[1].Options[0].Name == "Off" &&
                 titleHooks.Settings.Rows[1].Options[0].FileValue == "0" &&
-                titleHooks.Settings.Rows[1].Options[1].Name == "Vanilla" &&
+                titleHooks.Settings.Rows[1].Options[1].Name == "On" &&
                 !titleHooks.Settings.Rows[1].Options[1].FileValue.has_value(),
-            "NSMB2 Settings provider must expose coop_enabled + coop_player_collision (default Vanilla, Off=0)");
+            "NSMB2 Settings provider must expose coop_enabled + coop_player_collision (On/Off, default On, Off=0)");
+    Require(titleHooks.Settings.Rows[1].Description.find("vanilla") != std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Description.find("Wonder") != std::string_view::npos,
+            "Player collision footer description must explain vanilla NSMB bumping vs Super Mario Bros. Wonder pass-through");
     Require(titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
                 titleHooks.Settings.Rows[1].Description.find('&') == std::string_view::npos,
             "Player collision label and description must contain zero ampersands");
@@ -1202,7 +1214,7 @@ void TestEndToEndCoopHooks() {
                     nextPc == kAddr.PlayerBodyCollideOrigPc,
                 "Wonder mode must preserve P2 popping P1 Co-op Bubble when mBubbleMask bit 0 set");
 
-        // Toggle back to Vanilla (1): reverts all .rodata & live callbacks cleanly!
+        // Toggle back to On (1): reverts all .rodata & live callbacks cleanly!
         coop.SetPlayerCollisionEnabled(true);
         Require(coop.Update(mem) && !coop.GetStats().PlayerCollisionHookPatched &&
                     mem.GetU32(kAddr.PlayerBodyCollideSlot) == kAddr.PlayerBodyCollideOrigPc &&
@@ -1210,7 +1222,28 @@ void TestEndToEndCoopHooks() {
                     mem.GetU32(kAddr.PlayerBubbleCollideSlot) == kAddr.PlayerBubbleCollideOrigPc &&
                     mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) == kAddr.PlayerBodyCollideOrigPc &&
                     mem.GetU32(kP2Obj + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff) == kAddr.PlayerAttackCollideOrigPc,
-                "Restoring Vanilla (1) must revert all .rodata and live player collision callbacks");
+                "Restoring On (1) must revert all .rodata and live player collision callbacks");
+
+        // 3l. Steady-state CPU / RAM-read audit:
+        //     - Once immutable slots are patched and PlayerCollision == On (default),
+        //       subsequent Update() calls must perform ZERO guest RAM reads (no repeated
+        //       PlayerMgr / ActivePhysics scans or redundant vtable reads!).
+        //     - On idle 1P Solo Course frames (ZR=0, ZL=0), OnMidFramePre must skip all
+        //       5 SyncedPadP1 reads (<= 2 reads: WipeMgrTopPtr + SceneMgrCurrentId!).
+        mem.ResetReadOps();
+        Require(!coop.Update(mem) && mem.ReadOps == 0U,
+                "Steady-state CoopHooks::Update() in default On collision mode must do 0 guest RAM reads");
+
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mockP1Zr = false;
+        mockP1Zl = false;
+        mockP1Paused = false;
+        regs[0] = kWipeTopAddr;
+        mem.ResetReadOps();
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == kAddr.WipeMgrCalcOrigPc && mem.ReadOps <= 2U,
+                "Idle 1P Solo OnMidFramePre in Course must skip SyncedPadP1 reads (<= 2 guest RAM reads)");
     }
 }
 
