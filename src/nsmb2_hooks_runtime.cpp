@@ -393,6 +393,11 @@ std::atomic<bool>& TitleAttractSkipPending() noexcept {
     return pending;
 }
 
+std::atomic<int32_t>& PendingPauseButtonId() noexcept {
+    static std::atomic<int32_t> buttonId{-1};
+    return buttonId;
+}
+
 StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     StarboardCtr::CutsceneSkipStatus status{};
     status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
@@ -466,6 +471,10 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     if (NsmbudOverlay().ConsumeTitleAttractSkipRequested()) {
         TitleAttractSkipPending().store(true, std::memory_order_release);
     }
+    if (const int32_t pauseBtnId = NsmbudOverlay().ConsumePendingPauseButtonId();
+        pauseBtnId >= 0) {
+        PendingPauseButtonId().store(pauseBtnId, std::memory_order_release);
+    }
     if (NsmbudOverlay().ConsumeCoopToggleRequested()) {
         const auto toggle = CoopHooks().ToggleWorldMapCoop(
             snap.Valid && snap.NetCoopActive,
@@ -523,6 +532,7 @@ void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
+    PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -587,6 +597,19 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
             }
         }
         const auto snap = ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0);
+        if (const int32_t pauseBtnId = PendingPauseButtonId().load(std::memory_order_acquire);
+            pauseBtnId >= 0) {
+            if (!snap.Valid || snap.Scene != Nsmb2SceneId::CourseSelect ||
+                snap.CommonWindowLayoutType > 2U ||
+                snap.CommonWindowState == Nsmb2PanelLifecycle::Hidden ||
+                snap.CommonWindowState == Nsmb2PanelLifecycle::Closing) {
+                PendingPauseButtonId().store(-1, std::memory_order_release);
+            } else if (snap.CommonWindowState == Nsmb2PanelLifecycle::Active) {
+                if (TryConfirmNsmb2CommonWindowButton(memory, kNsmb2UiAddrsEurV0, pauseBtnId)) {
+                    PendingPauseButtonId().store(-1, std::memory_order_release);
+                }
+            }
+        }
         if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
             OpeningSkipPending().store(false, std::memory_order_release);
         }
@@ -615,6 +638,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
+    PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -625,6 +649,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
+    PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -641,6 +666,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
+    PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);

@@ -189,11 +189,30 @@ inline constexpr uint32_t kOptionControlsType = 0x0EA8U;
 inline constexpr uint32_t kOptionSpotPass = 0x0EA9U;
 inline constexpr uint32_t kOptionCursor = 0x0EACU;
 
+inline constexpr uint32_t kCommonWindowNullPane = 0x0190U;    // nw::lyt::Pane* N_CommonW_00 (verified 0x00366180 + 0x50CEAC)
+inline constexpr uint32_t kCommonWindowBtnArray = 0x0794U;    // Button[7], stride 0x1CC (verified 0x00367328)
+inline constexpr uint32_t kCommonWindowBtnStride = 0x01CCU;
+inline constexpr uint32_t kCommonWindowBtnCount = 7U;
 inline constexpr uint32_t kCommonWindowBtnGroup = 0x1428U;
 inline constexpr uint32_t kCommonWindowLayoutType = 0x1608U;
 inline constexpr uint32_t kCommonWindowStyle = 0x1609U;
 inline constexpr uint32_t kCommonWindowVisibleFlag = 0x160AU;
 inline constexpr uint32_t kCommonWindowWaitSpinner = 0x160BU;
+
+// ButtonGroup direct state offsets (verified 0x003662A8, 0x0038A59C, 0x0038A6C0, 0x0038AE1C):
+//   +0x1CC: Button* mSelectedButton ([btn + 0x3C] -> button ID: 6=Continue, 8=Save/QuickSave, 10=Quit)
+//   +0x1D4: Button* mFocusButton
+//   +0x1DC: uint32_t mFlags (bit 1 = 0x02 Decided)
+inline constexpr uint32_t kButtonGroupFocusPtr = 0x1D4U;
+inline constexpr uint32_t kButtonGroupFlagsOff = 0x1DCU;
+inline constexpr uint32_t kButtonGroupFlagDecided = 0x02U;
+inline constexpr int32_t kCommonWindowBtnIdContinue = 6;
+inline constexpr int32_t kCommonWindowBtnIdSave = 8;
+inline constexpr int32_t kCommonWindowBtnIdQuit = 10;
+
+// Verified 0x00497728 (GameData::isBowserCleared): [GameData + 0x31A] & 0x0D != 0 unlocks Save vs Quick Save.
+inline constexpr uint32_t kGameDataBowserClearFlags = 0x031AU;
+inline constexpr uint8_t kGameDataBowserClearMask = 0x0DU;
 
 // CourseSelect_00 offsets (verified at 0x00360878..0x00360908):
 //   +0x01E0: 88-entry nw::lyt::Pane* array; [pane + 0xB7] & 1 = IsVisible.
@@ -272,12 +291,20 @@ inline constexpr uint8_t kFaderStateOpen = 3U;
 
 // CoursePauseMgr / MapPauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
 // PauseTop_00 + 0x148 -> nw::lyt::Pane* N_Pause_00 (verified 0x0034C4D4).
-// nw::lyt::Pane + 0x2C -> mTranslate.y (verified Pane::CalculateMtx 0x00190C70 & 0x00190D38).
+// nw::lyt::Pane offsets (verified Pane::CalculateMtx 0x00190B2C, 0x00190C70, 0x00190D5C):
+//   +0x2C: float mTranslate.y
+//   +0x40: float mScale.x, +0x44: float mScale.y
+//   +0xB4: uint8_t mAlpha, +0xB5: uint8_t mGlbAlpha
+// Lifting N_Pause_00 by +68.0F (0x42880000) centers [PAUSE + gap + 0.50H Pause Card]
+// optically dead-center (~49% H) at both 720p and 1080p!
 inline constexpr uint32_t kCoursePauseMgrTopOff = 0x40U;
 inline constexpr uint32_t kPauseTopNullPaneArrayOff = 0x148U;
 inline constexpr uint32_t kLytPaneTranslateYOff = 0x2CU;
-inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42700000U;    // +60.0F (above CommonWindowA)
-inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42700000U; // +60.0F (above CommonWindowA)
+inline constexpr uint32_t kLytPaneScaleXOff = 0x40U;
+inline constexpr uint32_t kLytPaneScaleYOff = 0x44U;
+inline constexpr uint32_t kLytPaneAlphaOff = 0xB4U;
+inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42880000U;    // +68.0F (centered with 0.50H card)
+inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42880000U; // +68.0F (centered with 0.50H card)
 
 // GameInfo reserve-item slots (9 = empty / none).
 inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;
@@ -317,6 +344,12 @@ struct Nsmb2UiGuestSnapshot {
     uint8_t CommonWindowLayoutType = 0U;
     int8_t CommonWindowStyle = 0;
     bool CommonWindowWaitSpinner = false;
+    // Live N_CommonW_00 animation transform for zero-delay bleed-free Pause scaling/fade.
+    bool CommonWindowAnimValid = false;
+    float CommonWindowScale = 1.0F;
+    float CommonWindowAlpha = 1.0F;
+    // True once Bowser (W6-Castle) has been cleared so World Map Pause shows "Save" vs "Quick Save".
+    bool SaveUnlocked = false;
 
     uint8_t ActiveSaveSlot = 0U;
     std::array<Nsmb2SaveSlotSummary, 3> SaveSlots{};
@@ -631,6 +664,20 @@ template <typename Memory>
         if (memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowWaitSpinner, &spinner)) {
             snap.CommonWindowWaitSpinner = spinner != 0U;
         }
+        uint32_t cwNullPanePtr = 0U;
+        uint32_t scaleXBits = 0U;
+        uint8_t paneAlpha = 255U;
+        if (memory.Read32(cwPtr + Nsmb2UiOffsets::kCommonWindowNullPane, &cwNullPanePtr) &&
+            ui_detail::IsValidGuestPtr(cwNullPanePtr) &&
+            memory.Read32(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneScaleXOff, &scaleXBits) &&
+            memory.Read8(cwNullPanePtr + Nsmb2UiOffsets::kLytPaneAlphaOff, &paneAlpha)) {
+            const float sx = std::bit_cast<float>(scaleXBits);
+            if (std::isfinite(sx) && sx >= 0.05F && sx <= 1.50F) {
+                snap.CommonWindowAnimValid = true;
+                snap.CommonWindowScale = sx;
+                snap.CommonWindowAlpha = static_cast<float>(paneAlpha) * (1.0F / 255.0F);
+            }
+        }
     }
 
     // SaveData summaries for File 1 / 2 / 3
@@ -678,11 +725,16 @@ template <typename Memory>
     uint32_t gdPtr = 0U;
     uint32_t unlockedBits = 0U;
     if (addrs.GameDataInstance != 0U &&
-        memory.Read32(addrs.GameDataInstance, &gdPtr) && ui_detail::IsValidGuestPtr(gdPtr) &&
-        memory.Read32(gdPtr + Nsmb2UiOffsets::kGameDataUnlockedWorlds, &unlockedBits)) {
-        const uint16_t mask = static_cast<uint16_t>(unlockedBits & 0x01FFU);
-        snap.CourseSelectValid = true;
-        snap.UnlockedWorldsMask = (mask != 0U) ? mask : 0x0001U;
+        memory.Read32(addrs.GameDataInstance, &gdPtr) && ui_detail::IsValidGuestPtr(gdPtr)) {
+        if (memory.Read32(gdPtr + Nsmb2UiOffsets::kGameDataUnlockedWorlds, &unlockedBits)) {
+            const uint16_t mask = static_cast<uint16_t>(unlockedBits & 0x01FFU);
+            snap.CourseSelectValid = true;
+            snap.UnlockedWorldsMask = (mask != 0U) ? mask : 0x0001U;
+        }
+        uint8_t bowserFlags = 0U;
+        if (memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataBowserClearFlags, &bowserFlags)) {
+            snap.SaveUnlocked = (bowserFlags & Nsmb2UiOffsets::kGameDataBowserClearMask) != 0U;
+        }
     }
     uint32_t csPtr = 0U;
     if (addrs.CourseSelectInstance != 0U &&
@@ -921,9 +973,9 @@ template <typename Memory>
     return snap;
 }
 
-// Safely lifts PauseTop_00's N_Pause_00 ("PAUSE" graphic) upward by +48.0
+// Safely lifts PauseTop_00's N_Pause_00 ("PAUSE" graphic) upward by +68.0
 // native units on both ScCourse and ScCourseSelect so the native yellow PAUSE
-// banner sits cleanly above the dead-centered single-screen Pause button card
+// banner sits cleanly centered above the unified single-screen Pause button card
 // (PauseTop_00 animations only touch scaleX/scaleY, never mTranslate.y).
 template <typename Memory>
 inline bool TryLiftNsmb2PauseBanner(
@@ -960,6 +1012,64 @@ inline bool TryLiftNsmb2PauseBanner(
         ? Nsmb2UiOffsets::kCoursePauseBannerLiftYBits
         : Nsmb2UiOffsets::kMapPauseBannerLiftYBits;
     return memory.Write32(pausePanePtr + Nsmb2UiOffsets::kLytPaneTranslateYOff, liftYBits);
+}
+
+// Directly selects and confirms a CommonWindowA menu button (Continue=6,
+// Quick Save/Save=8, Quit=10) via guest ButtonGroup state with ZERO timed
+// synthetic button presses. Verified from CommonWindowA::getDecidedButton
+// (0x003662A8) and MapPauseMenu::execute (0x0037EA00..0x0037EAD0):
+//   - Scans CommonWindowA->mButtons[0..6] (cw + 0x794, stride 0x1CC) for exact
+//     [btn + 0x3C] == targetButtonId.
+//   - Requires CommonWindowA to be Active (so CommonWindowA::close() at
+//     0x00366FF8 transitions cleanly when Continue is chosen).
+//   - Sets mSelectedButton, mFocusButton, and mFlags |= kButtonGroupFlagDecided.
+template <typename Memory>
+[[nodiscard]] inline bool TryConfirmNsmb2CommonWindowButton(
+    const Memory& memory, const Nsmb2UiAddressTable& addrs,
+    int32_t targetButtonId) noexcept {
+    if (!addrs.Supported || addrs.CommonWindowAInstance == 0U ||
+        (targetButtonId != Nsmb2UiOffsets::kCommonWindowBtnIdContinue &&
+         targetButtonId != Nsmb2UiOffsets::kCommonWindowBtnIdSave &&
+         targetButtonId != Nsmb2UiOffsets::kCommonWindowBtnIdQuit)) {
+        return false;
+    }
+    uint32_t cwPtr = 0U;
+    if (!memory.Read32(addrs.CommonWindowAInstance, &cwPtr) ||
+        !ui_detail::IsValidGuestPtr(cwPtr)) {
+        return false;
+    }
+    if (ui_detail::ReadPanelLifecycle(memory, cwPtr, addrs) != Nsmb2PanelLifecycle::Active) {
+        return false;
+    }
+    uint8_t ltype = 0xFFU;
+    if (!memory.Read8(cwPtr + Nsmb2UiOffsets::kCommonWindowLayoutType, &ltype) || ltype > 2U) {
+        return false;
+    }
+    uint32_t matchedBtnAddr = 0U;
+    for (uint32_t i = 0U; i < Nsmb2UiOffsets::kCommonWindowBtnCount; ++i) {
+        const uint32_t btnAddr =
+            cwPtr + Nsmb2UiOffsets::kCommonWindowBtnArray + i * Nsmb2UiOffsets::kCommonWindowBtnStride;
+        uint32_t rawId = 0xFFFFFFFFU;
+        if (memory.Read32(btnAddr + Nsmb2UiOffsets::kButtonIdOffset, &rawId) &&
+            static_cast<int32_t>(rawId) == targetButtonId) {
+            matchedBtnAddr = btnAddr;
+            break;
+        }
+    }
+    if (matchedBtnAddr == 0U) {
+        return false;
+    }
+    const uint32_t btnGroup = cwPtr + Nsmb2UiOffsets::kCommonWindowBtnGroup;
+    uint32_t flags = 0U;
+    if (!memory.Read32(btnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff, &flags)) {
+        return false;
+    }
+    if (!memory.Write32(btnGroup + Nsmb2UiOffsets::kButtonGroupSelectedPtr, matchedBtnAddr) ||
+        !memory.Write32(btnGroup + Nsmb2UiOffsets::kButtonGroupFocusPtr, matchedBtnAddr)) {
+        return false;
+    }
+    return memory.Write32(btnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff,
+                          flags | Nsmb2UiOffsets::kButtonGroupFlagDecided);
 }
 
 // Safely transitions ScOpeningDemo into NSMB2's own native end-of-cutscene

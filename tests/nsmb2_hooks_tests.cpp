@@ -422,8 +422,12 @@ void TestProfileAndLayoutBounds() {
             "profile should register 3 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin)");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
-    Require(profile.LowerAutoModeRules[0].EnterStreak == 6U,
-            "Rule 0 blank-screen suppression must bridge 4-frame TitleModeSelect -> FileSelect gap");
+    Require(profile.LowerAutoModeRules[0].EnterStreak >= 20U,
+            "Rule 0 blank-screen suppression must bridge ~15-frame Title sub-panel transitions without blinking");
+    Require(profile.LowerAutoModeRules[4].ExitStreak >= 30U &&
+                profile.LowerAutoModeRules[5].ExitStreak >= 30U &&
+                profile.LowerAutoModeRules[5].MinTexturedDraws == 14U,
+            "Rule 4 & Rule 5 must bridge the 4..13 / <=3 draw transition without flashing WaitParts_00");
     Require(profile.LowerAutoModeRules[2].EnterStreak <= profile.LowerAutoModeRules[5].EnterStreak &&
                 profile.LowerAutoModeRules[2].EnterStreak == 2U &&
                 profile.LowerAutoModeRules[5].EnterStreak >= 4U,
@@ -1499,6 +1503,188 @@ void TestDynamicAtlasCoinSubTileRules() {
             "SARC missing BG_tex/coin.ctpk must gracefully return 0 rules");
 }
 
+void TestTitleSubPanelZeroBlinkAndBootPrewarm() {
+    StarboardTitle::RegisterTitleHooks();
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    const auto profile = hooks.SelectProfile(0x000400000007AF00ULL);
+
+    // Exact host mirror of CtrWidescreenFilter::UpdateLowerClassifiers state machine.
+    struct ClassifierSim {
+        const CtrTitleProfile& Profile;
+        int Active = -1;
+        std::array<uint8_t, 8U> EnterStreaks{};
+        std::array<uint8_t, 8U> ExitStreaks{};
+
+        int Step(uint32_t draws, uint8_t matchedHudMask, uint8_t probeHits) noexcept {
+            int rawWinner = -1;
+            for (uint8_t i = 0U; i < Profile.LowerAutoModeRuleCount; ++i) {
+                const auto& rule = Profile.LowerAutoModeRules[i];
+                const bool needsProbe = rule.HasProbeRect() || rule.RequiredTextureWidth != 0U ||
+                                        rule.RequiredTextureHeight != 0U;
+                const bool probeOk = !needsProbe || ((probeHits & static_cast<uint8_t>(1U << i)) != 0U);
+                const bool hudOk = (!rule.RequireNoLowerHudMatch || (matchedHudMask == 0U)) &&
+                                   (!rule.RequireLowerHudMatch || (matchedHudMask != 0U));
+                const bool countOk = draws >= rule.MinTexturedDraws && draws <= rule.MaxTexturedDraws;
+                if (rule.Valid() && probeOk && hudOk && countOk) {
+                    rawWinner = static_cast<int>(i);
+                    break;
+                }
+            }
+            for (uint8_t i = 0U; i < Profile.LowerAutoModeRuleCount; ++i) {
+                if (static_cast<int>(i) == rawWinner) {
+                    if (EnterStreaks[i] < 255U) {
+                        ++EnterStreaks[i];
+                    }
+                    ExitStreaks[i] = 0U;
+                } else {
+                    EnterStreaks[i] = 0U;
+                    if (static_cast<int>(i) == Active && ExitStreaks[i] < 255U) {
+                        ++ExitStreaks[i];
+                    }
+                }
+            }
+            if (Active >= 0 && Active < static_cast<int>(Profile.LowerAutoModeRuleCount)) {
+                const auto& activeRule = Profile.LowerAutoModeRules[static_cast<size_t>(Active)];
+                const bool fastHudExit =
+                    (activeRule.RequireNoLowerHudMatch && matchedHudMask != 0U) ||
+                    (activeRule.RequireLowerHudMatch && matchedHudMask == 0U && draws > 0U);
+                const uint8_t exitNeed = fastHudExit ? 1U : std::max<uint8_t>(1U, activeRule.ExitStreak);
+                if (ExitStreaks[static_cast<size_t>(Active)] >= exitNeed) {
+                    ExitStreaks[static_cast<size_t>(Active)] = 0U;
+                    Active = -1;
+                }
+            }
+            if (rawWinner >= 0 && rawWinner != Active) {
+                const uint8_t enterNeed =
+                    std::max<uint8_t>(1U, Profile.LowerAutoModeRules[static_cast<size_t>(rawWinner)].EnterStreak);
+                if (EnterStreaks[static_cast<size_t>(rawWinner)] >= enterNeed) {
+                    if (Active >= 0) {
+                        ExitStreaks[static_cast<size_t>(Active)] = 0U;
+                    }
+                    Active = rawWinner;
+                }
+            }
+            return Active;
+        }
+    };
+
+    // 1. Pressing Options / Solo Play / Co-op Play: 16 (Rule 4) -> 8 (x3) -> 2 (x15) -> 8 (x3) -> 16 (Rule 5).
+    //    MUST stay in AutoModal (Rule 4 or Rule 5) on EVERY SINGLE FRAME (zero blink / zero dropout!).
+    {
+        ClassifierSim sim{profile};
+        for (int i = 0; i < 3; ++i) {
+            sim.Step(16U, 0U, (1U << 4U));
+        }
+        Require(sim.Active == 4, "TitleModeSelect starts active in Rule 4 (titleMenu AutoModal)");
+        bool anyDrop = false;
+        for (int i = 0; i < 3; ++i) {
+            const int st = sim.Step(8U, 0U, 0U);
+            anyDrop = anyDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 15; ++i) {
+            const int st = sim.Step(2U, 0U, 0U);
+            anyDrop = anyDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const int st = sim.Step(8U, 0U, 0U);
+            anyDrop = anyDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const int st = sim.Step(16U, 0U, 0U);
+            anyDrop = anyDrop || (st != 4 && st != 5);
+        }
+        Require(!anyDrop && sim.Active == 5,
+                "TitleModeSelect -> Option/FileSelect (16 -> 8 -> 2x15 -> 8 -> 16) must hand off with ZERO blink");
+
+        // Return Option/FileSelect -> TitleModeSelect (Rule 5 -> 8 -> 2x15 -> 8 -> Rule 4): ZERO blink!
+        bool anyReturnDrop = false;
+        for (int i = 0; i < 3; ++i) {
+            const int st = sim.Step(8U, 0U, 0U);
+            anyReturnDrop = anyReturnDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 15; ++i) {
+            const int st = sim.Step(2U, 0U, 0U);
+            anyReturnDrop = anyReturnDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const int st = sim.Step(8U, 0U, 0U);
+            anyReturnDrop = anyReturnDrop || (st != 4 && st != 5);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const int st = sim.Step(16U, 0U, (1U << 4U));
+            anyReturnDrop = anyReturnDrop || (st != 4 && st != 5);
+        }
+        Require(!anyReturnDrop && sim.Active == 4,
+                "Option/FileSelect -> TitleModeSelect return must hand off with ZERO blink");
+
+        // Gameplay HUD arrival (matchedHudMask != 0) still exits AutoModal on Frame 1 (fastHudExit)!
+        Require(sim.Step(10U, 0x01U, 0U) == -1,
+                "Gameplay Lower HUD arrival must exit Title AutoModal immediately in 1 frame");
+    }
+
+    // 2. Sustained blank screen (>= 24 frames of <= 3 draws) still activates Rule 0 SuppressOverlay!
+    {
+        ClassifierSim sim{profile};
+        for (int i = 0; i < 3; ++i) {
+            sim.Step(16U, 0U, (1U << 4U));
+        }
+        Require(sim.Active == 4, "Start in Rule 4 before sustained blank");
+        for (int i = 0; i < 24; ++i) {
+            sim.Step(2U, 0U, 0U);
+        }
+        Require(sim.Active == 0, "Sustained 24-frame blank screen must activate Rule 0 SuppressOverlay");
+    }
+
+    // 3. Cold-boot CommonWindowA (2 -> 8x2 -> 20 probe2 x2): Rule 2 wins cleanly with ZERO Rule 5 flash!
+    {
+        ClassifierSim sim{profile};
+        sim.Step(2U, 0U, 0U);
+        Require(sim.Step(8U, 0U, 0U) == -1 && sim.Step(8U, 0U, 0U) == -1,
+                "2 frames of 8-draw scale-in must NOT flash Rule 5 before Rule 2 enters");
+        sim.Step(20U, 0U, (1U << 2U));
+        Require(sim.Step(20U, 0U, (1U << 2U)) == 2,
+                "Rule 2 (0.56H CommonWindowA) must win cleanly on cold boot");
+    }
+
+    // 4. BootPrewarmTextures verification: blocking Title UI ("(C) 2012 Nintendo", Title logos)
+    //    + non-blocking Title 3D & World 1 Map UI/3D seeds within runtime caps (<=64 blocking, <=160 total).
+    Require(!hooks.BootPrewarmTextures.empty() && hooks.BootPrewarmTextures.size() == 160U,
+            "NSMB2 must register all 160 verified boot prewarm texture seeds");
+    size_t blockingCount = 0U;
+    size_t nonBlockingCount = 0U;
+    bool sawCopyright = false;
+    bool sawTitleLogo = false;
+    bool sawWorldMapUi = false;
+    bool sawWorld1Terrain = false;
+    std::unordered_set<uint64_t> seenHashes;
+    for (const auto& seed : hooks.BootPrewarmTextures) {
+        Require(seenHashes.insert(seed.Hash).second, "BootPrewarmTextures hashes must be unique");
+        Require(!seed.UseNewHash, "NSMB2 HD pack prewarm seeds must use legacy tex1 hashes");
+        if (seed.Blocking) {
+            Require(nonBlockingCount == 0U, "All blocking prewarm seeds must precede non-blocking seeds");
+            ++blockingCount;
+        } else {
+            ++nonBlockingCount;
+        }
+        if (seed.Hash == 0xE6E63DA976107EBDULL && seed.UiTexture && seed.Blocking) {
+            sawCopyright = true;
+        }
+        if (seed.Hash == 0x2B161046AC4FCD7EULL && seed.UiTexture && seed.Blocking) {
+            sawTitleLogo = true;
+        }
+        if (seed.Hash == 0xE620E1106EC73ACBULL && seed.UiTexture && !seed.Blocking) {
+            sawWorldMapUi = true;
+        }
+        if (seed.Hash == 0x1E5B356F2C0ACC88ULL && !seed.UiTexture && !seed.Blocking) {
+            sawWorld1Terrain = true;
+        }
+    }
+    Require(blockingCount == 59U && blockingCount <= 64U && nonBlockingCount == 101U,
+            "NSMB2 BootPrewarmTextures must have 59 blocking UI seeds (<=64) and 101 non-blocking seeds");
+    Require(sawCopyright && sawTitleLogo && sawWorldMapUi && sawWorld1Terrain,
+            "BootPrewarmTextures must include ft_Copylight_00, Title logo (blocking) and World Map UI + CS_W1 3D (non-blocking)");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1523,6 +1709,7 @@ int main() {
     TestGraphicsDefaultsAndMigration();
     TestDynamicAtlasCoinSubTileRules();
     TestStarCoinSlotsOverlayAndDecoders();
+    TestTitleSubPanelZeroBlinkAndBootPrewarm();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);

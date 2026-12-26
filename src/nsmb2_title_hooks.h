@@ -52,9 +52,10 @@ inline constexpr Sm3dl::Renderer::UiOverlayLayoutSpec kNsmb2TitleMenuLayout = {
 
 // Original 3DS Pause menu (CommonWindowA_00 cropped inside W_Fuchi_00):
 // DimAlphaScale = 0.0F because native PauseTop_00 already draws the dim scrim
-// on the upper screen; VerticalBias = 0.72F sits right under the lifted PAUSE banner.
+// on the upper screen; 0.50H + VerticalBias = 0.69F sits optically dead-center
+// beneath the lifted PAUSE banner (+68.0F) at both 720p and 1080p.
 inline constexpr Sm3dl::Renderer::UiOverlayLayoutSpec kNsmb2PauseMenuLayout = {
-    Sm3dl::Renderer::UiOverlayAnchor::Center, 0.48F, 0.025F, 0.020F, 0.00F, true, 0.72F, 0.0F};
+    Sm3dl::Renderer::UiOverlayAnchor::Center, 0.50F, 0.025F, 0.020F, 0.00F, true, 0.69F, 0.0F};
 
 // Other original 3DS interactive bottom menus (File Select / Options / Shop /
 // Coin Rush Mii Select): matched to 0.42F height with kNsmb2TitleMenuLayout so
@@ -804,18 +805,19 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // LOWER-SCREEN AUTO-MODE CLASSIFIER RULES (ACTIVE FROM FRAME 1!)
     // =========================================================================
 
-    // Rule 0: Suppress blank / striped / black-fade bottom screens with
-    // EnterStreak = 6U to bridge the 4-frame blank gap between TitleModeSelect
-    // closing and FileSelect opening (preventing Co-op Play blink). OpeningDemo,
-    // Boot, CourseIn, and Title attract cutscenes are suppressed on Frame 1 by
-    // Nsmb2OverlayMode::CutsceneClean.
+    // Rule 0: Suppress sustained blank / striped / black-fade bottom screens.
+    // EnterStreak = 24U (0.40s) bridges the ~10-15 frame blank dip during active
+    // TitleModeSelect <-> Option <-> FileSelect sub-panel transitions so pressing
+    // Solo Play / Co-op Play / Options never blinks the lower card out! OpeningDemo,
+    // Boot, CourseIn, StartUp Hidden/Opening, and Title attract cutscenes are
+    // suppressed immediately on Frame 1 by Nsmb2OverlayMode::CutsceneClean.
     {
         CtrTitleProfile::LowerScreenAutoModeRule suppress{};
         suppress.Action = LowerScreenAutoAction::SuppressOverlay;
         suppress.MinTexturedDraws = 0U;
         suppress.MaxTexturedDraws = 3U;
         suppress.RequireNoLowerHudMatch = true;
-        suppress.EnterStreak = 6U;
+        suppress.EnterStreak = 24U;
         suppress.ExitStreak = 2U;
         p.AddLowerAutoModeRule(suppress);
     }
@@ -893,6 +895,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Rule 4: Original 3DS Title Mode Select (NumberSelect_00: Solo Play /
     // Co-op Play / Options) -> bright undimmed 16:9 Title Screen!
+    // ExitStreak = 32U holds the active Title card rock-solid across the ~10-20
+    // frame 4..13 / <=3 draw dip while transitioning into Option / FileSelect
+    // until Rule 5 (EnterStreak = 4U) hands off seamlessly (fastHudExit still
+    // drops in 1 frame on gameplay HUD, and CutsceneClean cuts in 1 frame on wipes).
     {
         CtrTitleProfile::LowerScreenAutoModeRule titleMenu{};
         titleMenu.Action = LowerScreenAutoAction::AutoModal;
@@ -909,14 +915,16 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         titleMenu.RequiredTextureHeight = 64U;
         titleMenu.ModalLayout = kNsmb2TitleMenuLayout;
         titleMenu.EnterStreak = 2U;
-        titleMenu.ExitStreak = 2U;
+        titleMenu.ExitStreak = 32U;
         p.AddLowerAutoModeRule(titleMenu);
     }
 
     // Rule 5: Other original 3DS interactive menus (FileSelect_00, Option_00,
     // MarioSelect_00, Shop, Coin Rush) -> bright undimmed lower card below logo.
-    // EnterStreak=4U > Rule 2 (2U) so CommonWindowA scale-in/scale-out frames on
-    // cold boot never flash uncropped 0.42H before Rule 2 takes over!
+    // Keeps MinTexturedDraws = 14U so loading spinners (WaitParts_00 = 10 draws)
+    // and partial cold-boot frames never false-flash AutoModal, while
+    // ExitStreak = 32U + Rule 4 ExitStreak = 32U + Rule 0 EnterStreak = 24U
+    // bridge the entire 4..13 / <=3 draw sub-panel transition with ZERO blink!
     {
         CtrTitleProfile::LowerScreenAutoModeRule modal{};
         modal.Action = LowerScreenAutoAction::AutoModal;
@@ -925,12 +933,216 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         modal.RequireNoLowerHudMatch = true;
         modal.ModalLayout = kNsmb2InteractiveMenuLayout;
         modal.EnterStreak = 4U;
-        modal.ExitStreak = 2U;
+        modal.ExitStreak = 32U;
         p.AddLowerAutoModeRule(modal);
     }
 
     return p;
 }
+
+// Verified EUR RomFS legacy Azahar texture-pack boot prewarm seeds:
+//   - Entries 0..58 (59 blocking UI seeds <= 64 cap): Title "(C) 2012 Nintendo"
+//     (ft_Copylight_00.bclim), 3D Title Logos (Demo + Map_obj), NumberSelect,
+//     CommonWindowA, FileSelect, Option, BgGrassland -> razor-sharp HD on Frame 0!
+//   - Entries 59..159 (101 non-blocking seeds, total 160 <= 160 cap): Title 3D
+//     backdrop, World Map & Course HUD UI, and World 1 Map 3D terrain/objects ->
+//     decoded asynchronously in the background to crush the post-cutscene World 1
+//     Map arrival hitch (tex_new=41) with 0 ms boot penalty!
+inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160U> kNsmb2BootPrewarmTextures{{
+    // --- 59 Blocking Title / Boot UI seeds (UiTexture=true, Blocking=true) ---
+    {0xE9E3B858C9BA40A0ULL, false, 8U, 8U, 7U, true, true},     // TitleTop/ft_CommonBase_00.bclim
+    {0xE6E63DA976107EBDULL, false, 128U, 32U, 9U, true, true}, // TitleTop/ft_Copylight_00.bclim
+    {0x222D7DF6D1CD9EE6ULL, false, 8U, 8U, 9U, true, true},    // TitleTop/ht_WindowContent_01.bclim
+    {0x0EF6FE288A26224AULL, false, 32U, 32U, 13U, true, true}, // TitleTop/os_TotalCoin32_00.bclim
+    {0x11B18744C4CF070EULL, false, 176U, 32U, 13U, true, true},// TitleTop/os_TotalCoinBase_00.bclim
+    {0x2B161046AC4FCD7EULL, false, 512U, 256U, 13U, true, true},// Demo/title_logo:title_logo_A
+    {0x3050B767E67E99A3ULL, false, 512U, 256U, 13U, true, true},// Demo/title_logo:title_logo_A_front
+    {0xD2E9AB5B1CF95281ULL, false, 512U, 256U, 13U, true, true},// Demo/title_logo:title_logo_B
+    {0x9ECA6C4F29A86186ULL, false, 512U, 256U, 13U, true, true},// Map_obj/title_logo:title_logo_A
+    {0x6E95AE96C118742CULL, false, 512U, 256U, 13U, true, true},// Map_obj/title_logo:title_logo_A_front
+    {0xAA7897B121D95B5FULL, false, 512U, 256U, 13U, true, true},// Map_obj/title_logo:title_logo_B
+    {0x137418ECCA553ECEULL, false, 16U, 16U, 8U, true, true},  // NumberSelect/ft_WaitCircle_00.bclim
+    {0x663E1919A59DCCF4ULL, false, 32U, 64U, 10U, true, true}, // NumberSelect/ht_ButtonParts1Left_00.bclim
+    {0xB15215008381B8F3ULL, false, 32U, 64U, 10U, true, true}, // NumberSelect/ht_ButtonParts1Right_00.bclim
+    {0x1FC2E3CE6950CCE2ULL, false, 4U, 64U, 10U, true, true},  // NumberSelect/ht_ButtonParts2Center_00.bclim
+    {0xB465FB5F9C1A03D2ULL, false, 80U, 80U, 4U, true, true},  // NumberSelect/ht_MarioLuigiSideL_00.bclim
+    {0x831A41DD086416ABULL, false, 64U, 80U, 4U, true, true},  // NumberSelect/ht_MarioSideL_00.bclim
+    {0x4937F49F2932A07AULL, false, 19U, 26U, 13U, true, true}, // NumberSelect/ht_SelectWindowB_00.bclim
+    {0x8EEA6912F016A033ULL, false, 19U, 26U, 13U, true, true}, // NumberSelect/ht_SelectWindowT_00.bclim
+    {0x5815BFFB6F3A758DULL, false, 8U, 8U, 8U, true, true},    // NumberSelect/ht_SquareMask_00.bclim
+    {0x6DED6C5E76B32FB7ULL, false, 8U, 8U, 9U, true, true},    // NumberSelect/os_CoinRushSelectCursor_02.bclim
+    {0xA67C5B775B5F4318ULL, false, 4U, 64U, 10U, true, true},  // NumberSelect/tr_ButtonParts2Center_00.bclim
+    {0xD61574DF55716A11ULL, false, 33U, 64U, 10U, true, true}, // NumberSelect/tr_ButtonParts2Left_00.bclim
+    {0x5CF0E6FBFF245AFFULL, false, 32U, 32U, 4U, true, true},  // NumberSelect/tr_CoinIconEtc1A4_00.bclim
+    {0x6C164CB353307CA4ULL, false, 32U, 32U, 8U, true, true},  // NumberSelect/tr_CoinIconEtc1A4_01.bclim
+    {0x3B8129498F0E2264ULL, false, 4U, 48U, 8U, true, true},   // NumberSelect/tr_CoinTitleBtnCS_00.bclim
+    {0x16053B3D5B1681B2ULL, false, 4U, 48U, 13U, true, true},  // NumberSelect/tr_CoinTitleBtnC_00.bclim
+    {0x53F72583B412D63FULL, false, 20U, 48U, 8U, true, true},  // NumberSelect/tr_CoinTitleBtnLS_00.bclim
+    {0x63E3140E4140EE9EULL, false, 20U, 48U, 13U, true, true}, // NumberSelect/tr_CoinTitleBtnL_00.bclim
+    {0xC9882F842750E610ULL, false, 16U, 16U, 8U, true, true},  // NumberSelect/tr_EnvLight_00.bclim
+    {0xD5E97A2006921042ULL, false, 8U, 64U, 9U, true, true},   // NumberSelect/tt_PanelACenter_00.bclim
+    {0xCA9B2010F584A56EULL, false, 16U, 64U, 9U, true, true},  // NumberSelect/tt_PanelALeft_00.bclim
+    {0xE52D8D01F28A43E9ULL, false, 32U, 52U, 4U, true, true},  // CommonWindowA/ht_BalloonL_00.bclim
+    {0x9208745BDE6FAC5BULL, false, 16U, 16U, 9U, true, true},  // CommonWindowA/os_CoinRushSelectCursor_01.bclim
+    {0xD8E3BCB86663F5C2ULL, false, 2U, 128U, 10U, true, true}, // CommonWindowA/tt_BGGra_00.bclim
+    {0xE9A30B2C75BE6855ULL, false, 32U, 32U, 9U, true, true},  // CommonWindowA/tt_CommonBtn_Lt_Sha_01.bclim
+    {0x7CF5C2FF1FD53BB2ULL, false, 32U, 32U, 10U, true, true}, // CommonWindowA/tt_CommonW2_LD_01.bclim
+    {0x2CB9D1A105FF0EC1ULL, false, 32U, 32U, 10U, true, true}, // CommonWindowA/tt_CommonW2_LU_01.bclim
+    {0xB48E3539A29F8AF7ULL, false, 8U, 64U, 9U, true, true},   // CommonWindowA/tt_PanelARight_00.bclim
+    {0x506AEB2EE6CE1052ULL, false, 8U, 64U, 10U, true, true},  // CommonWindowA/tt_WhiteButtonB_C_00.bclim
+    {0xA8AF4B3503A4D098ULL, false, 32U, 64U, 10U, true, true}, // CommonWindowA/tt_WhiteButtonB_L_00.bclim
+    {0x949D68742046DBBBULL, false, 8U, 8U, 9U, true, true},    // CommonWindowA/tt_WindowPatternB_8_00.bclim
+    {0x8BF5D782D2CA9D5AULL, false, 40U, 40U, 9U, true, true},  // CommonWindowA/tt_YajirushiB_00.bclim
+    {0x6B43A420A04E9FC2ULL, false, 32U, 32U, 4U, true, true},  // FileSelect/ht_Balloon32_00.bclim
+    {0xF0C78759DC6CB684ULL, false, 32U, 32U, 13U, true, true}, // FileSelect/tr_ABtn_00.bclim
+    {0x5FFA6FF5C703382CULL, false, 32U, 32U, 13U, true, true}, // FileSelect/tr_ABtn_01.bclim
+    {0x98A2A4ED8494146EULL, false, 4U, 4U, 13U, true, true},   // FileSelect/tr_FileBaseC_00.bclim
+    {0xABC09331C302C38FULL, false, 16U, 16U, 8U, true, true},  // FileSelect/tr_FileTypeMiniS_00.bclim
+    {0xAF64B3EA8A0BC691ULL, false, 40U, 43U, 4U, true, true},  // FileSelect/tt_MarioA_00.bclim
+    {0xCA18E308C6CA562FULL, false, 16U, 16U, 4U, true, true},  // FileSelect/tt_Star16_00.bclim
+    {0x20CCA5EA1F35DABCULL, false, 16U, 16U, 9U, true, true},  // FileSelect/tt_WindowPatternA_16_00.bclim
+    {0x0AB000376CC72C33ULL, false, 64U, 64U, 9U, true, true},  // Option/ht_ControlBase_00.bclim
+    {0xA6B7F4A177A22800ULL, false, 8U, 64U, 9U, true, true},   // Option/ht_ControlBase_01.bclim
+    {0x87A7A19A0343A88CULL, false, 8U, 8U, 9U, true, true},    // Option/ht_ControlBase_02.bclim
+    {0x2A87D5D0D37604BCULL, false, 8U, 32U, 10U, true, true},  // Option/ht_TypeBase_00.bclim
+    {0x7856CC45C0CA3BA9ULL, false, 4U, 4U, 10U, true, true},   // Option/tr_ButtonParts2C_00.bclim
+    {0x0F59B0CE74112262ULL, false, 32U, 32U, 10U, true, true}, // Option/tr_ButtonParts2LB_00.bclim
+    {0x93774D602A8BEB25ULL, false, 32U, 32U, 10U, true, true}, // Option/tr_ButtonParts2LT_00.bclim
+    {0x3B57D7AB4F91F05EULL, false, 256U, 256U, 8U, true, true},// BgGrassland/ht_BgItemPattern256_00.bclim
+    // --- 17 Non-blocking Title / Intro 3D seeds ---
+    {0xA0247206E3F32C72ULL, false, 128U, 32U, 13U, false, false}, // dv_Nohara:cloud1
+    {0xA3B4769C414C6F8FULL, false, 128U, 32U, 0U, false, false},  // dv_Nohara:cloud1Volume3D
+    {0xE4925EACBDF0D616ULL, false, 128U, 64U, 13U, false, false}, // dv_Nohara:cloud2
+    {0xD398C7C2E015BE61ULL, false, 128U, 64U, 13U, false, false}, // dv_Nohara:cloud2Volume3D
+    {0xC72CF83F67B3C269ULL, false, 512U, 256U, 13U, false, false},// dv_Nohara:ground1
+    {0xECE564931EB62BBAULL, false, 512U, 256U, 13U, false, false},// dv_Nohara:ground1Volume3D
+    {0xEFC9B469393D5D5AULL, false, 256U, 128U, 13U, false, false},// dv_Nohara:mountain1
+    {0x5C3F385E1780B937ULL, false, 256U, 128U, 13U, false, false},// dv_Nohara:mountain1Volume3D
+    {0xC2AE8CDD79D0C3DBULL, false, 256U, 256U, 13U, false, false},// coin_tower:coin_mounttain_set
+    {0xB5AFEF5667E2A2C5ULL, false, 32U, 16U, 12U, false, false},  // coin_tower:coin_tower
+    {0x128FC3FF051F002DULL, false, 32U, 16U, 12U, false, false},  // coin_tower:coin_tower_highlight
+    {0x0A291CBA09409B62ULL, false, 64U, 32U, 13U, false, false},  // Demo_obj_castle_terrace:dm_Flag01
+    {0x10AA4D417C262085ULL, false, 256U, 512U, 3U, false, false}, // Demo_obj_castle_terrace:dm_PeachCastle01
+    {0x4C8737DD8A26D8CAULL, false, 128U, 512U, 12U, false, false},// Demo_obj_castle_terrace:dm_PeachCastle02
+    {0xBC74E2E2A07E411FULL, false, 64U, 256U, 12U, false, false}, // Demo_obj_castle_terrace:dm_PeachCastle03
+    {0x8A3172A0A52F7747ULL, false, 128U, 64U, 13U, false, false}, // Demo_obj_nohara_jimen:Alpha
+    {0xE4879C1769818CF9ULL, false, 128U, 64U, 12U, false, false}, // Demo_obj_nohara_jimen:base
+    // --- 55 Non-blocking World Map & Course HUD UI seeds ---
+    {0x1540073AED0B52E5ULL, false, 32U, 64U, 9U, true, false},   // CourseSelect/ht_CourseSelectIconBoxB_01
+    {0xDD028D83AA45AEB1ULL, false, 4U, 90U, 13U, true, false},   // CourseSelect/tr_MapBaceC_00
+    {0x5048F9DA4B7FC306ULL, false, 32U, 90U, 13U, true, false},  // CourseSelect/tr_MapBace_00
+    {0xEEC6B9DAEB971AB7ULL, false, 64U, 64U, 8U, true, false},   // CourseSelect/tr_StarMarkBg_00
+    {0x03C3F5CC77AB0A47ULL, false, 32U, 64U, 10U, true, false},  // CourseSelect/tt_CourseSelectIconBoxB_00
+    {0xC8CA88ED89EA9680ULL, false, 32U, 32U, 13U, true, false},  // CourseSelect/tt_LuijiB_00
+    {0x66F1561DE1D7A667ULL, false, 32U, 64U, 9U, true, false},   // CourseSelect/tt_MaruIconAnaB_00
+    {0xE4F39E39E37DC4C9ULL, false, 128U, 32U, 9U, true, false},  // CourseSelect/tt_MaruIconBox2_00
+    {0x73BDA3E22F71E9D1ULL, false, 32U, 64U, 9U, true, false},   // CourseSelect/tt_MaruIconShadowB_00
+    {0xC1CA1F00E4B41CCBULL, false, 16U, 16U, 9U, true, false},   // CourseSelect/tt_SelectWindowF_00
+    {0xE620E1106EC73ACBULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World01_00
+    {0xE902249CA126EED4ULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World02_00
+    {0x5A4FA52266CC81B2ULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World03_00
+    {0x4AFC0B48DB1DC042ULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World04_00
+    {0xA122DAFF96A3AB0FULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World05_00
+    {0xEF700402646F5B88ULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_World06_00
+    {0xBD97420237005D12ULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_WorldFlower_00
+    {0x391AAF6DFE88CC2BULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_WorldKinoko_00
+    {0x31E522770432EE2CULL, false, 128U, 32U, 12U, true, false}, // CourseSelect/tt_WorldStar_00
+    {0x7B41EA6F6D130305ULL, false, 16U, 16U, 9U, true, false},   // CourseSelectParts/ft_CourseBaseCircle_00
+    {0xCF4D97A5D33AF448ULL, false, 16U, 16U, 9U, true, false},   // CourseSelectParts/ft_CourseBaseSquare_00
+    {0x6B50A23B47BFD974ULL, false, 16U, 16U, 13U, true, false},  // CourseSelectParts/ft_CourseIconCastle_00
+    {0x999C26AE0A79CB96ULL, false, 16U, 16U, 13U, true, false},  // CourseSelectParts/ft_CourseIconKoopa_00
+    {0xB69AB1E97E5E5C7BULL, false, 16U, 16U, 4U, true, false},   // CourseSelectParts/ft_CourseIconLuigi_00
+    {0xFCAD89995B69E6BAULL, false, 16U, 16U, 4U, true, false},   // CourseSelectParts/ft_CourseIconMario_00
+    {0x2BDD993A6700B2E0ULL, false, 16U, 16U, 13U, true, false},  // CourseSelectParts/ft_CourseIconTower_00
+    {0x0AB23EED392FAB05ULL, false, 32U, 32U, 8U, true, false},   // MapSceneTop/ft_BestCoinBase_00
+    {0x905D3CD9FCD07C56ULL, false, 32U, 32U, 13U, true, false},  // MapSceneTop/ft_MoonCoinGet_00
+    {0x4135CB16555A784CULL, false, 32U, 32U, 13U, true, false},  // MapSceneTop/ft_MoonCoinGet_01
+    {0x462C4C70C1341167ULL, false, 32U, 32U, 13U, true, false},  // MapSceneTop/ft_StarCoinGet_00
+    {0xE4D667D82868DA26ULL, false, 32U, 32U, 13U, true, false},  // MapSceneTop/ft_StarCoinGet_01
+    {0x9062351EA1CD78FCULL, false, 32U, 32U, 9U, true, false},   // MapSceneTop/ft_StarCoinNo_00
+    {0x6EAC87DED8D89594ULL, false, 40U, 40U, 9U, true, false},   // MapSceneTop/ft_StockItemBase_00
+    {0xE62AE095D18FD88AULL, false, 64U, 116U, 9U, true, false},  // MapCursorTop/ft_YajirushiL_00
+    {0x05C421A2F0A97C0AULL, false, 64U, 116U, 9U, true, false},  // MapCursorTop/ft_YajirushiR_00
+    {0x22C35C47FEED16E2ULL, false, 64U, 48U, 10U, true, false},  // TotalCoin/ht_CoinMesWindow_00
+    {0x6ECA15151C46816EULL, false, 16U, 48U, 10U, true, false},  // TotalCoin/ht_CoinMesWindow_01
+    {0x839D5D4C17E6FBCDULL, false, 174U, 38U, 8U, true, false},  // TotalCoin/ht_TotalCoinLight_00
+    {0xBB3A82284C71BB1AULL, false, 32U, 32U, 9U, true, false},   // PlaySceneTop/ft_CoinX2_00
+    {0xA39CA11600C29421ULL, false, 32U, 32U, 13U, true, false},  // PlaySceneTop/ft_TailMeterP_00
+    {0xFA4C15708FECA1A7ULL, false, 16U, 16U, 9U, true, false},   // PlaySceneTop/ft_TailMeterTriangle_00
+    {0x69D97DB14D60E077ULL, false, 64U, 64U, 4U, true, false},   // StockIcon/ft_Star_00
+    {0xCB0F2F5CE4FD726FULL, false, 32U, 32U, 10U, true, false},  // StockIcon/ht_ItemWindowLD_00
+    {0x6BFDA503397861EAULL, false, 32U, 32U, 10U, true, false},  // StockIcon/ht_ItemWindowLD_01
+    {0x58674CF99307E8DCULL, false, 32U, 32U, 10U, true, false},  // StockIcon/ht_ItemWindowLT_00
+    {0x12137901D3278079ULL, false, 32U, 32U, 10U, true, false},  // StockIcon/ht_ItemWindowLT_01
+    {0xDBA588AC21E5C6B4ULL, false, 64U, 64U, 4U, true, false},   // StockIcon/tt_FireFlower_00
+    {0x57870C5516F1607CULL, false, 64U, 64U, 13U, true, false},  // StockIcon/tt_GoldenFlower_00
+    {0x11CF4D0360BDE0C6ULL, false, 64U, 64U, 4U, true, false},   // StockIcon/tt_Kinoko_00
+    {0x2F634EAE5BFAC642ULL, false, 64U, 64U, 4U, true, false},   // StockIcon/tt_Konoha_00
+    {0xBCE8AE39BD7339C3ULL, false, 64U, 64U, 4U, true, false},   // StockIcon/tt_MameKinoko_00
+    {0x871F4225BE3BAD30ULL, false, 64U, 64U, 9U, true, false},   // StockIcon/tt_StockW_LU_00
+    {0x8BC9EDFD590CC822ULL, false, 40U, 40U, 4U, true, false},   // StarCoin_00/km_MoonCoin40_00
+    {0x07292AF0EF6CF9B5ULL, false, 40U, 40U, 4U, true, false},   // StarCoin_00/km_StarCoin40_00
+    {0x8ED99A3E06926546ULL, false, 64U, 64U, 9U, true, false},   // StarCoin_00/tt_StarCoinLight_00
+    // --- 29 Non-blocking World 1 Map 3D terrain & core map objects ---
+    {0xDF07D12F797D88C0ULL, false, 128U, 128U, 12U, false, false},// CS_W1:CometDust
+    {0x99D0622C4177C78FULL, false, 16U, 16U, 13U, false, false},  // CS_W1:courseOBJ
+    {0x6B7A7714C6DFD3A5ULL, false, 64U, 128U, 13U, false, false}, // CS_W1:W1RoadUra
+    {0x21E05BAA9AC2F50CULL, false, 256U, 64U, 13U, false, false}, // CS_W1:W1_Background
+    {0xC716B98C281CC97AULL, false, 16U, 16U, 13U, false, false},  // CS_W1:W1_Cloud
+    {0x4DFEBF8A0FA37C3DULL, false, 128U, 32U, 13U, false, false}, // CS_W1:W1_Cloud02
+    {0x92E6954271B0F7C1ULL, false, 8U, 8U, 13U, false, false},    // CS_W1:W1_dummy
+    {0xCAFC3FEA4654D93FULL, false, 128U, 64U, 13U, false, false}, // CS_W1:W1_Flower
+    {0x991CB3C8691C1B1FULL, false, 64U, 128U, 12U, false, false}, // CS_W1:W1_Gake01
+    {0x1E5B356F2C0ACC88ULL, false, 64U, 64U, 12U, false, false},  // CS_W1:W1_Grass01
+    {0xEB526CA487BDEB16ULL, false, 128U, 64U, 13U, false, false}, // CS_W1:W1_Grass01Edge
+    {0x6FBD9633CF157FF8ULL, false, 32U, 16U, 13U, false, false},  // CS_W1:W1_Grass01Edge_back
+    {0xF849810BD90D3DE0ULL, false, 256U, 128U, 12U, false, false},// CS_W1:W1_Kinoko01
+    {0x9D1396B64CF3456CULL, false, 256U, 128U, 12U, false, false},// CS_W1:W1_Mountain02
+    {0x5CCD1741E5B78F7EULL, false, 64U, 32U, 12U, false, false},  // CS_W1:W1_Mountain_back
+    {0x1BF80B141AE7CC48ULL, false, 64U, 128U, 13U, false, false}, // CS_W1:W1_Road
+    {0x797CF4900D50A193ULL, false, 32U, 32U, 12U, false, false},  // CS_W1:W1_Saku01
+    {0x24C7724BEDB44DE5ULL, false, 64U, 64U, 12U, false, false},  // CS_W1:W1_Sand01
+    {0x73B72C94B6621A90ULL, false, 32U, 64U, 13U, false, false},  // CS_W1:W1_Tree01
+    {0x08BF567C3B334A9BULL, false, 64U, 32U, 13U, false, false},  // CS_W1:W1_WaterEdge01
+    {0x0DC29D9989923D95ULL, false, 32U, 128U, 12U, false, false}, // CS_W1:W2Sky
+    {0xCAD51E1C60D3C080ULL, false, 16U, 16U, 12U, false, false},  // CS_W1:water_nm01_WaterSpc001
+    {0x51DF63186B024637ULL, false, 32U, 32U, 12U, false, false},  // cobCourse:CO_CourseColor
+    {0x7E5CF977F54CD6ECULL, false, 32U, 16U, 12U, false, false},  // cobCourse:texCourseRim
+    {0x5DB0663E4667FB9DULL, false, 32U, 128U, 12U, false, false}, // cobCastle:Castle01
+    {0xDA9BCD097D5B0E6EULL, false, 32U, 64U, 12U, false, false},  // cobTower:Tower01
+    {0x5060A3485D79257CULL, false, 64U, 256U, 12U, false, false}, // cobPeachCastle:PeachCastle
+    {0x10CD286A1D242379ULL, false, 64U, 64U, 12U, false, false},  // cobDokan:obj_dokan.0
+    {0x7035E96610D5FBD8ULL, false, 64U, 64U, 13U, false, false},  // cobShadow:shadow
+}};
+
+[[nodiscard]] constexpr bool ValidateNsmb2BootPrewarmTextures() noexcept {
+    size_t blockingCount = 0U;
+    bool sawNonBlocking = false;
+    for (size_t i = 0U; i < kNsmb2BootPrewarmTextures.size(); ++i) {
+        const auto& s = kNsmb2BootPrewarmTextures[i];
+        if (s.Hash == 0ULL || s.Width == 0U || s.Height == 0U || s.NativeFormat > 13U) {
+            return false;
+        }
+        if (s.Blocking) {
+            if (sawNonBlocking) {
+                return false;
+            }
+            ++blockingCount;
+        } else {
+            sawNonBlocking = true;
+        }
+        for (size_t j = 0U; j < i; ++j) {
+            if (kNsmb2BootPrewarmTextures[j].Hash == s.Hash &&
+                kNsmb2BootPrewarmTextures[j].UseNewHash == s.UseNewHash) {
+                return false;
+            }
+        }
+    }
+    return blockingCount <= 64U && kNsmb2BootPrewarmTextures.size() <= 160U;
+}
+
+static_assert(ValidateNsmb2BootPrewarmTextures(),
+              "kNsmb2BootPrewarmTextures must be valid, unique, blocking-first (<=64), and <=160 total");
 
 inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1U> kNsmb2DefaultConfigFiles{{
     {"fxaa", "0\n"},
@@ -1020,6 +1232,7 @@ inline void RegisterTitleHooks() noexcept {
     h.DspHaptics = kNsmb2DspHaptics;
     h.IsGameplayHapticsSuppressed = &IsNsmb2GameplayHapticsSuppressed;
     h.DspMusicWaveHashes = kNsmb2DspMusicWaveHashes;
+    h.BootPrewarmTextures = kNsmb2BootPrewarmTextures;
 
     h.Settings = MakeNsmb2SettingsProvider();
     h.Cheats = MakeNsmb2CheatsProvider();
