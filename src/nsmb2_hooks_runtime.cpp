@@ -650,6 +650,7 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
     std::fprintf(stderr,
                  "NSMB2_COOP_HOOKS enabled=%d support=%u region=%.*s root_hook=%d wipe_hook=%d "
                  "title_match_hook=%d title_mode_hook=%d course_pause_hook=%d "
+                 "cam_dyn=%d cam_hooks=%d/%d "
                  "player_collision=%d collision_hook=%d "
                  "npad_players=%u unreadable_checks=%u\n",
                  s.Enabled ? 1 : 0,
@@ -660,6 +661,9 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
                  s.TitleMatchPatched ? 1 : 0,
                  s.TitleModePatched ? 1 : 0,
                  s.CoursePausePatched ? 1 : 0,
+                 coop.DynamicCameraEnabled() ? 1 : 0,
+                 s.CourseSceneExecPatched ? 1 : 0,
+                 s.PlayerObjExecPatched ? 1 : 0,
                  coop.PlayerCollisionEnabled() ? 1 : 0,
                  s.PlayerCollisionHookPatched ? 1 : 0,
                  StarboardCtr::CoopSupportedNpadPlayers(coop.WantExtraPorts()),
@@ -836,6 +840,9 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
     if (key == "coop_enabled") {
         CoopHooks().SetEnabled(valueIndex == 1);
         SyncNsmb2CoopExtraPorts();
+    } else if (key == "coop_camera") {
+        // Option 0 = "Classic" ("0", vanilla 3DS leader-follow), Option 1 = "Dynamic" (default NSMB U Deluxe-style midpoint + zone-clamped zoom-out).
+        CoopHooks().SetDynamicCameraEnabled(valueIndex != 0);
     } else if (key == "coop_player_collision") {
         // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "On" (default vanilla NSMB collision).
         CoopHooks().SetPlayerCollisionEnabled(valueIndex != 0);

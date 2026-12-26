@@ -36,7 +36,7 @@ inline constexpr uint32_t kEurBssStart    = 0x00603000U;
 inline constexpr uint32_t kEurBssEnd      = 0x006C1EB4U;
 
 inline constexpr size_t kNsmb2CoopCoreSignatureCount  = 29U;
-inline constexpr size_t kNsmb2CoopExtraSignatureCount = 18U;
+inline constexpr size_t kNsmb2CoopExtraSignatureCount = 20U;
 inline constexpr size_t kNsmb2CoopSignatureCount =
     kNsmb2CoopCoreSignatureCount + kNsmb2CoopExtraSignatureCount;
 
@@ -57,6 +57,8 @@ inline constexpr uint32_t kCoopTitleModeFinishPc          = 0xFFFF026CU;
 inline constexpr uint32_t kCoopCoursePauseMainBeginPc     = 0xFFFF0270U;
 inline constexpr uint32_t kCoopCoursePauseMainBeginPostPc = 0xFFFF0274U;
 inline constexpr uint32_t kCoopCoursePauseMainBeginDonePc = 0xFFFF0278U;
+inline constexpr uint32_t kCoopCamCourseExecPc            = 0xFFFF027CU;
+inline constexpr uint32_t kCoopCamPlayerExecPc            = 0xFFFF0280U;
 
 // NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A; verified
 // identical across all 10 worldwide ActorProfileId tables).
@@ -213,6 +215,67 @@ struct Nsmb2CoopOffsets {
     // switching MapPlayer between solo_enter and coop_enter mid-event.
     static constexpr uint32_t kWorldMapMgrCurrentEvent = 0x1CU; // uint32_t
     static constexpr uint32_t kWorldMapEventIdle       = 39U;
+
+    // AreaTask camera/state fields (*[AreaTaskPtr], verified across all 10 builds)
+    static constexpr uint32_t kAreaTaskFixedZoomFlag   = 0x34U; // uint8_t (1 = boss / fixed-zoom room)
+    static constexpr uint32_t kAreaTaskState           = 0x35U; // uint8_t (0=play, 1=pause, 2=event, 3=closing)
+
+    // StageCamera / CourseCamera (*[StageCameraPtr], size 0x3A0, verified across all 10 builds)
+    static constexpr uint32_t kStageCamZoom            = 0x14U; // float (1.0 = 320x192)
+    static constexpr uint32_t kStageCamPrevZoom        = 0x18U; // float
+    static constexpr uint32_t kStageCamZoneBounds      = 0x1CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamEffectiveBounds = 0x2CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamRect            = 0x3CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamPrevRect        = 0x4CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamInnerRect       = 0x5CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamDerivedWidth    = 0x6CU; // float
+    static constexpr uint32_t kStageCamDerivedHeight   = 0x70U; // float
+    static constexpr uint32_t kStageCamDerivedLeft     = 0x74U; // float
+    static constexpr uint32_t kStageCamDerivedCenterX  = 0x78U; // float
+    static constexpr uint32_t kStageCamDerivedRight    = 0x7CU; // float
+    static constexpr uint32_t kStageCamDerivedTop      = 0x80U; // float
+    static constexpr uint32_t kStageCamDerivedCenterY  = 0x84U; // float
+    static constexpr uint32_t kStageCamDerivedBottom   = 0x88U; // float
+    static constexpr uint32_t kStageCamScreenRect      = 0x8CU; // float[4] {L, -T, R, -B}
+    static constexpr uint32_t kStageCamPrevScreenRect  = 0x9CU; // float[4] {L, -T, R, -B}
+    static constexpr uint32_t kStageCamZoneSettingsPtr = 0xC4U; // ZoneCameraSettings*
+    static constexpr uint32_t kStageCamAutoScrollPtr   = 0xD0U; // AutoScrollCtrl*
+    static constexpr uint32_t kStageCamOverrideOff     = 0xD8U; // embedded CameraOverride
+    static constexpr uint32_t kStageCamActive          = 0x109U; // uint8_t (0 = inactive/frozen)
+
+    // ZoneCameraSettings (*[StageCamera + 0xC4])
+    static constexpr uint32_t kZoneSettingsMaxZoom     = 0x10U; // float
+    static constexpr uint32_t kZoneSettingsTransFrames = 0x18U; // uint32_t (>1 = zone transition)
+    static constexpr uint32_t kZoneSettingsScrollState = 0x1CU; // uint8_t (nonzero = goal/intro/mega)
+    static constexpr uint32_t kZoneSettingsGoalCtrlPtr = 0x20U; // GoalZoomCtrl*
+    static constexpr uint32_t kGoalZoomCtrlState       = 0x04U; // uint32_t (nonzero = goal/boss zoom)
+
+    // AutoScrollCtrl (*[StageCamera + 0xD0])
+    static constexpr uint32_t kAutoScrollHasFlag       = 0x0CU; // uint8_t
+    static constexpr uint32_t kAutoScrollStartedFlag   = 0x0DU; // uint8_t
+    static constexpr uint32_t kAutoScrollActiveFlag    = 0x0EU; // uint8_t
+
+    // CameraOverride (StageCamera + 0xD8)
+    static constexpr uint32_t kCamOverrideZoomOff      = 0x0CU; // float (0.0 = inactive)
+    static constexpr uint32_t kCamOverridePosXOff      = 0x10U; // uint32_t (sentinel = inactive)
+    static constexpr uint32_t kCamOverridePosYOff      = 0x14U; // uint32_t (sentinel = inactive)
+    static constexpr uint32_t kCamOverrideWaveFlagOff  = 0x20U; // uint8_t (nonzero = wave active)
+    static constexpr uint32_t kCameraOverridePosSentinel = 0xC97423FEU;
+
+    // Course EventMgr (*[EventMgrPtr])
+    static constexpr uint32_t kEventMgrActiveEventPtr  = 0x20U; // void* (nonzero = cutscene/pipe/event)
+
+    // WipeMgr (*[WipeMgrTopPtr] / *[WipeMgrBottomPtr])
+    static constexpr uint32_t kWipeMgrFader0Ptr        = 0x04U; // WipeFader*
+    static constexpr uint32_t kWipeMgrFader1Ptr        = 0x08U; // WipeFader*
+    static constexpr uint32_t kWipeFaderState          = 0x05U; // uint8_t (3 = idle)
+    static constexpr uint8_t  kWipeFaderIdle           = 3U;
+
+    // PlayerObject world position & camera state
+    static constexpr uint32_t kPlayerPosXOff            = 0x0034U; // float
+    static constexpr uint32_t kPlayerPosYOff            = 0x0038U; // float
+    static constexpr uint32_t kPlayerCamExcludeStateOff = 0x4714U; // uint8_t (1 or 3 = excluded)
+    static constexpr uint32_t kPlayerIsCamLeaderOff     = 0x4715U; // uint8_t (nonzero = camera leader)
 };
 
 // All verified per-region guest addresses for NSMB2 co-op & input hooks.
@@ -237,6 +300,10 @@ struct Nsmb2CoopAddresses {
     uint32_t PlayerBubbleCollideOrigPc    = 0U;
     uint32_t CoursePauseMainBeginSlot     = 0U;
     uint32_t CoursePauseMainBeginOrigPc   = 0U;
+    uint32_t CourseSceneExecVtableSlot    = 0U;
+    uint32_t CourseSceneExecOrigPc        = 0U;
+    uint32_t PlayerObjExecVtableSlot      = 0U;
+    uint32_t PlayerObjExecOrigPc          = 0U;
 
     // ScTitleMenu StateID globals (.bss).
     uint32_t TitleModeSelectStateAddr   = 0U;
@@ -300,6 +367,9 @@ struct Nsmb2CoopAddresses {
     uint32_t CommonWindowAPtr           = 0U;
     uint32_t AreaTaskPtr                = 0U;
     uint32_t StockIconPtr               = 0U;
+    uint32_t StageCameraPtr             = 0U;
+    uint32_t EventMgrPtr                = 0U;
+    uint32_t CameraSharedFlagAddr       = 0U;
 
     // Native 2P SyncedPad & SyncedTouch buffers (.bss).
     uint32_t SyncedPadP1Addr            = 0U;
@@ -341,8 +411,8 @@ struct Nsmb2CoopBuild {
 };
 
 // All 10 verified worldwide co-op build tables (5 Standard: EUR/USA/JPN/KOR/TWN +
-// 5 Gold/Special Edition: EUR SE/USA GE/JPN GE/KOR GE/TWN GE), each with 47
-// verified 4-word immutable ARM32/.rodata signatures (188 words per build).
+// 5 Gold/Special Edition: EUR SE/USA GE/JPN GE/KOR GE/TWN GE), each with 49
+// verified 4-word immutable ARM32/.rodata signatures (196 words per build).
 inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
     // Europe, v0 (CTR-P-ABEP, title 000400000007AF00)
     {
@@ -371,6 +441,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00262464U, // PlayerBubbleCollideOrigPc
             0x005BE378U, // CoursePauseMainBeginSlot
             0x0036A720U, // CoursePauseMainBeginOrigPc
+            0x005C4CA0U, // CourseSceneExecVtableSlot
+            0x003CE9E8U, // CourseSceneExecOrigPc
+            0x005A9B6CU, // PlayerObjExecVtableSlot
+            0x001FF5C8U, // PlayerObjExecOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -428,6 +502,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EC808U, // CommonWindowAPtr
             0x005E6048U, // AreaTaskPtr
             0x005EE478U, // StockIconPtr
+            0x005EBEE8U, // StageCameraPtr
+            0x005E5EC8U, // EventMgrPtr
+            0x005E7361U, // CameraSharedFlagAddr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -483,6 +560,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038EE9CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A720U, 0x0036A50CU, 0x0036A5B0U, 0x0036AC18U}},
             {"CommonWindowA::setButtonDisabled", 0x00365F0CU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C4C9CU, {0x00457294U, 0x003CE9E8U, 0x00496988U, 0x00457398U}},
+            {"PlayerObject::execute_vtable", 0x005A9B6CU, {0x001FF5C8U, 0x00263BF4U, 0x0027BE00U, 0x0027B58CU}},
         }},
     },
     // North America, v0 (CTR-P-ABEE, title 000400000007AE00)
@@ -512,6 +591,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00262434U, // PlayerBubbleCollideOrigPc
             0x005BE378U, // CoursePauseMainBeginSlot
             0x0036A6F0U, // CoursePauseMainBeginOrigPc
+            0x005C4CA0U, // CourseSceneExecVtableSlot
+            0x003CE9B8U, // CourseSceneExecOrigPc
+            0x005A9B6CU, // PlayerObjExecVtableSlot
+            0x001FF598U, // PlayerObjExecOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -569,6 +652,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EC808U, // CommonWindowAPtr
             0x005E6048U, // AreaTaskPtr
             0x005EE478U, // StockIconPtr
+            0x005EBEE8U, // StageCameraPtr
+            0x005E5EC8U, // EventMgrPtr
+            0x005E7361U, // CameraSharedFlagAddr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -624,6 +710,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038EE6CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A6F0U, 0x0036A4DCU, 0x0036A580U, 0x0036ABE8U}},
             {"CommonWindowA::setButtonDisabled", 0x00365EDCU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C4C9CU, {0x00457264U, 0x003CE9B8U, 0x00496958U, 0x00457368U}},
+            {"PlayerObject::execute_vtable", 0x005A9B6CU, {0x001FF598U, 0x00263BC4U, 0x0027BDD0U, 0x0027B55CU}},
         }},
     },
     // Japan, v0 (CTR-P-ABEJ, title 000400000007AD00)
@@ -653,6 +741,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00262424U, // PlayerBubbleCollideOrigPc
             0x005BE378U, // CoursePauseMainBeginSlot
             0x0036A660U, // CoursePauseMainBeginOrigPc
+            0x005C4CA0U, // CourseSceneExecVtableSlot
+            0x003CE928U, // CourseSceneExecOrigPc
+            0x005A9B6CU, // PlayerObjExecVtableSlot
+            0x001FF588U, // PlayerObjExecOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -710,6 +802,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EC808U, // CommonWindowAPtr
             0x005E6048U, // AreaTaskPtr
             0x005EE478U, // StockIconPtr
+            0x005EBEE8U, // StageCameraPtr
+            0x005E5EC8U, // EventMgrPtr
+            0x005E7361U, // CameraSharedFlagAddr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -765,6 +860,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038EDDCU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A660U, 0x0036A44CU, 0x0036A4F0U, 0x0036AB58U}},
             {"CommonWindowA::setButtonDisabled", 0x00365E4CU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C4C9CU, {0x004571D4U, 0x003CE928U, 0x004968C8U, 0x004572D8U}},
+            {"PlayerObject::execute_vtable", 0x005A9B6CU, {0x001FF588U, 0x00263BB4U, 0x0027BDC0U, 0x0027B54CU}},
         }},
     },
     // Korea, v0 (CTR-P-ABEK, title 00040000000B8900)
@@ -794,6 +891,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002625FCU, // PlayerBubbleCollideOrigPc
             0x005BE4F8U, // CoursePauseMainBeginSlot
             0x0036AA3CU, // CoursePauseMainBeginOrigPc
+            0x005C4E20U, // CourseSceneExecVtableSlot
+            0x003CF0DCU, // CourseSceneExecOrigPc
+            0x005A9CECU, // PlayerObjExecVtableSlot
+            0x001FF760U, // PlayerObjExecOrigPc
             0x0061BBA0U, // TitleModeSelectStateAddr
             0x0061BBC0U, // TitleFileSelectStateAddr
             0x0061BBE0U, // TitleOptionStateAddr
@@ -851,6 +952,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EC848U, // CommonWindowAPtr
             0x005E6048U, // AreaTaskPtr
             0x005EE4B8U, // StockIconPtr
+            0x005EBF28U, // StageCameraPtr
+            0x005E5EC8U, // EventMgrPtr
+            0x005E7361U, // CameraSharedFlagAddr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -906,6 +1010,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038F480U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D8DBU}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BE4F8U, {0x0036AA3CU, 0x0036A828U, 0x0036A8CCU, 0x0036AF34U}},
             {"CommonWindowA::setButtonDisabled", 0x003661C8U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C4E1CU, {0x00457984U, 0x003CF0DCU, 0x00497070U, 0x00457A88U}},
+            {"PlayerObject::execute_vtable", 0x005A9CECU, {0x001FF760U, 0x00263D8CU, 0x0027BF98U, 0x0027B724U}},
         }},
     },
     // Taiwan, v0 (CTR-P-ABEW, title 00040000000B8A00)
@@ -935,6 +1041,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0026262CU, // PlayerBubbleCollideOrigPc
             0x005BE4F8U, // CoursePauseMainBeginSlot
             0x0036AA74U, // CoursePauseMainBeginOrigPc
+            0x005C4E20U, // CourseSceneExecVtableSlot
+            0x003CF114U, // CourseSceneExecOrigPc
+            0x005A9CECU, // PlayerObjExecVtableSlot
+            0x001FF794U, // PlayerObjExecOrigPc
             0x0061BBA0U, // TitleModeSelectStateAddr
             0x0061BBC0U, // TitleFileSelectStateAddr
             0x0061BBE0U, // TitleOptionStateAddr
@@ -992,6 +1102,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EC848U, // CommonWindowAPtr
             0x005E6048U, // AreaTaskPtr
             0x005EE4B8U, // StockIconPtr
+            0x005EBF28U, // StageCameraPtr
+            0x005E5EC8U, // EventMgrPtr
+            0x005E7361U, // CameraSharedFlagAddr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -1047,6 +1160,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038F4B8U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D923U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BE4F8U, {0x0036AA74U, 0x0036A860U, 0x0036A904U, 0x0036AF6CU}},
             {"CommonWindowA::setButtonDisabled", 0x00366200U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C4E1CU, {0x004579BCU, 0x003CF114U, 0x004971C8U, 0x00457AC0U}},
+            {"PlayerObject::execute_vtable", 0x005A9CECU, {0x001FF794U, 0x00263DBCU, 0x0027BFC8U, 0x0027B754U}},
         }},
     },
     // Europe Special Edition, v0.1.0 (CTR-P-BMAP, title 0004000000137F00)
@@ -1076,6 +1191,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0026237CU, // PlayerBubbleCollideOrigPc
             0x005BF678U, // CoursePauseMainBeginSlot
             0x0036ACA0U, // CoursePauseMainBeginOrigPc
+            0x005C5FA0U, // CourseSceneExecVtableSlot
+            0x003CF098U, // CourseSceneExecOrigPc
+            0x005AAE6CU, // PlayerObjExecVtableSlot
+            0x001FF370U, // PlayerObjExecOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1133,6 +1252,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005ED878U, // CommonWindowAPtr
             0x005E7048U, // AreaTaskPtr
             0x005EF4E8U, // StockIconPtr
+            0x005ECF58U, // StageCameraPtr
+            0x005E6EC8U, // EventMgrPtr
+            0x005E8391U, // CameraSharedFlagAddr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1188,6 +1310,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038F4F0U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036ACA0U, 0x0036AA8CU, 0x0036AB30U, 0x0036B198U}},
             {"CommonWindowA::setButtonDisabled", 0x00365DE0U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C5F9CU, {0x00457784U, 0x003CF098U, 0x00496E70U, 0x00457888U}},
+            {"PlayerObject::execute_vtable", 0x005AAE6CU, {0x001FF370U, 0x00263B0CU, 0x0027BD18U, 0x0027B4A4U}},
         }},
     },
     // North America Gold Edition, v0 (CTR-P-BMAE, title 0004000000137E00)
@@ -1217,6 +1341,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0026234CU, // PlayerBubbleCollideOrigPc
             0x005BF678U, // CoursePauseMainBeginSlot
             0x0036AC68U, // CoursePauseMainBeginOrigPc
+            0x005C5FA0U, // CourseSceneExecVtableSlot
+            0x003CF060U, // CourseSceneExecOrigPc
+            0x005AAE6CU, // PlayerObjExecVtableSlot
+            0x001FF340U, // PlayerObjExecOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1274,6 +1402,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005ED878U, // CommonWindowAPtr
             0x005E7048U, // AreaTaskPtr
             0x005EF4E8U, // StockIconPtr
+            0x005ECF58U, // StageCameraPtr
+            0x005E6EC8U, // EventMgrPtr
+            0x005E8391U, // CameraSharedFlagAddr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1329,6 +1460,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038F4B8U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AC68U, 0x0036AA54U, 0x0036AAF8U, 0x0036B160U}},
             {"CommonWindowA::setButtonDisabled", 0x00365DA8U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C5F9CU, {0x0045774CU, 0x003CF060U, 0x00496E38U, 0x00457850U}},
+            {"PlayerObject::execute_vtable", 0x005AAE6CU, {0x001FF340U, 0x00263ADCU, 0x0027BCE8U, 0x0027B474U}},
         }},
     },
     // Japan Gold Edition, v0 (CTR-P-BMAJ, title 0004000000137D00)
@@ -1358,6 +1491,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0026233CU, // PlayerBubbleCollideOrigPc
             0x005BF678U, // CoursePauseMainBeginSlot
             0x0036ABD8U, // CoursePauseMainBeginOrigPc
+            0x005C5FA0U, // CourseSceneExecVtableSlot
+            0x003CEFD0U, // CourseSceneExecOrigPc
+            0x005AAE6CU, // PlayerObjExecVtableSlot
+            0x001FF330U, // PlayerObjExecOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1415,6 +1552,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005ED878U, // CommonWindowAPtr
             0x005E7048U, // AreaTaskPtr
             0x005EF4E8U, // StockIconPtr
+            0x005ECF58U, // StageCameraPtr
+            0x005E6EC8U, // EventMgrPtr
+            0x005E8391U, // CameraSharedFlagAddr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1470,6 +1610,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038F428U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036ABD8U, 0x0036A9C4U, 0x0036AA68U, 0x0036B0D0U}},
             {"CommonWindowA::setButtonDisabled", 0x00365D18U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C5F9CU, {0x004576BCU, 0x003CEFD0U, 0x00496DA8U, 0x004577C0U}},
+            {"PlayerObject::execute_vtable", 0x005AAE6CU, {0x001FF330U, 0x00263ACCU, 0x0027BCD8U, 0x0027B464U}},
         }},
     },
     // Korea Gold Edition, v0 (CTR-P-BMAK, title 0004000000143300)
@@ -1499,6 +1641,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0026248CU, // PlayerBubbleCollideOrigPc
             0x005BF678U, // CoursePauseMainBeginSlot
             0x0036AF48U, // CoursePauseMainBeginOrigPc
+            0x005C5FA0U, // CourseSceneExecVtableSlot
+            0x003CF60CU, // CourseSceneExecOrigPc
+            0x005AAE6CU, // PlayerObjExecVtableSlot
+            0x001FF480U, // PlayerObjExecOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1556,6 +1702,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005ED878U, // CommonWindowAPtr
             0x005E7048U, // AreaTaskPtr
             0x005EF4E8U, // StockIconPtr
+            0x005ECF58U, // StageCameraPtr
+            0x005E6EC8U, // EventMgrPtr
+            0x005E8391U, // CameraSharedFlagAddr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1611,6 +1760,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038FA64U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D840U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AF48U, 0x0036AD34U, 0x0036ADD8U, 0x0036B440U}},
             {"CommonWindowA::setButtonDisabled", 0x00365FACU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C5F9CU, {0x00457CFCU, 0x003CF60CU, 0x004973E0U, 0x00457E00U}},
+            {"PlayerObject::execute_vtable", 0x005AAE6CU, {0x001FF480U, 0x00263C1CU, 0x0027BE28U, 0x0027B5B4U}},
         }},
     },
     // Taiwan Gold Edition, v0 (CTR-P-BMAW, title 0004000000143400)
@@ -1640,6 +1791,10 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002624BCU, // PlayerBubbleCollideOrigPc
             0x005BF678U, // CoursePauseMainBeginSlot
             0x0036AF78U, // CoursePauseMainBeginOrigPc
+            0x005C5FA0U, // CourseSceneExecVtableSlot
+            0x003CF63CU, // CourseSceneExecOrigPc
+            0x005AAE6CU, // PlayerObjExecVtableSlot
+            0x001FF4B4U, // PlayerObjExecOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1697,6 +1852,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005ED878U, // CommonWindowAPtr
             0x005E7048U, // AreaTaskPtr
             0x005EF4E8U, // StockIconPtr
+            0x005ECF58U, // StageCameraPtr
+            0x005E6EC8U, // EventMgrPtr
+            0x005E8391U, // CameraSharedFlagAddr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1752,6 +1910,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"TitleMode::isFinished", 0x0038FA94U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D888U}},
             {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AF78U, 0x0036AD64U, 0x0036AE08U, 0x0036B470U}},
             {"CommonWindowA::setButtonDisabled", 0x00365FDCU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
+            {"CourseScene::execute_vtable", 0x005C5F9CU, {0x00457D2CU, 0x003CF63CU, 0x00497530U, 0x00457E30U}},
+            {"PlayerObject::execute_vtable", 0x005AAE6CU, {0x001FF4B4U, 0x00263C4CU, 0x0027BE58U, 0x0027B5E4U}},
         }},
     },
 }};
@@ -1833,8 +1993,8 @@ template <typename Memory>
     return VerifyAllCoopSignaturesForBuild(mem, kNsmb2CoopBuilds[0]);
 }
 
-// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 47
-// signatures for a specific build. Accepts our own synthetic hook PCs in the 9
+// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 49
+// signatures for a specific build. Accepts our own synthetic hook PCs in the 11
 // patchable .rodata slots so savestates restored mid-co-op re-verify cleanly.
 template <typename Memory>
 [[nodiscard]] inline CoopSigProbe ProbeCoopSignaturesForBuild(
@@ -1873,6 +2033,12 @@ template <typename Memory>
                 } else if (addr == a.CoursePauseMainBeginSlot &&
                            actual == kCoopCoursePauseMainBeginPc) {
                     wordMatches = true;
+                } else if (addr == a.CourseSceneExecVtableSlot &&
+                           actual == kCoopCamCourseExecPc) {
+                    wordMatches = true;
+                } else if (addr == a.PlayerObjExecVtableSlot &&
+                           actual == kCoopCamPlayerExecPc) {
+                    wordMatches = true;
                 }
             }
             if (!wordMatches) {
@@ -1904,7 +2070,7 @@ template <typename Memory>
 }
 
 // Multi-build fail-closed probe across all 10 verified worldwide builds.
-//   - Returns Matched iff strictly 1 verified region matches all 47/47 signatures.
+//   - Returns Matched iff strictly 1 verified region matches all 49/49 signatures.
 //   - Returns Mismatch (fail-closed) on ambiguity or once at least one build's
 //     full signature set is mapped & non-zero yet fails to match any region.
 //   - Returns Unreadable while guest code/rodata pages are unmapped or zeroed.
@@ -2088,7 +2254,7 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
 
 // Compile-time invariants across ALL 10 worldwide co-op builds:
 //   - Unique regions & title IDs matching kNsmb2KnownBuilds
-//   - Every one of the 47 signature addresses is aligned, immutable, and distinct
+//   - Every one of the 49 signature addresses is aligned, immutable, and distinct
 //   - Every .rodata hook slot matches its signature word & OrigPc
 //   - Every .text PC, .data pointer, and .bss buffer lies inside its verified segment
 static_assert([]() constexpr {
@@ -2131,7 +2297,7 @@ static_assert([]() constexpr {
             }
         }
         const auto& a = b.Addresses;
-        // Verify all 9 patchable .rodata slots & their signature words.
+        // Verify all 11 patchable .rodata slots & their signature words.
         if (!b.IsRodataAddress(a.RootTaskCalcVtableSlot) ||
             !b.IsRodataAddress(a.WipeMgrCalcVtableSlot) ||
             !b.IsRodataAddress(a.TitleMatchBeginSlot) ||
@@ -2140,7 +2306,9 @@ static_assert([]() constexpr {
             !b.IsRodataAddress(a.PlayerBodyCollideSlot) ||
             !b.IsRodataAddress(a.PlayerAttackCollideSlot) ||
             !b.IsRodataAddress(a.PlayerBubbleCollideSlot) ||
-            !b.IsRodataAddress(a.CoursePauseMainBeginSlot)) {
+            !b.IsRodataAddress(a.CoursePauseMainBeginSlot) ||
+            !b.IsRodataAddress(a.CourseSceneExecVtableSlot) ||
+            !b.IsRodataAddress(a.PlayerObjExecVtableSlot)) {
             return false;
         }
         if (b.CoreSignatures[0].Addr != a.RootTaskCalcVtableSlot ||
@@ -2162,15 +2330,19 @@ static_assert([]() constexpr {
             b.ExtraSignatures[15].Addr != a.TitleModeIsFinishedPc ||
             b.ExtraSignatures[16].Addr != a.CoursePauseMainBeginSlot ||
             b.ExtraSignatures[16].Words[0] != a.CoursePauseMainBeginOrigPc ||
-            b.ExtraSignatures[17].Addr != a.CommonWindowSetBtnDisabledPc) {
+            b.ExtraSignatures[17].Addr != a.CommonWindowSetBtnDisabledPc ||
+            b.ExtraSignatures[18].Addr + 4U != a.CourseSceneExecVtableSlot ||
+            b.ExtraSignatures[18].Words[1] != a.CourseSceneExecOrigPc ||
+            b.ExtraSignatures[19].Addr != a.PlayerObjExecVtableSlot ||
+            b.ExtraSignatures[19].Words[0] != a.PlayerObjExecOrigPc) {
             return false;
         }
         // Verify all .text targets, .data pointers, and .bss buffers.
-        const std::array<uint32_t, 42U> textPcs{{
+        const std::array<uint32_t, 44U> textPcs{{
             a.RootTaskCalcOrigPc, a.WipeMgrCalcOrigPc, a.TitleMatchBeginOrigPc,
             a.TitleMatchExecOrigPc, a.TitleModeExecOrigPc, a.TitleModeIsFinishedPc,
             a.PlayerBodyCollideOrigPc, a.PlayerAttackCollideOrigPc, a.PlayerBubbleCollideOrigPc,
-            a.CoursePauseMainBeginOrigPc,
+            a.CoursePauseMainBeginOrigPc, a.CourseSceneExecOrigPc, a.PlayerObjExecOrigPc,
             a.NetGameMgrCalcPc, a.NetGameMgrUpdateHidSyncPc, a.NetGameMgrIsNetActivePc,
             a.NetGameMgrIsClientPc, a.NetGameMgrIsState50Pc, a.NetGameMgrIsSyncReadyPc,
             a.NetGameMgrHasErrorPc, a.NetGameMgrDisconnectPc, a.NetGameMgrGetP1PacketPc,
@@ -2188,17 +2360,22 @@ static_assert([]() constexpr {
                 return false;
             }
         }
-        const std::array<uint32_t, 19U> dataPtrs{{
+        const std::array<uint32_t, 21U> dataPtrs{{
             a.NetGameMgrPtr, a.NetGameErrMgrPtr, a.NetGameFlagMgrPtr, a.NetGameDataPtr,
             a.GameInfoPtr, a.PlayerMgrPtr, a.PlayerInputMgrPtr, a.ScCoursePtr,
             a.WipeMgrTopPtr, a.WipeMgrBottomPtr, a.CourseViewRectPtr, a.TitleModeLayoutPtr,
             a.WorldMapMgrPtr, a.SceneMgrStateAddr, a.SyncBarrierByte, a.ControllerMgrPtr,
-            a.CommonWindowAPtr, a.AreaTaskPtr, a.StockIconPtr,
+            a.CommonWindowAPtr, a.AreaTaskPtr, a.StockIconPtr, a.StageCameraPtr, a.EventMgrPtr,
         }};
         for (const uint32_t ptr : dataPtrs) {
             if (!b.IsDataAddress(ptr)) {
                 return false;
             }
+        }
+        if (!StarboardCtr::CodeSegmentMap::IsAddressInRange(
+                a.CameraSharedFlagAddr, b.Segments.DataAddress, b.Segments.DataSize, 1U, 1U) ||
+            a.CourseSceneExecVtableSlot + 0x0CU != kb.CourseSceneDrawVtableSlot) {
+            return false;
         }
         const std::array<uint32_t, 10U> bssAddrs{{
             a.TitleModeSelectStateAddr, a.TitleFileSelectStateAddr, a.TitleOptionStateAddr,

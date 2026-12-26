@@ -26,6 +26,7 @@
 //
 // Safely disabled (fail-closed no-op, zero patches) on unverified builds.
 
+#include "nsmb2_coop_camera.h"
 #include "nsmb2_coop_signatures.h"
 #include "starboard_coop.h"
 #include "starboard_coop_input.h"
@@ -84,13 +85,26 @@ inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2PlayerCo
     {"On", std::nullopt},
 }};
 
-inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 2U> kNsmb2CoopSettingsRows{{
+inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2CoopCameraOptions{{
+    {"Classic", "0"},
+    {"Dynamic", std::nullopt},
+}};
+
+inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 3U> kNsmb2CoopSettingsRows{{
     {"coop_enabled",
      "coop_enabled",
      "NSMB2_COOP",
      "Two-player co-op",
      "Mario & Luigi local co-op (connect 2 controllers via Co-op Play)",
      {},
+     "Controls",
+     false},
+    {"coop_camera",
+     "coop_camera",
+     "NSMB2_COOP_CAMERA",
+     "Co-op camera",
+     "Dynamic tracks both players with smooth NSMB U Deluxe-style zone-clamped zoom-out; Classic follows the camera leader like vanilla 3DS",
+     kNsmb2CoopCameraOptions,
      "Controls",
      false},
     {"coop_player_collision",
@@ -128,6 +142,12 @@ class Nsmb2CoopHooks {
         bool TitleModePatched = false;
         bool PlayerCollisionHookPatched = false;
         bool CoursePausePatched = false;
+        bool CourseSceneExecPatched = false;
+        bool PlayerObjExecPatched = false;
+        bool DynamicCameraActive = false;
+        float LastCameraZoom = 1.0F;
+        nsmb2_coop::Nsmb2DynamicCameraSuspendReason LastCameraSuspendReason =
+            nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
         uint32_t UnreadableChecks = 0U;
         uint32_t LastNetState = 0U;
         uint16_t LastSceneId = 0U;
@@ -154,6 +174,7 @@ class Nsmb2CoopHooks {
         uint64_t TitleSoloPickerCancellations = 0U;
         uint64_t WorldMapCoopToggles = 0U;
         uint64_t PlayerCollisionsSuppressed = 0U;
+        uint64_t DynamicCameraFrames = 0U;
         uint64_t MenuDiagonalSticksFiltered = 0U;
         uint64_t ChainFaults = 0U;
     };
@@ -312,6 +333,14 @@ class Nsmb2CoopHooks {
         return mPlayerCollisionEnabled.load(std::memory_order_acquire);
     }
 
+    void SetDynamicCameraEnabled(bool enabled) noexcept {
+        mDynamicCameraEnabled.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool DynamicCameraEnabled() const noexcept {
+        return mDynamicCameraEnabled.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
     [[nodiscard]] bool SettingsEnabled() const noexcept {
         return mSettingsEnabled.load(std::memory_order_acquire);
@@ -411,8 +440,10 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
-               mStats.RootTaskPatched || mStats.CoursePausePatched || mGuestCoopActive ||
-               !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
+               mStats.RootTaskPatched || mStats.CoursePausePatched ||
+               mStats.CourseSceneExecPatched || mStats.PlayerObjExecPatched ||
+               mGuestCoopActive || !PlayerCollisionEnabled() ||
+               mStats.PlayerCollisionHookPatched;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -430,7 +461,9 @@ class Nsmb2CoopHooks {
                pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc ||
                pc == nsmb2_coop::kCoopCoursePauseMainBeginPc ||
                pc == nsmb2_coop::kCoopCoursePauseMainBeginPostPc ||
-               pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc;
+               pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc ||
+               pc == nsmb2_coop::kCoopCamCourseExecPc ||
+               pc == nsmb2_coop::kCoopCamPlayerExecPc;
     }
 
     [[nodiscard]] const char* CurrentModeMarker() const noexcept {
@@ -457,6 +490,10 @@ class Nsmb2CoopHooks {
         mWasInNativePauseMenu = false;
         mP2PauseSuppressedHold = 0U;
         mPrevP2MenuHold = 0U;
+        mCameraAppliedThisFrame = false;
+        mDynamicCamera.Reset();
+        mStats.DynamicCameraActive = false;
+        mStats.LastCameraZoom = 1.0F;
     }
 
     void NoteStateRestored() noexcept {
@@ -504,6 +541,14 @@ class Nsmb2CoopHooks {
         mStats.TitleModePatched = false;
         mStats.PlayerCollisionHookPatched = false;
         mStats.CoursePausePatched = false;
+        mStats.CourseSceneExecPatched = false;
+        mStats.PlayerObjExecPatched = false;
+        mStats.DynamicCameraActive = false;
+        mStats.LastCameraZoom = 1.0F;
+        mStats.LastCameraSuspendReason =
+            nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
+        mCameraAppliedThisFrame = false;
+        mDynamicCamera.Reset();
     }
 
     // Returns true whenever build support or hook patch state changes (for concise logging).
@@ -515,6 +560,8 @@ class Nsmb2CoopHooks {
         const bool prevTitleModePatched = mStats.TitleModePatched;
         const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
         const bool prevCoursePausePatched = mStats.CoursePausePatched;
+        const bool prevCamPatched =
+            mStats.CourseSceneExecPatched && mStats.PlayerObjExecPatched;
 
         if (mSupport == BuildSupport::NotChecked) {
             const auto probe = nsmb2_coop::ProbeNsmb2CoopBuild(memory);
@@ -571,6 +618,8 @@ class Nsmb2CoopHooks {
 
         const auto rootSpec = RootTaskSlotSpec();
         const auto coursePauseSpec = CoursePauseMainBeginSlotSpec();
+        const auto courseExecSpec = CourseSceneExecSlotSpec();
+        const auto playerExecSpec = PlayerObjExecSlotSpec();
 
         // Keep WipeMgr::calc patched on verified builds so 1P solo mode also gets
         // NSMBUD controls (ZL Ground Pound / Crouch, ZR Spin / World Next).
@@ -593,7 +642,23 @@ class Nsmb2CoopHooks {
                 const auto cpState = starboard::coop::ApplySlotPatch(memory, coursePauseSpec);
                 mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
             }
+            if (!mStats.CourseSceneExecPatched) {
+                const auto csState = starboard::coop::ApplySlotPatch(memory, courseExecSpec);
+                mStats.CourseSceneExecPatched = (csState == starboard::coop::SlotState::Patched);
+            }
+            if (!mStats.PlayerObjExecPatched) {
+                const auto poState = starboard::coop::ApplySlotPatch(memory, playerExecSpec);
+                mStats.PlayerObjExecPatched = (poState == starboard::coop::SlotState::Patched);
+            }
         } else {
+            if (mDynamicCamera.HasSavedNativeState()) {
+                mDynamicCamera.RestoreSavedNativeStageCamera(
+                    memory, mBuild->Addresses.StageCameraPtr);
+            }
+            mDynamicCamera.Reset();
+            mCameraAppliedThisFrame = false;
+            mStats.DynamicCameraActive = false;
+            mStats.LastCameraZoom = 1.0F;
             if (!mPackChain.Active() && mStats.RootTaskPatched) {
                 const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
                 mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
@@ -601,6 +666,14 @@ class Nsmb2CoopHooks {
             if (!mCoursePauseChain.Active() && mStats.CoursePausePatched) {
                 const auto cpState = starboard::coop::RevertSlotPatch(memory, coursePauseSpec);
                 mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
+            }
+            if (mStats.CourseSceneExecPatched) {
+                const auto csState = starboard::coop::RevertSlotPatch(memory, courseExecSpec);
+                mStats.CourseSceneExecPatched = (csState == starboard::coop::SlotState::Patched);
+            }
+            if (mStats.PlayerObjExecPatched) {
+                const auto poState = starboard::coop::RevertSlotPatch(memory, playerExecSpec);
+                mStats.PlayerObjExecPatched = (poState == starboard::coop::SlotState::Patched);
             }
         }
 
@@ -651,11 +724,14 @@ class Nsmb2CoopHooks {
             }
         }
 
+        const bool curCamPatched =
+            mStats.CourseSceneExecPatched && mStats.PlayerObjExecPatched;
         return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
                (mStats.TitleMatchPatched != prevTitlePatched) ||
                (mStats.TitleModePatched != prevTitleModePatched) ||
                (mStats.PlayerCollisionHookPatched != prevCollisionPatched) ||
-               (mStats.CoursePausePatched != prevCoursePausePatched);
+               (mStats.CoursePausePatched != prevCoursePausePatched) ||
+               (curCamPatched != prevCamPatched);
     }
 
     template <typename GuestState, typename Memory>
@@ -696,6 +772,10 @@ class Nsmb2CoopHooks {
             target = OnCoursePauseMainBeginPost(state.r, memory);
         } else if (pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc) {
             target = OnCoursePauseMainBeginDone(state.r);
+        } else if (pc == nsmb2_coop::kCoopCamPlayerExecPc) {
+            target = OnDynamicCameraHookPre(memory, mBuild->Addresses.PlayerObjExecOrigPc);
+        } else if (pc == nsmb2_coop::kCoopCamCourseExecPc) {
+            target = OnDynamicCameraHookPre(memory, mBuild->Addresses.CourseSceneExecOrigPc);
         }
         if (target == 0U) {
             return false;
@@ -722,7 +802,8 @@ class Nsmb2CoopHooks {
         const int n = std::snprintf(
             out, size,
             "nsmb2_coop=%d coop_state=%u scene=%u p2_frames=%llu packs=%llu "
-            "p_mask=0x%X p1=0x%08X p2=0x%08X bub=%llu/%llu res=%llu/%llu redir=%llu",
+            "p_mask=0x%X p1=0x%08X p2=0x%08X bub=%llu/%llu res=%llu/%llu redir=%llu "
+            "cam_dyn=%d cam_zoom=%.2f",
             (EffectiveEnabled() && HooksPatched()) ? 1 : 0,
             mStats.LastNetState,
             static_cast<unsigned>(mStats.LastSceneId),
@@ -735,7 +816,9 @@ class Nsmb2CoopHooks {
             static_cast<unsigned long long>(mStats.P2Bubbles),
             static_cast<unsigned long long>(mStats.P1ReserveItems),
             static_cast<unsigned long long>(mStats.P2ReserveItems),
-            static_cast<unsigned long long>(mStats.TitleCoopRedirects));
+            static_cast<unsigned long long>(mStats.TitleCoopRedirects),
+            mStats.DynamicCameraActive ? 1 : 0,
+            static_cast<double>(mStats.LastCameraZoom));
         if (n <= 0) {
             return 0U;
         }
@@ -813,6 +896,65 @@ class Nsmb2CoopHooks {
             mBuild->Addresses.CoursePauseMainBeginOrigPc,
             nsmb2_coop::kCoopCoursePauseMainBeginPc,
         };
+    }
+
+    [[nodiscard]] starboard::coop::SlotPatchSpec CourseSceneExecSlotSpec() const noexcept {
+        return {
+            mBuild->Addresses.CourseSceneExecVtableSlot,
+            mBuild->Addresses.CourseSceneExecOrigPc,
+            nsmb2_coop::kCoopCamCourseExecPc,
+        };
+    }
+
+    [[nodiscard]] starboard::coop::SlotPatchSpec PlayerObjExecSlotSpec() const noexcept {
+        return {
+            mBuild->Addresses.PlayerObjExecVtableSlot,
+            mBuild->Addresses.PlayerObjExecOrigPc,
+            nsmb2_coop::kCoopCamPlayerExecPc,
+        };
+    }
+
+    // Dynamic Couch Co-op Camera pre-hook (invoked at entry to PlayerObject::execute
+    // and CourseScene::execute, strictly after StageCamera::execute() has completed
+    // for the current frame and strictly before PlayerObject::checkOffscreenBubble
+    // and CourseScene::execute -> CourseViewRect::updateCamera!).
+    // Guarded by mCameraAppliedThisFrame (reset in OnMainLoopPre) so the solver runs
+    // strictly once per frame even with 2 PlayerObjects + CourseScene executing.
+    template <typename Memory>
+    uint32_t OnDynamicCameraHookPre(Memory& mem, uint32_t origPc) noexcept {
+        if (mCameraAppliedThisFrame) {
+            return origPc;
+        }
+        mCameraAppliedThisFrame = true;
+
+        const auto& kAddr = mBuild->Addresses;
+        const bool inCoopCourse =
+            mGuestCoopActive &&
+            mStats.LastNetState == nsmb2_coop::kNetStateCoopActive &&
+            static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
+                nsmb2_coop::Nsmb2SceneId::Course;
+
+        nsmb2_coop::Nsmb2DynamicCameraInput camIn{};
+        if (!nsmb2_coop::Nsmb2DynamicCoopCamera::ReadGuestCameraInput(
+                mem, kAddr, inCoopCourse, DynamicCameraEnabled(), &camIn)) {
+            mDynamicCamera.Reset();
+            mStats.DynamicCameraActive = false;
+            mStats.LastCameraZoom = 1.0F;
+            mStats.LastCameraSuspendReason =
+                nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
+            return origPc;
+        }
+
+        const auto camOut = mDynamicCamera.Step(camIn);
+        mStats.DynamicCameraActive = camOut.Active;
+        mStats.LastCameraZoom = camOut.Zoom;
+        mStats.LastCameraSuspendReason = camOut.SuspendReason;
+        if (camOut.ApplyWrite &&
+            mDynamicCamera.WriteStageCameraDynamicRect(
+                mem, camIn.StageCameraAddr, camIn.ZoneMaxZoom, camOut)) {
+            ++mStats.DynamicCameraFrames;
+        }
+        return origPc;
     }
 
     // Course Pause Menu State_MainMenu::begin hook (0x005BE378 -> 0xFFFF0270):
@@ -1570,6 +1712,10 @@ class Nsmb2CoopHooks {
         ++mStats.MainLoopHooks;
         mPendingMidFrameSync = false;
         mPendingNetData = 0U;
+        mCameraAppliedThisFrame = false;
+        if (mDynamicCamera.HasSavedNativeState()) {
+            mDynamicCamera.RestoreSavedNativeStageCamera(mem, kAddr.StageCameraPtr);
+        }
 
         uint32_t netMgr = 0U;
         if (!ReadGuestPtr(mem, kAddr.NetGameMgrPtr, &netMgr)) {
@@ -1603,6 +1749,9 @@ class Nsmb2CoopHooks {
             mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
             mGuestCoopActive = false;
             mStats.LastNetState = currentState;
+            mDynamicCamera.Reset();
+            mStats.DynamicCameraActive = false;
+            mStats.LastCameraZoom = 1.0F;
             return kAddr.RootTaskCalcOrigPc;
         }
 
@@ -1654,6 +1803,9 @@ class Nsmb2CoopHooks {
             mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
             mGuestCoopActive = false;
             mStats.LastNetState = nsmb2_coop::kNetStateSolo;
+            mDynamicCamera.Reset();
+            mStats.DynamicCameraActive = false;
+            mStats.LastCameraZoom = 1.0F;
             return kAddr.RootTaskCalcOrigPc;
         }
 
@@ -1694,6 +1846,9 @@ class Nsmb2CoopHooks {
             mStats.LastBubbleMask = 0U;
             mStats.LastP1Ptr = 0U;
             mStats.LastP2Ptr = 0U;
+            mDynamicCamera.Reset();
+            mStats.DynamicCameraActive = false;
+            mStats.LastCameraZoom = 1.0F;
         }
 
         return kAddr.RootTaskCalcOrigPc;
@@ -2126,6 +2281,7 @@ class Nsmb2CoopHooks {
 
     std::atomic<bool> mSettingsEnabled{false};
     std::atomic<bool> mPlayerCollisionEnabled{true}; // Default: Vanilla (1)
+    std::atomic<bool> mDynamicCameraEnabled{true};   // Default: Dynamic (1)
     std::atomic<bool> mTitleCoopSelected{false};
     std::atomic<bool> mWorldMapCoopSelected{false};
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
@@ -2135,6 +2291,7 @@ class Nsmb2CoopHooks {
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mLiveCollisionPatched = false;
+    bool mCameraAppliedThisFrame = false;
     bool mPendingMidFrameSync = false;
     uint32_t mPendingNetData = 0U;
     uint32_t mPendingTitleLayout = 0U;
@@ -2179,6 +2336,7 @@ class Nsmb2CoopHooks {
     starboard::coop::GuestCallChain mTitleMatchChain{};
     starboard::coop::GuestCallChain mTitleModeChain{};
     starboard::coop::GuestCallChain mCoursePauseChain{};
+    nsmb2_coop::Nsmb2DynamicCoopCamera mDynamicCamera{};
     Stats mStats{};
 };
 

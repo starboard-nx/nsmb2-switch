@@ -15,8 +15,10 @@
 //   - 2P HUD layout parity (Lives, Coins, Star Coins, Score, Reserve Item, Bubble)
 //   - 2P Star Coin slot overlay alignment and CLIM RGBA8 (format 9) decoding
 
+#include "nsmb2_coop_camera.h"
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_coop_signatures.h"
+#include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
@@ -195,8 +197,8 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
 void TestSignaturesAndProbing() {
     Require(kNsmb2CoopBuilds.size() == 10U,
             "kNsmb2CoopBuilds must cover all 10 worldwide NSMB2 builds (5 Standard + 5 Gold/Special)");
-    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 47U,
-            "Co-op signature table should hold 47 verified 4-word signatures per build");
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 49U,
+            "Co-op signature table should hold 49 verified 4-word signatures per build");
     Require(FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) == nullptr,
             "FindNsmb2CoopBuild(Unknown) must fail closed with nullptr");
     Require(FindNsmb2CoopBuildByTitleId(0x00040000001BFB00ULL) == nullptr,
@@ -276,6 +278,8 @@ void TestSignaturesAndProbing() {
         patched.PutU32(a.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
         patched.PutU32(a.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
         patched.PutU32(a.CoursePauseMainBeginSlot, kCoopCoursePauseMainBeginPc);
+        patched.PutU32(a.CourseSceneExecVtableSlot, kCoopCamCourseExecPc);
+        patched.PutU32(a.PlayerObjExecVtableSlot, kCoopCamPlayerExecPc);
         const auto patchedOutcome = ProbeNsmb2CoopBuild(patched);
         Require(patchedOutcome.Status == CoopSigProbe::Matched && patchedOutcome.Build == &build,
                 "ProbeNsmb2CoopBuild must accept already-patched hook slots after savestate restore");
@@ -373,25 +377,40 @@ void TestEndToEndCoopHooks() {
     // 1. Settings rows + Switch 2P Npad player cap verification.
     StarboardTitle::RegisterTitleHooks();
     const auto& titleHooks = StarboardCtr::GetTitleHooks();
-    Require(titleHooks.Settings.Rows.size() == 2U &&
+    Require(titleHooks.Settings.Rows.size() == 3U &&
                 titleHooks.Settings.Rows[0].Key == "coop_enabled" &&
                 titleHooks.Settings.Rows[0].Category == "Controls" &&
-                titleHooks.Settings.Rows[1].Key == "coop_player_collision" &&
-                titleHooks.Settings.Rows[1].File == "coop_player_collision" &&
-                titleHooks.Settings.Rows[1].EnvVar == "NSMB2_COOP_PLAYER_COLLISION" &&
-                titleHooks.Settings.Rows[1].Label == "Player collision" &&
+                titleHooks.Settings.Rows[1].Key == "coop_camera" &&
+                titleHooks.Settings.Rows[1].File == "coop_camera" &&
+                titleHooks.Settings.Rows[1].EnvVar == "NSMB2_COOP_CAMERA" &&
+                titleHooks.Settings.Rows[1].Label == "Co-op camera" &&
                 titleHooks.Settings.Rows[1].Category == "Controls" &&
                 titleHooks.Settings.Rows[1].Options.size() == 2U &&
-                titleHooks.Settings.Rows[1].Options[0].Name == "Off" &&
+                titleHooks.Settings.Rows[1].Options[0].Name == "Classic" &&
                 titleHooks.Settings.Rows[1].Options[0].FileValue == "0" &&
-                titleHooks.Settings.Rows[1].Options[1].Name == "On" &&
-                !titleHooks.Settings.Rows[1].Options[1].FileValue.has_value(),
-            "NSMB2 Settings provider must expose coop_enabled + coop_player_collision (On/Off, default On, Off=0)");
-    Require(titleHooks.Settings.Rows[1].Description.find("vanilla") != std::string_view::npos &&
-                titleHooks.Settings.Rows[1].Description.find("Wonder") != std::string_view::npos,
-            "Player collision footer description must explain vanilla NSMB bumping vs Super Mario Bros. Wonder pass-through");
-    Require(titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Options[1].Name == "Dynamic" &&
+                !titleHooks.Settings.Rows[1].Options[1].FileValue.has_value() &&
+                titleHooks.Settings.Rows[2].Key == "coop_player_collision" &&
+                titleHooks.Settings.Rows[2].File == "coop_player_collision" &&
+                titleHooks.Settings.Rows[2].EnvVar == "NSMB2_COOP_PLAYER_COLLISION" &&
+                titleHooks.Settings.Rows[2].Label == "Player collision" &&
+                titleHooks.Settings.Rows[2].Category == "Controls" &&
+                titleHooks.Settings.Rows[2].Options.size() == 2U &&
+                titleHooks.Settings.Rows[2].Options[0].Name == "Off" &&
+                titleHooks.Settings.Rows[2].Options[0].FileValue == "0" &&
+                titleHooks.Settings.Rows[2].Options[1].Name == "On" &&
+                !titleHooks.Settings.Rows[2].Options[1].FileValue.has_value(),
+            "NSMB2 Settings provider must expose coop_enabled + coop_camera (Dynamic/Classic, default Dynamic) + coop_player_collision (On/Off, default On)");
+    Require(titleHooks.Settings.Rows[1].Description.find("Dynamic") != std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Description.find("Classic") != std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
                 titleHooks.Settings.Rows[1].Description.find('&') == std::string_view::npos,
+            "Co-op camera label and footer description must explain Dynamic vs Classic with zero ampersands");
+    Require(titleHooks.Settings.Rows[2].Description.find("vanilla") != std::string_view::npos &&
+                titleHooks.Settings.Rows[2].Description.find("Wonder") != std::string_view::npos,
+            "Player collision footer description must explain vanilla NSMB bumping vs Super Mario Bros. Wonder pass-through");
+    Require(titleHooks.Settings.Rows[2].Label.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[2].Description.find('&') == std::string_view::npos,
             "Player collision label and description must contain zero ampersands");
     Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 2U &&
                 StarboardCtr::CoopSupportedNpadPlayers(1U) == 2U,
@@ -1538,8 +1557,10 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
                     coop.HooksPatched() && coop.GetStats().TitleMatchPatched &&
                     coop.GetStats().TitleModePatched &&
                     coop.GetStats().CoursePausePatched &&
+                    coop.GetStats().CourseSceneExecPatched &&
+                    coop.GetStats().PlayerObjExecPatched &&
                     coop.GetStats().PlayerCollisionHookPatched,
-                "All 10 worldwide builds must patch RootTask, WipeMgr, TitleMatch, TitleMode, CoursePause, and Collision slots");
+                "All 10 worldwide builds must patch RootTask, WipeMgr, TitleMatch, TitleMode, CoursePause, DynamicCamera, and Collision slots");
         Require(mem.GetU32(a.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
                     mem.GetU32(a.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
                     mem.GetU32(a.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc &&
@@ -1549,6 +1570,8 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
                     mem.GetU32(a.PlayerAttackCollideSlot) == kCoopPlayerAttackCollideHookPc &&
                     mem.GetU32(a.PlayerBubbleCollideSlot) == kCoopPlayerBodyCollideHookPc &&
                     mem.GetU32(a.CoursePauseMainBeginSlot) == kCoopCoursePauseMainBeginPc &&
+                    mem.GetU32(a.CourseSceneExecVtableSlot) == kCoopCamCourseExecPc &&
+                    mem.GetU32(a.PlayerObjExecVtableSlot) == kCoopCamPlayerExecPc &&
                     mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) ==
                         kCoopPlayerBodyCollideHookPc,
                 "Every regional .rodata slot and live player callback must hold its exact synthetic PC");
@@ -2043,9 +2066,9 @@ void TestRealRegionalCodeBinsIfConfigured() {
         Require(bin.Data.size() == spec.ExpectedSize,
                 "Real code.bin must match exact Standard (5,255,168) or Gold/Special (5,263,360) size");
 
-        // 100% of 47 signatures (188 words) must match bit-for-bit on the exact build!
+        // 100% of 49 signatures (196 words) must match bit-for-bit on the exact build!
         Require(VerifyAllCoopSignaturesForBuild(bin, build),
-                "Real code.bin must match 47/47 co-op signatures (188/188 words) bit-for-bit");
+                "Real code.bin must match 49/49 co-op signatures (196/196 words) bit-for-bit");
         const auto probe = ProbeNsmb2CoopBuild(bin);
         Require(probe.Status == CoopSigProbe::Matched && probe.Build == &build &&
                     probe.Build->Region == spec.Region,
@@ -2058,7 +2081,7 @@ void TestRealRegionalCodeBinsIfConfigured() {
                     "Real code.bin must mismatch all 9 other worldwide co-op signature tables");
         }
 
-        // Verify all 9 .rodata hook slots match their exact OrigPc bit-for-bit!
+        // Verify all 11 .rodata hook slots match their exact OrigPc bit-for-bit!
         const auto& a = build.Addresses;
         uint32_t slotWord = 0U;
         Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
@@ -2069,8 +2092,10 @@ void TestRealRegionalCodeBinsIfConfigured() {
                     bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
                     bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
                     bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc &&
-                    bin.Read32(a.CoursePauseMainBeginSlot, &slotWord) && slotWord == a.CoursePauseMainBeginOrigPc,
-                "All 9 .rodata hook slots in real code.bin must match OrigPc bit-for-bit");
+                    bin.Read32(a.CoursePauseMainBeginSlot, &slotWord) && slotWord == a.CoursePauseMainBeginOrigPc &&
+                    bin.Read32(a.CourseSceneExecVtableSlot, &slotWord) && slotWord == a.CourseSceneExecOrigPc &&
+                    bin.Read32(a.PlayerObjExecVtableSlot, &slotWord) && slotWord == a.PlayerObjExecOrigPc,
+                "All 11 .rodata hook slots in real code.bin must match OrigPc bit-for-bit");
 
         // Patch via Nsmb2CoopHooks::Update, verify savestate re-probe succeeds while patched,
         // and verify disabling reverts every revertible slot cleanly!
@@ -2080,8 +2105,10 @@ void TestRealRegionalCodeBinsIfConfigured() {
         Require(coop.Update(bin) && coop.Region() == spec.Region && coop.HooksPatched() &&
                     coop.GetStats().TitleMatchPatched && coop.GetStats().TitleModePatched &&
                     coop.GetStats().CoursePausePatched &&
+                    coop.GetStats().CourseSceneExecPatched &&
+                    coop.GetStats().PlayerObjExecPatched &&
                     coop.GetStats().PlayerCollisionHookPatched,
-                "Nsmb2CoopHooks::Update must patch all hook slots cleanly on real code.bin");
+                "Nsmb2CoopHooks::Update must patch all 11 hook slots cleanly on real code.bin");
         const auto patchedProbe = ProbeNsmb2CoopBuild(bin);
         Require(patchedProbe.Status == CoopSigProbe::Matched && patchedProbe.Build == &build,
                 "Patched real code.bin must still re-verify cleanly after savestate restore");
@@ -2090,12 +2117,14 @@ void TestRealRegionalCodeBinsIfConfigured() {
         (void)coop.Update(bin);
         Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
                     bin.Read32(a.CoursePauseMainBeginSlot, &slotWord) && slotWord == a.CoursePauseMainBeginOrigPc &&
+                    bin.Read32(a.CourseSceneExecVtableSlot, &slotWord) && slotWord == a.CourseSceneExecOrigPc &&
+                    bin.Read32(a.PlayerObjExecVtableSlot, &slotWord) && slotWord == a.PlayerObjExecOrigPc &&
                     bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
                     bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
                     bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
                 "Disabling co-op and collision bypass must restore original real code.bin bytes");
     }
-    std::printf("nsmb2_coop_tests: verified 10/10 real worldwide code.bin binaries (47/47 sigs each) via NSMB2_TEST_CODE_DIR\n");
+    std::printf("nsmb2_coop_tests: verified 10/10 real worldwide code.bin binaries (49/49 sigs each) via NSMB2_TEST_CODE_DIR\n");
 }
 
 } // namespace
@@ -2113,12 +2142,515 @@ std::optional<TitleOverlayPixels> DecodeTitlePicaTexture(
 }
 } // namespace StarboardCtr
 
+void TestDynamicCoopCamera() {
+    using Off = Nsmb2CoopOffsets;
+    using Tuning = Nsmb2CoopCameraTuning;
+    using Suspend = Nsmb2DynamicCameraSuspendReason;
+
+    // 1. Verify 16:9 tile-cull widening headroom at max dynamic zoom-out (1.45x):
+    //    BgRenderer native +8u + Nsmb2RuntimeHooks +24u = 32u/side must exceed
+    //    16:9 widescreen expansion at 1.45x (~15.47u/side) by a full 16u tile!
+    {
+        const float maxW = Tuning::kBaseViewWidth * Tuning::kMaxDynamicZoom;
+        const float wideExtraPerSide = maxW * ((16.0F / 9.0F) / (5.0F / 3.0F) - 1.0F) * 0.5F;
+        Require(Nsmb2RuntimeHooks::kTileCullExtraHalfWidth + 8.0F > wideExtraPerSide + 16.0F,
+                "16:9 BgRenderer tile-cull widening must maintain >=1 full tile margin at max dynamic zoom");
+        Require(Tuning::kMaxDynamicZoom >= 1.35F && Tuning::kMaxDynamicZoom <= 1.50F,
+                "Max dynamic zoom should stay cleanly in NSMB U Deluxe range (1.35x..1.50x)");
+    }
+
+    auto makeBaseInput = []() noexcept -> Nsmb2DynamicCameraInput {
+        Nsmb2DynamicCameraInput in{};
+        in.CoopCourseActive = true;
+        in.DynamicSettingEnabled = true;
+        in.StageCameraAddr = 0x14050000U;
+        in.CameraActive = true;
+        in.NativeZoom = 1.0F;
+        in.ZoneMaxZoom = 1.0F;
+        in.ZoneBounds = {0.0F, 0.0F, 2400.0F, 384.0F};
+        in.EffectiveBounds = {0.0F, 0.0F, 2400.0F, 384.0F};
+        in.NativeRect = {440.0F, 0.0F, 760.0F, 192.0F}; // Native centered on P1 around x=600
+        in.P1Trackable = true;
+        in.P2Trackable = true;
+        in.P1IsLeader = true;
+        in.P2IsLeader = false;
+        in.P1X = 600.0F;
+        in.P1Y = 64.0F;
+        in.P2X = 640.0F;
+        in.P2Y = 64.0F;
+        return in;
+    };
+
+    // 2. Midpoint tracking horizontally & vertically + smooth zoom-out in wide/tall zone.
+    {
+        Nsmb2DynamicCoopCamera cam;
+        auto in = makeBaseInput();
+        in.P1X = 600.0F;
+        in.P2X = 960.0F; // dx = 360u -> (360 + 104)/320 = 1.45x exact!
+        in.P1Y = 80.0F;
+        in.P2Y = 200.0F; // dy = 120u -> midY = 140 + 28 = 168
+
+        float prevZoom = 1.0F;
+        float prevCx = in.NativeRect.CenterX();
+        Nsmb2DynamicCameraOutput last{};
+        for (int f = 0; f < 120; ++f) {
+            last = cam.Step(in);
+            Require(last.Active && last.ApplyWrite && last.SuspendReason == Suspend::None,
+                    "Dynamic camera must be active with two trackable players in wide zone");
+            // Smoothness: per-frame zoom and center step must stay bounded (no jerks/snaps!)
+            Require(std::fabs(last.Zoom - prevZoom) < 0.06F,
+                    "Per-frame dynamic zoom delta must be smoothly damped");
+            Require(std::fabs(last.Rect.CenterX() - prevCx) < 30.0F,
+                    "Per-frame dynamic horizontal follow delta must be smoothly damped");
+            // Strict zone clamping on EVERY single intermediate frame!
+            Require(last.Rect.Left >= in.EffectiveBounds.Left - 0.01F &&
+                        last.Rect.Right <= in.EffectiveBounds.Right + 0.01F &&
+                        last.Rect.Bottom >= in.EffectiveBounds.Bottom - 0.01F &&
+                        last.Rect.Top <= in.EffectiveBounds.Top + 0.01F,
+                    "Dynamic camera rect must NEVER exceed effective zone bounds on any frame");
+            prevZoom = last.Zoom;
+            prevCx = last.Rect.CenterX();
+        }
+        Require(std::fabs(last.Zoom - Tuning::kMaxDynamicZoom) < 0.02F,
+                "Wide/tall zone must smoothly zoom out to kMaxDynamicZoom (~1.45x)");
+        Require(std::fabs(last.Rect.CenterX() - 780.0F) < 3.0F,
+                "Horizontal center must converge to P1/P2 midpoint (780.0)");
+        Require(std::fabs(last.Rect.CenterY() - 168.0F) < 4.0F,
+                "Vertical center must smoothly track P1/P2 vertical midpoint + offset");
+        // Both players comfortably inside zoomed frame!
+        Require(in.P1X > last.Rect.Left + 40.0F && in.P2X < last.Rect.Right - 40.0F &&
+                    in.P1Y > last.Rect.Bottom + 20.0F && in.P2Y < last.Rect.Top - 20.0F,
+                "Both P1 and P2 must remain framed inside zoomed-out viewport");
+
+        // Reuniting smoothly eases zoom back down to 1.0x without overshooting.
+        in.P2X = 632.0F;
+        in.P2Y = 80.0F;
+        in.NativeRect = {440.0F, 0.0F, 760.0F, 192.0F};
+        for (int f = 0; f < 140; ++f) {
+            last = cam.Step(in);
+            Require(last.Zoom >= 1.0F - 0.001F && last.Zoom <= Tuning::kMaxDynamicZoom + 0.001F,
+                    "Zooming back in must stay cleanly within [1.0, kMaxDynamicZoom]");
+        }
+        Require(std::fabs(last.Zoom - 1.0F) < 0.02F && std::fabs(last.Rect.CenterX() - 616.0F) < 3.0F,
+                "Reuniting players must smoothly ease zoom back to 1.0x centered on midpoint");
+    }
+
+    // 3. Strict zone-clamped zoom-out: short/narrow zones & wall clamping NEVER expose OOB void!
+    {
+        // 3a. Single-screen-tall horizontal corridor (boundsH = 192 -> maxZoneZoom = 1.0x)
+        Nsmb2DynamicCoopCamera camShort;
+        auto in = makeBaseInput();
+        in.ZoneBounds = {0.0F, 0.0F, 2400.0F, 192.0F};
+        in.EffectiveBounds = {0.0F, 0.0F, 2400.0F, 192.0F};
+        in.P1X = 500.0F;
+        in.P2X = 860.0F; // wide separation, but zone height = 192!
+        Nsmb2DynamicCameraOutput out{};
+        for (int f = 0; f < 90; ++f) {
+            out = camShort.Step(in);
+            Require(out.Zoom <= 1.0001F &&
+                        out.Rect.Bottom >= -0.01F && out.Rect.Top <= 192.01F &&
+                        out.Rect.Left >= -0.01F && out.Rect.Right <= 2400.01F,
+                    "192u-tall corridor must clamp zoom to 1.0x with zero OOB top/bottom void");
+        }
+        // Still tracks horizontal midpoint (clamped by leader guard at 1.0x)!
+        Require(out.Rect.CenterX() > 540.0F,
+                "Even at 1.0x zone-clamped height, dynamic camera still pans smoothly toward midpoint");
+
+        // 3b. Medium-height zone (boundsH = 240 = 15 tiles -> maxZoneZoom = 1.25x exact!)
+        Nsmb2DynamicCoopCamera camMed;
+        in = makeBaseInput();
+        in.ZoneBounds = {100.0F, 40.0F, 2000.0F, 280.0F}; // H = 240 -> 240/192 = 1.25x
+        in.EffectiveBounds = {100.0F, 40.0F, 2000.0F, 280.0F};
+        in.NativeRect = {100.0F, 40.0F, 420.0F, 232.0F};
+        in.P1X = 120.0F; // near left zone wall!
+        in.P2X = 520.0F;
+        for (int f = 0; f < 100; ++f) {
+            out = camMed.Step(in);
+            Require(out.Zoom <= 1.2501F &&
+                        out.Rect.Left >= 99.99F && out.Rect.Right <= 2000.01F &&
+                        out.Rect.Bottom >= 39.99F && out.Rect.Top <= 280.01F,
+                    "Medium 240u-tall zone near left wall must clamp zoom to 1.25x and Left >= 100");
+        }
+        Require(std::fabs(out.Zoom - 1.25F) < 0.02F && std::fabs(out.Rect.Left - 100.0F) < 0.1F,
+                "Medium zone must reach exact 1.25x zoom clamped cleanly against left zone wall");
+
+        // 3c. Narrow shaft (boundsW = 384 -> maxZoneZoom = 1.20x)
+        Nsmb2DynamicCoopCamera camNarrow;
+        in = makeBaseInput();
+        in.ZoneBounds = {0.0F, 0.0F, 384.0F, 1200.0F}; // W = 384 -> 384/320 = 1.20x
+        in.EffectiveBounds = {0.0F, 0.0F, 384.0F, 1200.0F};
+        in.NativeRect = {32.0F, 100.0F, 352.0F, 292.0F};
+        in.P1X = 120.0F;
+        in.P2X = 260.0F;
+        in.P1Y = 150.0F;
+        in.P2Y = 420.0F; // huge vertical split
+        for (int f = 0; f < 100; ++f) {
+            out = camNarrow.Step(in);
+            Require(out.Zoom <= 1.2001F &&
+                        out.Rect.Left >= -0.01F && out.Rect.Right <= 384.01F,
+                    "Narrow 384u shaft must clamp zoom to 1.20x and keep X inside [0, 384]");
+        }
+        Require(std::fabs(out.Zoom - 1.20F) < 0.02F,
+                "Narrow vertical shaft must reach exact 1.20x zone-clamped zoom");
+    }
+
+    // 4. Vertical jump deadzone: small hops must NOT bounce camera Y!
+    {
+        Nsmb2DynamicCoopCamera camJump;
+        auto in = makeBaseInput();
+        in.P1X = 600.0F;
+        in.P2X = 640.0F;
+        in.P1Y = 64.0F;
+        in.P2Y = 64.0F;
+        in.NativeRect = {440.0F, 0.0F, 760.0F, 192.0F}; // nativeCy = 96
+        Nsmb2DynamicCameraOutput base{};
+        for (int f = 0; f < 60; ++f) {
+            base = camJump.Step(in);
+        }
+        const float restCy = base.Rect.CenterY();
+        // P1 does a short hop (+36u -> midpoint rises +18u <= 20u deadzone)
+        in.P1Y = 100.0F;
+        Nsmb2DynamicCameraOutput hop{};
+        for (int f = 0; f < 10; ++f) {
+            hop = camJump.Step(in);
+        }
+        Require(std::fabs(hop.Rect.CenterY() - restCy) < 1.5F,
+                "Small player hop within vertical deadzone must keep camera Y steady");
+    }
+
+    // 5. Leader-safe edge guard when separation exceeds max zoomed view (graceful bubble rescue!).
+    {
+        Nsmb2DynamicCoopCamera camGuard;
+        auto in = makeBaseInput();
+        in.P1X = 600.0F;
+        in.P2X = 1200.0F; // dx = 600u > max zoomed width 464u!
+        in.P1IsLeader = true;
+        in.P2IsLeader = false;
+        Nsmb2DynamicCameraOutput out{};
+        for (int f = 0; f < 120; ++f) {
+            out = camGuard.Step(in);
+        }
+        Require(in.P1X >= out.Rect.Left + Tuning::kLeaderHorizEdgeGuard - 3.0F &&
+                    in.P1X <= out.Rect.Right - Tuning::kLeaderHorizEdgeGuard + 3.0F,
+                "Camera leader (P1) must stay safely inside viewport when players exceed max zoom");
+        Require(in.P2X > out.Rect.Right + 24.0F,
+                "Trailing player (P2) past max zoom must cleanly cross NSMB2's +24u off-screen bubble tether");
+    }
+
+    // 6. All automatic suspension / yield conditions + Pause hold + Zone change instant reset!
+    {
+        const auto verifySmoothYield = [&](const char* label, auto mutateInput, Suspend expectedReason) {
+            Nsmb2DynamicCoopCamera cam;
+            auto in = makeBaseInput();
+            in.P1X = 600.0F;
+            in.P2X = 960.0F;
+            for (int f = 0; f < 80; ++f) {
+                (void)cam.Step(in);
+            }
+            Require(cam.CurrentZoom() > 1.35F && cam.CurrentBlend() > 0.99F, label);
+
+            mutateInput(in);
+            Nsmb2DynamicCameraOutput firstYield = cam.Step(in);
+            Require(firstYield.SuspendReason == expectedReason, label);
+            if (expectedReason != Suspend::ScreenWipe && expectedReason != Suspend::NotInCoopCourse &&
+                expectedReason != Suspend::CameraInactive) {
+                // Smooth yield: must NOT snap immediately to 0 in 1 frame!
+                Require(firstYield.Active && firstYield.BlendWeight > 0.5F, label);
+            }
+            Nsmb2DynamicCameraOutput settled = firstYield;
+            for (int f = 0; f < 40; ++f) {
+                settled = cam.Step(in);
+            }
+            Require(!settled.Active && !settled.ApplyWrite &&
+                        std::fabs(settled.Zoom - in.NativeZoom) < 0.001F,
+                    label);
+        };
+
+        verifySmoothYield("Classic setting yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.DynamicSettingEnabled = false; },
+                          Suspend::DisabledOrClassic);
+        verifySmoothYield("Solo play yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.CoopCourseActive = false; },
+                          Suspend::NotInCoopCourse);
+        verifySmoothYield("Autoscroller yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.AutoScrollActive = true; },
+                          Suspend::AutoScroller);
+        verifySmoothYield("Boss/fixed room yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.BossOrFixedRoom = true; },
+                          Suspend::BossOrFixedRoom);
+        verifySmoothYield("Flagpole/Goal sequence yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.GoalOrSpecialZoom = true; },
+                          Suspend::GoalOrSpecialZoom);
+        verifySmoothYield("Zone transition yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.ZoneTransitioning = true; },
+                          Suspend::GoalOrSpecialZoom);
+        verifySmoothYield("CameraOverride/wave yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.CameraOverrideActive = true; },
+                          Suspend::CameraOverride);
+        verifySmoothYield("EventMgr cutscene/pipe/door/cannon yields cleanly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.EventMgrActive = true; },
+                          Suspend::EventOrCutscene);
+        verifySmoothYield("Screen wipe fade yields immediately to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.ScreenWipeActive = true; },
+                          Suspend::ScreenWipe);
+        verifySmoothYield("Bubbled/single active player yields smoothly to native camera",
+                          [](Nsmb2DynamicCameraInput& in) { in.P2Trackable = false; },
+                          Suspend::SingleOrNoPlayer);
+
+        // Pause menu holds exact dynamic framing steady without drifting!
+        Nsmb2DynamicCoopCamera camPause;
+        auto in = makeBaseInput();
+        in.P1X = 600.0F;
+        in.P2X = 940.0F;
+        Nsmb2DynamicCameraOutput beforePause{};
+        for (int f = 0; f < 80; ++f) {
+            beforePause = camPause.Step(in);
+        }
+        in.Paused = true;
+        Nsmb2DynamicCameraOutput duringPause = camPause.Step(in);
+        Require(duringPause.SuspendReason == Suspend::Paused &&
+                    duringPause.Active && duringPause.ApplyWrite &&
+                    std::fabs(duringPause.Zoom - beforePause.Zoom) < 0.0001F &&
+                    std::fabs(duringPause.Rect.CenterX() - beforePause.Rect.CenterX()) < 0.0001F,
+                "Course Pause must hold current dynamic framing steady without snapping or drifting");
+
+        // Zone change immediately resets smoother (zero pan from old zone to new zone!).
+        in.Paused = false;
+        in.ZoneBounds = {3000.0F, 0.0F, 5000.0F, 384.0F};
+        in.EffectiveBounds = {3000.0F, 0.0F, 5000.0F, 384.0F};
+        in.NativeRect = {3000.0F, 0.0F, 3320.0F, 192.0F};
+        in.P1X = 3100.0F;
+        in.P2X = 3120.0F;
+        const auto afterZone = camPause.Step(in);
+        Require(afterZone.Rect.Left >= 2999.99F && afterZone.Rect.Right <= 5000.01F &&
+                    std::fabs(afterZone.Zoom - 1.0F) < 0.01F,
+                "Zone change must reset dynamic camera immediately to new zone native rect");
+    }
+
+    // 7. End-to-end guest-memory hook pipeline across ALL 10 worldwide ROM tables:
+    //    RootTask::calc restore -> StageCamera::execute native -> PlayerObject::execute
+    //    dynamic write -> P2 PlayerObject::execute 1-branch no-op -> CourseScene::execute
+    //    no-op -> next frame RootTask::calc compare-before-write native restore!
+    for (const auto& build : kNsmb2CoopBuilds) {
+        const auto& a = build.Addresses;
+        FakeGuestMemory mem;
+        mem.WritableDataStart = build.Segments.DataAddress;
+        PopulateCoopBuildSignatures(mem, build);
+
+        constexpr uint32_t kNetMgr       = 0x14001000U;
+        constexpr uint32_t kErrMgr       = 0x14001200U;
+        constexpr uint32_t kFlagMgr      = 0x14001400U;
+        constexpr uint32_t kNetData      = 0x14001600U;
+        constexpr uint32_t kWipeTop      = 0x14001800U;
+        constexpr uint32_t kWipeBot      = 0x14001900U;
+        constexpr uint32_t kFaderIdle    = 0x14001A00U;
+        constexpr uint32_t kPlayerMgr    = 0x14002000U;
+        constexpr uint32_t kAreaTask     = 0x14003000U;
+        constexpr uint32_t kEventMgr     = 0x14003200U;
+        constexpr uint32_t kStageCam     = 0x14004000U;
+        constexpr uint32_t kZoneSettings = 0x14004800U;
+        constexpr uint32_t kGoalCtrl     = 0x14004900U;
+        constexpr uint32_t kAutoScroll   = 0x14004A00U;
+        constexpr uint32_t kP1           = 0x14010000U;
+        constexpr uint32_t kP2           = 0x14020000U;
+
+        mem.MapRange(kNetMgr, 0x80U, 0U);
+        mem.MapRange(kErrMgr, 0x80U, 0U);
+        mem.MapRange(kFlagMgr, 0x40U, 0U);
+        mem.MapRange(kNetData, 0x200U, 0U);
+        mem.MapRange(kWipeTop, 0x20U, 0U);
+        mem.MapRange(kWipeBot, 0x20U, 0U);
+        mem.MapRange(kFaderIdle, 0x10U, 0U);
+        mem.MapRange(kPlayerMgr, 0x80U, 0U);
+        mem.MapRange(kAreaTask, 0x80U, 0U);
+        mem.MapRange(kEventMgr, 0x40U, 0U);
+        mem.MapRange(kStageCam, 0x140U, 0U);
+        mem.MapRange(kZoneSettings, 0x40U, 0U);
+        mem.MapRange(kGoalCtrl, 0x20U, 0U);
+        mem.MapRange(kAutoScroll, 0x30U, 0U);
+        mem.MapRange(kP1, 0x4800U, 0U);
+        mem.MapRange(kP2, 0x4800U, 0U);
+        mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
+        mem.MapRange(a.CameraSharedFlagAddr, 4U, 0U);
+
+        mem.PutU32(a.NetGameMgrPtr, kNetMgr);
+        mem.PutU32(a.NetGameErrMgrPtr, kErrMgr);
+        mem.PutU32(a.NetGameFlagMgrPtr, kFlagMgr);
+        mem.PutU32(a.NetGameDataPtr, kNetData);
+        mem.PutU32(a.WipeMgrTopPtr, kWipeTop);
+        mem.PutU32(a.WipeMgrBottomPtr, kWipeBot);
+        mem.PutU32(a.PlayerMgrPtr, kPlayerMgr);
+        mem.PutU32(a.AreaTaskPtr, kAreaTask);
+        mem.PutU32(a.EventMgrPtr, kEventMgr);
+        mem.PutU32(a.StageCameraPtr, kStageCam);
+
+        mem.PutU32(kNetMgr + Off::kNetMgrState, kNetStateCoopActive);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        mem.PutU32(kWipeTop + Off::kWipeMgrFader0Ptr, kFaderIdle);
+        mem.PutU32(kWipeBot + Off::kWipeMgrFader0Ptr, kFaderIdle);
+        mem.PutU8(kFaderIdle + Off::kWipeFaderState, Off::kWipeFaderIdle);
+
+        mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 0U, kP1);
+        mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 4U, kP2);
+        mem.PutU16(kPlayerMgr + Off::kPlayerMgrActiveMask, 0x0003U);
+        mem.PutU32(kPlayerMgr + Off::kPlayerMgrBubbleMask, 0U);
+
+        const auto putF = [&](uint32_t addr, float v) {
+            mem.PutU32(addr, std::bit_cast<uint32_t>(v));
+        };
+        const auto getF = [&](uint32_t addr) {
+            return std::bit_cast<float>(mem.GetU32(addr));
+        };
+
+        putF(kP1 + Off::kPlayerPosXOff, 600.0F);
+        putF(kP1 + Off::kPlayerPosYOff, 64.0F);
+        mem.PutU8(kP1 + Off::kPlayerIsCamLeaderOff, 1U);
+        putF(kP2 + Off::kPlayerPosXOff, 960.0F);
+        putF(kP2 + Off::kPlayerPosYOff, 140.0F);
+        mem.PutU8(kP2 + Off::kPlayerIsCamLeaderOff, 0U);
+
+        // Configure StageCamera + sub-controllers
+        mem.PutU8(kStageCam + Off::kStageCamActive, 1U);
+        mem.PutU32(kStageCam + Off::kStageCamZoneSettingsPtr, kZoneSettings);
+        mem.PutU32(kStageCam + Off::kStageCamAutoScrollPtr, kAutoScroll);
+        putF(kZoneSettings + Off::kZoneSettingsMaxZoom, 1.0F);
+        mem.PutU32(kZoneSettings + Off::kZoneSettingsGoalCtrlPtr, kGoalCtrl);
+        // CameraOverride inactive sentinels
+        putF(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverrideZoomOff, 0.0F);
+        mem.PutU32(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverridePosXOff,
+                   Off::kCameraOverridePosSentinel);
+        mem.PutU32(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverridePosYOff,
+                   Off::kCameraOverridePosSentinel);
+        mem.PutU8(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverrideWaveFlagOff, 0U);
+
+        auto writeNativeStageCam = [&]() {
+            putF(kStageCam + Off::kStageCamZoom, 1.0F);
+            putF(kStageCam + Off::kStageCamZoneBounds + 0x00U, 0.0F);
+            putF(kStageCam + Off::kStageCamZoneBounds + 0x04U, 0.0F);
+            putF(kStageCam + Off::kStageCamZoneBounds + 0x08U, 2400.0F);
+            putF(kStageCam + Off::kStageCamZoneBounds + 0x0CU, 384.0F);
+            putF(kStageCam + Off::kStageCamEffectiveBounds + 0x00U, 0.0F);
+            putF(kStageCam + Off::kStageCamEffectiveBounds + 0x04U, 0.0F);
+            putF(kStageCam + Off::kStageCamEffectiveBounds + 0x08U, 2400.0F);
+            putF(kStageCam + Off::kStageCamEffectiveBounds + 0x0CU, 384.0F);
+            putF(kStageCam + Off::kStageCamRect + 0x00U, 440.0F);
+            putF(kStageCam + Off::kStageCamRect + 0x04U, 0.0F);
+            putF(kStageCam + Off::kStageCamRect + 0x08U, 760.0F);
+            putF(kStageCam + Off::kStageCamRect + 0x0CU, 192.0F);
+            putF(kStageCam + Off::kStageCamScreenRect + 0x00U, 440.0F);
+            putF(kStageCam + Off::kStageCamScreenRect + 0x04U, -192.0F);
+            putF(kStageCam + Off::kStageCamScreenRect + 0x08U, 760.0F);
+            putF(kStageCam + Off::kStageCamScreenRect + 0x0CU, 0.0F);
+        };
+
+        Nsmb2CoopHooks coop;
+        StarboardCtr::CoopPortInput mockP2{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+        coop.SetEnabled(true);
+        coop.SetDynamicCameraEnabled(true);
+        coop.SetPort1Source([](void* ctx) noexcept {
+            return *static_cast<StarboardCtr::CoopPortInput*>(ctx);
+        }, &mockP2);
+        coop.SetTwoControllersLinkedSource([](void*) noexcept { return true; }, nullptr);
+        Require(coop.Update(mem) && coop.GetStats().CourseSceneExecPatched &&
+                    coop.GetStats().PlayerObjExecPatched,
+                "Dynamic camera hooks must patch cleanly on every worldwide ROM");
+
+        uint32_t regs[16]{};
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+
+        for (int f = 0; f < 60; ++f) {
+            // Frame start: Hook 1 restores native StageCamera before StageCamera::execute()!
+            Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                        nextPc == a.RootTaskCalcOrigPc,
+                    "RootTask hook must succeed on every dynamic camera frame");
+            if (f > 0) {
+                Require(std::fabs(getF(kStageCam + Off::kStageCamZoom) - 1.0F) < 0.0001F &&
+                            std::fabs(getF(kStageCam + Off::kStageCamRect + 0x00U) - 440.0F) < 0.0001F &&
+                            std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x00U) - 440.0F) < 0.0001F,
+                        "RootTask pre-hook must restore native StageCamera before StageCamera::execute()");
+            }
+            // Simulate StageCamera::execute() writing native frame output
+            writeNativeStageCam();
+
+            // P1 PlayerObject::execute runs dynamic camera ONCE for this frame!
+            const uint64_t framesBefore = coop.GetStats().DynamicCameraFrames;
+            Require(coop.ExecuteHook(kCoopCamPlayerExecPc, st, mem, &nextPc) &&
+                        nextPc == a.PlayerObjExecOrigPc,
+                    "PlayerObject::execute hook must apply dynamic camera and branch to OrigPc");
+            Require(coop.GetStats().DynamicCameraFrames == framesBefore + 1U,
+                    "First PlayerObject::execute must write dynamic StageCamera once");
+
+            // P2 PlayerObject::execute + CourseScene::execute must be 1-branch no-ops this frame!
+            Require(coop.ExecuteHook(kCoopCamPlayerExecPc, st, mem, &nextPc) &&
+                        nextPc == a.PlayerObjExecOrigPc &&
+                        coop.GetStats().DynamicCameraFrames == framesBefore + 1U,
+                    "Second PlayerObject::execute must not double-step dynamic camera");
+            Require(coop.ExecuteHook(kCoopCamCourseExecPc, st, mem, &nextPc) &&
+                        nextPc == a.CourseSceneExecOrigPc &&
+                        coop.GetStats().DynamicCameraFrames == framesBefore + 1U,
+                    "CourseScene::execute must branch to OrigPc without double-stepping");
+        }
+
+        // After 60 frames with P1=600, P2=960, StageCamera must be zoomed out & centered near 780,
+        // with mScreenRect {L, -T, R, -B} and derived edges (+0x6C..+0x88) 100% consistent!
+        const float dynZoom = getF(kStageCam + Off::kStageCamZoom);
+        const float dynL = getF(kStageCam + Off::kStageCamRect + 0x00U);
+        const float dynB = getF(kStageCam + Off::kStageCamRect + 0x04U);
+        const float dynR = getF(kStageCam + Off::kStageCamRect + 0x08U);
+        const float dynT = getF(kStageCam + Off::kStageCamRect + 0x0CU);
+        Require(dynZoom > 1.35F && dynZoom <= Tuning::kMaxDynamicZoom + 0.001F &&
+                    std::fabs(0.5F * (dynL + dynR) - 780.0F) < 6.0F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDerivedLeft) - dynL) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDerivedRight) - dynR) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDerivedTop) - dynT) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDerivedBottom) - dynB) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x00U) - dynL) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x04U) - (-dynT)) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x08U) - dynR) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x0CU) - (-dynB)) < 0.001F,
+                "Guest StageCamera derived edges & mScreenRect must match dynamic zoomed rect on all 10 builds");
+
+        // Verify FormatPerfMetrics includes cam_dyn=1 and cam_zoom=
+        char perfBuf[256]{};
+        const size_t perfLen = coop.FormatPerfMetrics(perfBuf, sizeof(perfBuf));
+        Require(perfLen > 0U && std::strstr(perfBuf, "cam_dyn=1 cam_zoom=1.") != nullptr,
+                "FormatPerfMetrics must report active dynamic camera telemetry");
+
+        // Verify Classic toggle + Autoscroller suspension via live guest memory!
+        mem.PutU8(kAutoScroll + Off::kAutoScrollHasFlag, 1U);
+        mem.PutU8(kAutoScroll + Off::kAutoScrollActiveFlag, 1U);
+        for (int f = 0; f < 30; ++f) {
+            (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+            writeNativeStageCam();
+            (void)coop.ExecuteHook(kCoopCamPlayerExecPc, st, mem, &nextPc);
+        }
+        Require(!coop.GetStats().DynamicCameraActive &&
+                    coop.GetStats().LastCameraSuspendReason == Suspend::AutoScroller &&
+                    std::fabs(getF(kStageCam + Off::kStageCamZoom) - 1.0F) < 0.001F,
+                "Guest AutoScrollCtrl +0x0E must yield camera cleanly back to native 1.0x");
+    }
+
+    // 8. Settings callback wiring check (OnNsmb2SettingChanged for coop_camera).
+    {
+        const auto& hooks = StarboardCtr::GetTitleHooks();
+        Require(hooks.Settings.OnSettingChanged != nullptr,
+                "Settings provider must expose OnSettingChanged");
+        hooks.Settings.OnSettingChanged("coop_camera", 0); // Classic
+        hooks.Settings.OnSettingChanged("coop_camera", 1); // Dynamic (default restored)
+    }
+}
+
 int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
     TestEndToEndCoopHooks();
     TestAllTenBuildsCoopHooksEndToEnd();
     TestCoopUxFixesReserveReturnToMapAndP2Pause();
+    TestDynamicCoopCamera();
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
 

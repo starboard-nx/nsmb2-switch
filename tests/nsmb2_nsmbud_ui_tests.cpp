@@ -1816,6 +1816,17 @@ void TestOverlayModesAndRendering() {
                 Require(trCol != nullptr && trCol[0] != '\0' &&
                             trDesc != nullptr && trDesc[0] != '\0',
                         "All 11 languages must translate Player collision and its On/Off vanilla vs Wonder description");
+                const char* trCam = TranslateNsmb2UiText("Co-op camera", lang);
+                const char* trDyn = TranslateNsmb2UiText("Dynamic", lang);
+                const char* trCls = TranslateNsmb2UiText("Classic", lang);
+                const char* trCamDesc = TranslateNsmb2UiText(
+                    "Dynamic tracks both players with smooth NSMB U Deluxe-style zone-clamped zoom-out; Classic follows the camera leader like vanilla 3DS",
+                    lang);
+                Require(trCam != nullptr && trCam[0] != '\0' && std::string_view(trCam) != "Co-op camera" &&
+                            trDyn != nullptr && trDyn[0] != '\0' && std::string_view(trDyn) != "Dynamic" &&
+                            trCls != nullptr && trCls[0] != '\0' && std::string_view(trCls) != "Classic" &&
+                            trCamDesc != nullptr && trCamDesc[0] != '\0',
+                        "All 11 languages must translate Co-op camera, Dynamic, Classic, and its description");
                 const auto mapStr = GetNsmb2LocalizedStrings(lang);
                 Require(mapStr.ChooseWorldHint != "World" &&
                             mapStr.TravelHint != "Travel" &&
