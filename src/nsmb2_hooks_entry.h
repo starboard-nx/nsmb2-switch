@@ -102,7 +102,9 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
-// Neutral mild CAS + edge-gated 3D-only FXAA + 8x anisotropy matches 4K
+// Neutral mild CAS + Tegra X1 hardware MSAA (4x docked / 2x handheld via
+// DefaultDeko3dMsaa = 1, which auto-disables FXAA on MSAA targets while keeping
+// fxaa=1 as a fallback if MSAA is disabled) + 8x anisotropy matches 4K
 // silhouette clarity with zero 2D HUD blur, zero tile blur, and authentic
 // NSMB2 palette (no bloom haze, no depth crease AO).
 inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.20\n";

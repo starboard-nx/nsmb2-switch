@@ -237,6 +237,12 @@ void TestIdentityAndHooks() {
             "NSMB2 must opt in to async 2D-world smart texture upscaling");
     Require(hooks.GpuScaleForceWorldTextures,
             "NSMB2 must opt in to Maxwell GPU 2x ScaleForce world & dynamic-atlas upscaling");
+    Require(hooks.DefaultDeko3dMsaa == 1U,
+            "NSMB2 must enable Tegra X1 GM20B hardware MSAA auto mode (4x docked / 2x handheld)");
+    Require(!Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.20F, 4.5F, 4.5F, 4U) &&
+                !Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.20F, 3.0F, 3.0F, 2U) &&
+                Fast::Deko3d::PicaPostFxaaActiveForTarget(true, true, 0.20F, 4.5F, 4.5F, 1U),
+            "NSMB2 MSAA targets (4x docked / 2x handheld) must auto-disable FXAA while keeping fxaa=1 fallback at 1x");
     Require(hooks.InstallGraphicsDefaults != nullptr,
             "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
     Require(hooks.DefaultConfigFiles.size() == 6U,
@@ -1405,8 +1411,11 @@ std::vector<uint8_t> MakeSyntheticCoinCtpk(uint16_t width, uint16_t height, uint
     ctpk[0x34U] = 1U;                                        // mipLevels
     std::memcpy(ctpk.data() + 0x50U, "coin.tga", 9U);
 
-    // Populate each of the 16 24x24 frames (3x3 8x8 ETC1A4 tiles) deterministically.
+    // Populate each of the 16 24x24 frames (3x3 8x8 tiles) deterministically.
     const uint32_t tilesX = width / 8U;
+    const uint32_t tilesY = height / 8U;
+    const size_t tileCount = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesY);
+    const size_t tileBytes = (tileCount > 0U && rawBytes >= tileCount) ? (rawBytes / tileCount) : 0U;
     for (uint32_t fr = 0U; fr < kNsmb2CoinFrameCount; ++fr) {
         for (uint32_t dy = 0U; dy < 3U; ++dy) {
             const uint32_t ty = fr * 3U + dy;
@@ -1417,8 +1426,11 @@ std::vector<uint8_t> MakeSyntheticCoinCtpk(uint16_t width, uint16_t height, uint
                 if (dx >= tilesX) {
                     continue;
                 }
-                const size_t tileOff = texSecOff + (static_cast<size_t>(ty) * tilesX + dx) * 64U;
-                for (size_t b = 0U; b < 64U; ++b) {
+                const size_t tileOff = texSecOff + (static_cast<size_t>(ty) * tilesX + dx) * tileBytes;
+                if (tileOff + tileBytes > ctpk.size()) {
+                    continue;
+                }
+                for (size_t b = 0U; b < tileBytes; ++b) {
                     ctpk[tileOff + b] = static_cast<uint8_t>((fr * 19U + dy * 7U + dx * 3U + b) & 0xFFU);
                 }
             }
