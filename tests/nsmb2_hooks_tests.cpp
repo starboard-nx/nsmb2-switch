@@ -1,4 +1,5 @@
 #include "fast/backends/gfx_deko3d_pica_pipeline.h"
+#include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_runtime_hooks.h"
@@ -1521,7 +1522,10 @@ void TestDynamicAtlasCoinSubTileRules() {
             r.Context = this;
             r.LocateFile = [](void* ctx, std::string_view path, uint64_t* outOff, uint64_t* outSz) -> bool {
                 auto* self = static_cast<FakeRomFs*>(ctx);
-                const auto it = self->Extents.find(std::string(path));
+                auto it = self->Extents.find(std::string(path));
+                if (it == self->Extents.end() && !path.empty() && path.front() != '/') {
+                    it = self->Extents.find("/" + std::string(path));
+                }
                 if (it == self->Extents.end()) {
                     return false;
                 }
@@ -1603,10 +1607,15 @@ void TestDynamicAtlasCoinSubTileRules() {
     index.MatchTouchedCells(1024U, 1024U, 13U, atlas1024, untouched, matches);
     Require(matches.empty(), "untouched dirty rect must not match coin cell (360,0)");
 
-    // 3. BuildVirtualRomFsFiles hook must emit 0 virtual RomFS files (zero layered RomFS overhead).
+    // 3. BuildVirtualRomFsFiles hook preloads located hot RomFS archives (such as Unit/J_Kihon.sarc)
+    //    into static memory buffers with exact payload fidelity alongside coin sub-tile discovery.
     std::vector<StarboardCtr::TitleVirtualRomFsFile> virtualFiles;
     hooks.BuildVirtualRomFsFiles(romFs.Reader(), virtualFiles);
-    Require(virtualFiles.empty(), "BuildNsmb2VirtualRomFsAndSubTileRules must not add virtual RomFS files");
+    Require(virtualFiles.size() == 1U &&
+                virtualFiles[0].Path == "Unit/J_Kihon.sarc" &&
+                virtualFiles[0].VirtualSize == kihonSarc.size() &&
+                virtualFiles[0].StaticData == kihonSarc,
+            "BuildNsmb2VirtualRomFsAndSubTileRules must preload located Unit/J_Kihon.sarc verbatim");
 
     // 4. Fallback archive (/Unit/J_Chika.sarc when J_Kihon.sarc is absent).
     FakeRomFs fallbackRomFs;
@@ -1817,6 +1826,213 @@ void TestTitleSubPanelZeroBlinkAndBootPrewarm() {
             "BootPrewarmTextures must include ft_Copylight_00, Title logo (blocking) and World Map UI + CS_W1 3D (non-blocking)");
 }
 
+void TestBootRomFsPreload() {
+    // 1. Verify all explicit RomFS preload lists: non-empty, pure printable ASCII,
+    //    no leading/trailing slashes, no backslashes or "..", zero duplicates across all lists.
+    Require(!kNsmb2CoreRomFsPaths.empty() && !kNsmb2HotLayoutRomFsPaths.empty() &&
+                !kNsmb2HotGameplayRomFsPaths.empty() && !kNsmb2HotStreamRomFsPaths.empty(),
+            "All NSMB2 RomFS preload path lists must be non-empty");
+    Require(!kNsmb2CoreDirPrefixes.empty() && !kNsmb2GameplayDirPrefixes.empty(),
+            "All NSMB2 RomFS preload directory prefix lists must be non-empty");
+
+    std::unordered_set<std::string_view> allExplicitPaths;
+    const auto verifyExplicitList = [&](const auto& list) {
+        for (std::string_view p : list) {
+            Require(boot_romfs_detail::IsValidRomFsRelativePath(p),
+                    "NSMB2 RomFS preload path must be valid relative ASCII");
+            Require(allExplicitPaths.insert(p).second,
+                    "NSMB2 RomFS preload path lists must have zero intra-list or cross-list duplicates");
+        }
+    };
+    verifyExplicitList(kNsmb2CoreRomFsPaths);
+    verifyExplicitList(kNsmb2HotLayoutRomFsPaths);
+    verifyExplicitList(kNsmb2HotGameplayRomFsPaths);
+    verifyExplicitList(kNsmb2HotStreamRomFsPaths);
+
+    // 2. Verify RAM-tiered budget selection across all Switch memory profiles.
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(440ULL * kMiB, 380ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetAppletBytes,
+            "Constrained Switch Applet mode (~380-440 MiB) must select 16 MiB RomFS preload budget");
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(1024ULL * kMiB, 1024ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetLeanBytes,
+            "Standard 1 GiB heap must select 32 MiB RomFS preload budget");
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(3285ULL * kMiB, 1536ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetMediumBytes,
+            "Ryujinx 1536 MiB heap inside 3285 MiB process must gate on heap capacity (48 MiB)");
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(2048ULL * kMiB, 2048ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetMediumBytes,
+            "2 GiB dev heap must select 48 MiB RomFS preload budget");
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(3189ULL * kMiB, 3159ULL * kMiB) ==
+                kNsmb2RomFsPreloadBudgetFullBytes,
+            "Full Switch Title-Override (~3.2 GiB heap) must select 116 MiB RomFS preload budget");
+    Require(SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes,
+            "Unknown memory info (0, 0) must default cleanly to 32 MiB lean budget");
+
+    // 3. End-to-end preload against a synthetic multi-directory RomFS with out-of-order offsets,
+    //    zero-byte entries, giant non-preloaded looping .bcstm streams, and oversized files.
+    struct MockRomFs {
+        struct Entry {
+            uint64_t Offset = 0U;
+            std::vector<uint8_t> Bytes;
+        };
+        std::unordered_map<std::string, Entry> Entries;
+        std::vector<uint64_t> ReadOffsets;
+        uint64_t FailOffset = UINT64_MAX;
+
+        void Add(const std::string& relPath, uint64_t offset, size_t size, uint8_t seed) {
+            std::vector<uint8_t> data(size);
+            for (size_t i = 0U; i < size; ++i) {
+                data[i] = static_cast<uint8_t>((seed + i * 31U) & 0xFFU);
+            }
+            Entries[relPath] = Entry{offset, std::move(data)};
+        }
+
+        StarboardCtr::TitleRomFsReader Reader() noexcept {
+            StarboardCtr::TitleRomFsReader r{};
+            r.Context = this;
+            r.LocateFile = [](void* ctx, std::string_view path, uint64_t* outOff,
+                              uint64_t* outSz) -> bool {
+                auto* self = static_cast<MockRomFs*>(ctx);
+                while (!path.empty() && path.front() == '/') {
+                    path.remove_prefix(1U);
+                }
+                const auto it = self->Entries.find(std::string(path));
+                if (it == self->Entries.end()) {
+                    return false;
+                }
+                if (outOff != nullptr) *outOff = it->second.Offset;
+                if (outSz != nullptr) *outSz = it->second.Bytes.size();
+                return true;
+            };
+            r.ReadRange = [](void* ctx, uint64_t absOff, std::span<uint8_t> dst) -> bool {
+                auto* self = static_cast<MockRomFs*>(ctx);
+                self->ReadOffsets.push_back(absOff);
+                if (absOff == self->FailOffset) {
+                    return false;
+                }
+                for (const auto& [name, entry] : self->Entries) {
+                    (void)name;
+                    if (entry.Offset == absOff && entry.Bytes.size() == dst.size()) {
+                        if (!dst.empty()) {
+                            std::memcpy(dst.data(), entry.Bytes.data(), dst.size());
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            };
+            r.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                             std::vector<std::string>& outPaths) {
+                auto* self = static_cast<MockRomFs*>(ctx);
+                for (const auto& [name, entry] : self->Entries) {
+                    (void)entry;
+                    const std::string full = "/" + name;
+                    if (dirPrefix.empty() || full.starts_with(dirPrefix)) {
+                        outPaths.push_back(full);
+                    }
+                }
+            };
+            return r;
+        }
+    };
+
+    MockRomFs mock;
+    // Deliberately assign non-monotonic offsets to prove sequential offset sorting before I/O.
+    mock.Add("Sound/BigRedSound.bcsar", 90000U, 4096U, 0x11U);
+    mock.Add("Font/MarioFont32.bcfnt", 20000U, 1024U, 0x22U);
+    mock.Add("Message/US_English/Common.msbt", 30000U, 512U, 0x33U);
+    mock.Add("Course/1-1.sarc", 10000U, 768U, 0x44U);
+    mock.Add("Layout/TitleTop.arc", 25000U, 640U, 0x55U);
+    mock.Add("Model/CourseSelect/CS_W1.bcres", 40000U, 2048U, 0x66U);
+    mock.Add("Model/Distant_View/dv_Chika.bcres", 60000U, 1536U, 0x77U);
+    mock.Add("Model/Distant_View/dv_Sora.bcres", 55000U, 1280U, 0x88U);
+    mock.Add("Unit/J_Kihon.sarc", 120000U, 2560U, 0x99U);
+    mock.Add("Model/Demo/peach.bcres", 50000U, 3072U, 0xAAU);
+    mock.Add("Sound/stream/STRM_BGM_TITLE.bcstm", 95000U, 1024U, 0xBBU);
+    // Excluded: looping stage BGM stream (must remain streamed, not preloaded via /Sound/).
+    mock.Add("Sound/stream/STRM_BGM_CHIJOU.bcstm", 100000U, 4096U, 0xCCU);
+    // Excluded: 0-byte placeholder file.
+    mock.Add("Net/upload_dust.dat", 80000U, 0U, 0xDDU);
+
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> fullOut;
+    const auto fullStats = BuildNsmb2BootVirtualRomFsFiles(
+        mock.Reader(), fullOut, kNsmb2RomFsPreloadBudgetFullBytes);
+
+    Require(fullStats.FilesLoaded == 11U && fullOut.size() == 11U,
+            "Full-budget preload must load all 11 eligible non-stream + hot-stream files");
+    Require(fullStats.FilesSkippedBudget == 0U && fullStats.FilesFailedRead == 0U,
+            "Full-budget preload must have zero budget skips and zero read failures");
+    Require(fullStats.BytesLoaded == 18560U,
+            "Full-budget BytesLoaded must equal exact sum of eligible file sizes");
+
+    // Verify ReadRange executed in strictly ascending offset order (minimal microSD seeks).
+    Require(mock.ReadOffsets.size() == 11U, "Expected exactly 11 ReadRange calls");
+    for (size_t i = 1U; i < mock.ReadOffsets.size(); ++i) {
+        Require(mock.ReadOffsets[i - 1U] < mock.ReadOffsets[i],
+                "RomFS preload ReadRange calls must execute in strictly ascending byte-offset order");
+    }
+
+    // Verify exact byte fidelity, uniqueness, and exclusion of giant streaming BGM & 0-byte files.
+    std::unordered_set<std::string> loadedPaths;
+    for (const auto& vf : fullOut) {
+        Require(loadedPaths.insert(vf.Path).second,
+                "Emitted virtual RomFS files must not contain duplicate paths");
+        const auto it = mock.Entries.find(vf.Path);
+        Require(it != mock.Entries.end() && vf.VirtualSize == it->second.Bytes.size() &&
+                    vf.StaticData == it->second.Bytes,
+                "Emitted virtual RomFS payload must match base RomFS bytes verbatim");
+    }
+    Require(loadedPaths.count("Sound/BigRedSound.bcsar") == 1U &&
+                loadedPaths.count("Model/CourseSelect/CS_W1.bcres") == 1U &&
+                loadedPaths.count("Model/Distant_View/dv_Chika.bcres") == 1U &&
+                loadedPaths.count("Model/Distant_View/dv_Sora.bcres") == 1U &&
+                loadedPaths.count("Unit/J_Kihon.sarc") == 1U &&
+                loadedPaths.count("Sound/stream/STRM_BGM_TITLE.bcstm") == 1U,
+            "Core sound bank, World Map, pipe Distant_View, Unit, and Title stream must be preloaded");
+    Require(loadedPaths.count("Sound/stream/STRM_BGM_CHIJOU.bcstm") == 0U,
+            "Giant looping stage BGM .bcstm must NOT be preloaded by /Sound/ sweep");
+    Require(loadedPaths.count("Net/upload_dust.dat") == 0U,
+            "Zero-byte files must not be emitted as virtual RomFS entries");
+
+    // 4. Tight budget enforcement: core Stage 1 (BigRedSound + Font = 5120 B) fits, while
+    //    lower-priority Stage 4 Model/Demo/peach.bcres (3072 B) is cleanly skipped within budget.
+    mock.ReadOffsets.clear();
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> tightOut;
+    constexpr uint64_t kTightBudget = 6000U;
+    const auto tightStats = BuildNsmb2BootVirtualRomFsFiles(mock.Reader(), tightOut, kTightBudget);
+    Require(tightStats.BytesLoaded <= kTightBudget && tightStats.FilesSkippedBudget > 0U,
+            "Tight budget must strictly cap BytesLoaded and account skipped files");
+    std::unordered_set<std::string> tightPaths;
+    for (const auto& vf : tightOut) {
+        tightPaths.insert(vf.Path);
+    }
+    Require(tightPaths.count("Sound/BigRedSound.bcsar") == 1U &&
+                tightPaths.count("Font/MarioFont32.bcfnt") == 1U &&
+                tightPaths.count("Model/Demo/peach.bcres") == 0U,
+            "Tight budget must prioritize Stage 1 core sound/font over Stage 4 cutscene models");
+
+    // 5. Graceful handling of null reader, zero budget, and partial ReadRange failure.
+    StarboardCtr::TitleRomFsReader nullReader{};
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> emptyOut;
+    const auto nullStats = BuildNsmb2BootVirtualRomFsFiles(nullReader, emptyOut, kNsmb2RomFsPreloadBudgetFullBytes);
+    Require(nullStats.FilesLoaded == 0U && emptyOut.empty(),
+            "Null RomFS reader must return cleanly with 0 loaded files");
+
+    const auto zeroStats = BuildNsmb2BootVirtualRomFsFiles(mock.Reader(), emptyOut, 0U);
+    Require(zeroStats.FilesLoaded == 0U && emptyOut.empty(),
+            "Zero preload budget must return cleanly with 0 loaded files");
+
+    mock.ReadOffsets.clear();
+    mock.FailOffset = 50000U; // Model/Demo/peach.bcres fails read
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> partialOut;
+    const auto partialStats = BuildNsmb2BootVirtualRomFsFiles(
+        mock.Reader(), partialOut, kNsmb2RomFsPreloadBudgetFullBytes);
+    Require(partialStats.FilesFailedRead == 1U && partialStats.FilesLoaded == 10U &&
+                partialOut.size() == 10U,
+            "Single ReadRange failure must increment FilesFailedRead without aborting other files");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1842,6 +2058,7 @@ int main() {
     TestDynamicAtlasCoinSubTileRules();
     TestStarCoinSlotsOverlayAndDecoders();
     TestTitleSubPanelZeroBlinkAndBootPrewarm();
+    TestBootRomFsPreload();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);

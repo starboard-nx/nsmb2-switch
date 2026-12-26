@@ -1,5 +1,6 @@
 #include "nsmb2_hooks_entry.h"
 
+#include "nsmb2_boot_romfs.h"
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_nsmbud_overlay.h"
@@ -892,13 +893,24 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
-    (void)outFiles;
+    const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(reader, outFiles);
     const auto rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
 #if defined(__SWITCH__)
     if (!rules.empty()) {
         Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
     }
 #endif
+    std::fprintf(
+        stderr,
+        "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
+        "skipped_budget=%zu failed=%zu\n",
+        preloadStats.FilesLoaded,
+        static_cast<unsigned long long>(preloadStats.BytesLoaded),
+        static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
+        static_cast<unsigned long long>(preloadStats.BudgetBytes),
+        static_cast<double>(preloadStats.BudgetBytes) / (1024.0 * 1024.0),
+        preloadStats.FilesSkippedBudget,
+        preloadStats.FilesFailedRead);
     std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
 }
 

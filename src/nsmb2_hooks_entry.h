@@ -118,9 +118,10 @@ inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.20
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 
-// Boot-time RomFS inspection hook: registers NSMB2's 16-frame 4x AI gold coin
-// dynamic-atlas sub-tile replacement rules from the player's own /Unit/J_*.sarc
-// without emitting any virtual RomFS overrides.
+// Boot-time RomFS mount hook: preloads RAM-safe hot NSMB2 RomFS archives into
+// CtrLayeredRomFs static memory extents (eliminating live synchronous microSD
+// hitches) and registers NSMB2's 16-frame 4x AI gold coin dynamic-atlas
+// sub-tile replacement rules from the player's own /Unit/J_*.sarc.
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
