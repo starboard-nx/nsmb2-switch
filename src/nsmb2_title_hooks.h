@@ -247,6 +247,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 4 (USER-011): World Map top-right Lives & Reserve Item indicator
     // (MapSceneTop_00) - crisp proportional NSMBUD scale (0.76x).
+    // Gated by UpperDrawProbe 1 (MapSceneTop_00 bottom-left P_StCoinIcon_00)
+    // matching Region 3 so in-course Timer never falls into 0.76x World Map
+    // scaling for 1 frame during level-entry LowerHudPresent warmup!
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 282.0F;
@@ -264,6 +267,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.76F;
         r.WideSide = 1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.RequireUpperProbeMask = (1U << 1U);
         r.ExcludeUpperProbeMask = (1U << 0U);
         p.AddUpperHudRegion(r);
     }
@@ -437,7 +441,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
-    // Region 11: Suppress Course Timer during PauseTop_00.
+    // Region 11: Suppress stranded Course Timer whenever LowerHudPresent == false
+    // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,
+    // and post-clear exit) so native/0.76x Timer never flashes giant at top-right
+    // before relocating cleanly to 0.56x alongside Score! ExcludeUpperProbeMask(1<<1)
+    // keeps World Map top-right (Region 4) completely untouched.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 320.0F;
@@ -446,8 +454,11 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcBottom = 36.0F;
         r.MaxDrawWidth = 80.0F;
         r.MaxDrawHeight = 34.0F;
+        r.RequiredTextureWidth = 32U;
+        r.RequiredTextureHeight = 32U;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
-        r.RequireUpperProbeMask = (1U << 0U);
+        r.RequireLowerHudPresent = false;
+        r.ExcludeUpperProbeMask = (1U << 1U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);

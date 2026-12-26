@@ -542,13 +542,15 @@ void TestProfileAndLayoutBounds() {
                 MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F, 32U, 32U}, false, 1U) == 13,
             "PauseTop_00 UpperDrawProbe 0 must drop Coins, Timer, P-Meter, and Total Coins cleanly on Pause");
     // On fresh Course entry iris-open (lowerHudPresent=false for 1 frame, upperProbeMask=0),
-    // Region 10 suppresses giant un-relocated Course Coins while keeping World Map (probe 1)
-    // and rising flagpole scores (27.5..29u tall > 25u) completely untouched!
+    // Regions 10 & 11 suppress stranded giant Course Coins & Timer while keeping World Map
+    // (probe 1 -> Regions 3 & 4) and rising flagpole scores (27.5..29u tall > 25u) untouched!
     Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F, 32U, 32U}, false, 0U) == 10 &&
                 MatchUpperRegion(profile, {89.2F, 11.2F, 102.8F, 24.8F, 32U, 32U}, false, 0U) == 10 &&
+                MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F, 32U, 32U}, false, 0U) == 11 &&
                 MatchUpperRegion(profile, {14.0F, 7.0F, 62.6F, 34.5F, 32U, 32U}, false, 0U) == -1 &&
-                MatchUpperRegion(profile, {9.0F, 4.4F, 133.8F, 27.6F, 32U, 32U}, false, kWorldMapProbeMask) == 3,
-            "Region 10 must suppress stranded Course Coins during 1-frame LowerHud warmup without touching World Map or flagpole scores");
+                MatchUpperRegion(profile, {9.0F, 4.4F, 133.8F, 27.6F, 32U, 32U}, false, kWorldMapProbeMask) == 3 &&
+                MatchUpperRegion(profile, {286.8F, 5.0F, 394.0F, 56.2F, 32U, 32U}, false, kWorldMapProbeMask) == 4,
+            "Regions 10 & 11 must suppress stranded Course Coins & Timer during 1-frame LowerHud warmup without touching World Map or flagpole scores");
 
     // Verify exact .bclyt lower-screen gameplay HUD matching:
     //   0 = 1P Score (presence), 1 = 2P Score (presence), 2 = Lives,
