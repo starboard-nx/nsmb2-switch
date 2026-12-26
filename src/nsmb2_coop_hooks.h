@@ -30,6 +30,7 @@
 #include "starboard_coop.h"
 #include "starboard_coop_input.h"
 #include "starboard_title_hooks.h"
+#include "starboard_title_overlay.h"
 
 #include <array>
 #include <atomic>
@@ -37,9 +38,46 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <span>
+#include <utility>
 
 namespace StarboardTitle {
+
+// Translates a live co-op port sample (P2 Switch controller) into host
+// TitleOverlayButton bits for World Map Pause overlay navigation/confirm/cancel
+// (100% live player-driven pass-through, zero timed synthetic button presses).
+[[nodiscard]] inline uint32_t CoopPortToOverlayPauseButtons(
+    const StarboardCtr::CoopPortInput& cp) noexcept {
+    if (!cp.Joined || !cp.Connected) {
+        return 0U;
+    }
+    namespace B = StarboardCtr::TitleOverlayButton;
+    const uint32_t hid = cp.GuestButtons | cp.TapLatchedButtons;
+    uint32_t out = 0U;
+    if ((hid & (1U << 0U)) != 0U) out |= B::A;
+    if ((hid & (1U << 1U)) != 0U) out |= B::B;
+    if (StarboardCtr::CoopPortTriggersPause(cp)) out |= B::Plus;
+    if ((hid & (1U << 6U)) != 0U) out |= B::Up;
+    if ((hid & (1U << 7U)) != 0U) out |= B::Down;
+    if ((hid & (1U << 5U)) != 0U) out |= B::Left;
+    if ((hid & (1U << 4U)) != 0U) out |= B::Right;
+
+    const int32_t ax = std::abs(static_cast<int32_t>(cp.CirclePadX));
+    const int32_t ay = std::abs(static_cast<int32_t>(cp.CirclePadY));
+    constexpr int32_t kMenuStickThreshold = 50;
+    if (ay >= kMenuStickThreshold && ay >= ax) {
+        out |= (cp.CirclePadY > 0) ? B::Up : B::Down;
+    } else if (ax >= kMenuStickThreshold && ax > ay) {
+        out |= (cp.CirclePadX > 0) ? B::Right : B::Left;
+    } else if (ax == 0 && ay == 0) {
+        if ((hid & (1U << 30U)) != 0U) out |= B::Up;
+        if ((hid & (1U << 31U)) != 0U) out |= B::Down;
+        if ((hid & (1U << 29U)) != 0U) out |= B::Left;
+        if ((hid & (1U << 28U)) != 0U) out |= B::Right;
+    }
+    return out;
+}
 
 inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2PlayerCollisionOptions{{
     {"Off", "0"},
@@ -89,6 +127,7 @@ class Nsmb2CoopHooks {
         bool TitleMatchPatched = false;
         bool TitleModePatched = false;
         bool PlayerCollisionHookPatched = false;
+        bool CoursePausePatched = false;
         uint32_t UnreadableChecks = 0U;
         uint32_t LastNetState = 0U;
         uint16_t LastSceneId = 0U;
@@ -105,6 +144,9 @@ class Nsmb2CoopHooks {
         uint64_t P1ReserveItems = 0U;
         uint64_t P2ReserveItems = 0U;
         uint64_t P2Pauses = 0U;
+        uint64_t P2PauseMenuInputs = 0U;
+        uint64_t ReserveItemsSynced = 0U;
+        uint64_t CoopReturnToMapEnabled = 0U;
         uint64_t TitleCoopRedirects = 0U;
         uint64_t TitleCoopCancellations = 0U;
         uint64_t TitleSoloPickerPrompts = 0U;
@@ -127,6 +169,8 @@ class Nsmb2CoopHooks {
     using P1ZrSourceFn = bool (*)(void* context) noexcept;
     using P1ZlSourceFn = bool (*)(void* context) noexcept;
     using P1CoursePausedSourceFn = bool (*)(void* context) noexcept;
+    using WorldMapOverlayPauseSourceFn = bool (*)(void* context) noexcept;
+    using GuestPauseMenuSourceFn = bool (*)(void* context) noexcept;
     using TwoControllersLinkedFn = bool (*)(void* context) noexcept;
     using ConnectedControllerCountFn = uint32_t (*)(void* context) noexcept;
 
@@ -143,6 +187,10 @@ class Nsmb2CoopHooks {
     }
 
     [[nodiscard]] static bool DefaultP1CoursePausedSource(void* /*context*/) noexcept {
+        return false;
+    }
+
+    [[nodiscard]] static bool DefaultWorldMapOverlayPauseSource(void* /*context*/) noexcept {
         return false;
     }
 
@@ -199,18 +247,22 @@ class Nsmb2CoopHooks {
     }
 
     // Executes the complete World Map Pause 1P <-> 2P toggle handshake using the
-    // configured two-controller link check and an injected native applet runner
-    // (purely host-side, zero timed input injection, unit-testable on host).
-    template <typename AppletFn>
+    // configured two-controller link check and injected native 2P / 1P applet
+    // runners (purely host-side, zero timed input injection, unit-testable).
+    // Switching Co-op -> Solo invokes the 1P controller picker so the player
+    // chooses their single controller cleanly before leaving Co-op.
+    template <typename CoopAppletFn, typename SoloAppletFn>
     [[nodiscard]] WorldMapCoopToggleResult ToggleWorldMapCoop(
-        bool guestNetCoopActive, AppletFn&& runControllerApplet) noexcept {
+        bool guestNetCoopActive,
+        CoopAppletFn&& runCoopApplet,
+        SoloAppletFn&& runSoloApplet) noexcept {
         WorldMapCoopToggleResult out{};
         const bool currentlyCoop = DesiredCoopActive(guestNetCoopActive);
         if (!currentlyCoop) {
             bool paired = HasTwoControllersLinked();
             if (!paired) {
                 out.LaunchedApplet = true;
-                paired = runControllerApplet();
+                paired = runCoopApplet();
             }
             if (paired) {
                 SetWorldMapCoopEnabled(true);
@@ -222,11 +274,26 @@ class Nsmb2CoopHooks {
             }
             return out;
         }
+        out.LaunchedApplet = true;
+        if (!runSoloApplet()) {
+            out.CoopActiveAfter = true;
+            out.Changed = false;
+            return out;
+        }
         out.SyncSettingsOff = mSettingsEnabled.load(std::memory_order_acquire);
         SetWorldMapCoopEnabled(false);
         out.CoopActiveAfter = false;
         out.Changed = true;
         return out;
+    }
+
+    template <typename AppletFn>
+    [[nodiscard]] WorldMapCoopToggleResult ToggleWorldMapCoop(
+        bool guestNetCoopActive, AppletFn&& runControllerApplet) noexcept {
+        return ToggleWorldMapCoop(
+            guestNetCoopActive,
+            std::forward<AppletFn>(runControllerApplet),
+            []() noexcept { return true; });
     }
 
     void NotifyTitleModeSelectVisible() noexcept {
@@ -316,6 +383,17 @@ class Nsmb2CoopHooks {
         mP1CoursePausedContext = context;
     }
 
+    void SetWorldMapOverlayPauseSource(WorldMapOverlayPauseSourceFn fn, void* context) noexcept {
+        mWorldMapOverlayPauseSource =
+            (fn != nullptr) ? fn : &DefaultWorldMapOverlayPauseSource;
+        mWorldMapOverlayPauseContext = context;
+    }
+
+    void SetGuestPauseMenuSource(GuestPauseMenuSourceFn fn, void* context) noexcept {
+        mGuestPauseMenuSource = fn;
+        mGuestPauseMenuContext = context;
+    }
+
     void SetTwoControllersLinkedSource(TwoControllersLinkedFn fn, void* context) noexcept {
         mTwoControllersLinkedSource = (fn != nullptr) ? fn : &DefaultTwoControllersLinked;
         mTwoControllersLinkedContext = context;
@@ -333,8 +411,8 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
-               mStats.RootTaskPatched || mGuestCoopActive || !PlayerCollisionEnabled() ||
-               mStats.PlayerCollisionHookPatched;
+               mStats.RootTaskPatched || mStats.CoursePausePatched || mGuestCoopActive ||
+               !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -349,7 +427,10 @@ class Nsmb2CoopHooks {
                pc == nsmb2_coop::kCoopTitleModeTickDonePc ||
                pc == nsmb2_coop::kCoopTitleModeFinishPc ||
                pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc ||
-               pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc;
+               pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc ||
+               pc == nsmb2_coop::kCoopCoursePauseMainBeginPc ||
+               pc == nsmb2_coop::kCoopCoursePauseMainBeginPostPc ||
+               pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc;
     }
 
     [[nodiscard]] const char* CurrentModeMarker() const noexcept {
@@ -363,17 +444,26 @@ class Nsmb2CoopHooks {
     }
 
     void ResetIdleState() noexcept {
-        if (mPackChain.Active() || mTitleMatchChain.Active() || mTitleModeChain.Active()) {
+        if (mPackChain.Active() || mTitleMatchChain.Active() || mTitleModeChain.Active() ||
+            mCoursePauseChain.Active()) {
             return;
         }
         mPendingMidFrameSync = false;
         mPendingNetData = 0U;
+        mLastCourseReserveP1 = 0xFFU;
+        mLastCourseReserveP2 = 0xFFU;
+        mLastMapReserveP1 = 0xFFU;
+        mLastMapReserveP2 = 0xFFU;
+        mWasInNativePauseMenu = false;
+        mP2PauseSuppressedHold = 0U;
+        mPrevP2MenuHold = 0U;
     }
 
     void NoteStateRestored() noexcept {
         mPackChain = {};
         mTitleMatchChain = {};
         mTitleModeChain = {};
+        mCoursePauseChain = {};
         mPendingTitleLayout = 0U;
         mPendingTitleModeCtrl = 0U;
         mPendingTitleModeChoice = 0U;
@@ -385,6 +475,13 @@ class Nsmb2CoopHooks {
         mPendingP2Bubble = false;
         mP2State = {};
         mPrevP2PauseHeld = false;
+        mWasInNativePauseMenu = false;
+        mP2PauseSuppressedHold = 0U;
+        mPrevP2MenuHold = 0U;
+        mLastCourseReserveP1 = 0xFFU;
+        mLastCourseReserveP2 = 0xFFU;
+        mLastMapReserveP1 = 0xFFU;
+        mLastMapReserveP2 = 0xFFU;
         mP1ChordLatched = false;
         mP2ChordLatched = false;
         mPrevP1ZrHeld = false;
@@ -406,6 +503,7 @@ class Nsmb2CoopHooks {
         mStats.TitleMatchPatched = false;
         mStats.TitleModePatched = false;
         mStats.PlayerCollisionHookPatched = false;
+        mStats.CoursePausePatched = false;
     }
 
     // Returns true whenever build support or hook patch state changes (for concise logging).
@@ -416,6 +514,7 @@ class Nsmb2CoopHooks {
         const bool prevTitlePatched = mStats.TitleMatchPatched;
         const bool prevTitleModePatched = mStats.TitleModePatched;
         const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
+        const bool prevCoursePausePatched = mStats.CoursePausePatched;
 
         if (mSupport == BuildSupport::NotChecked) {
             const auto probe = nsmb2_coop::ProbeNsmb2CoopBuild(memory);
@@ -471,6 +570,7 @@ class Nsmb2CoopHooks {
         }
 
         const auto rootSpec = RootTaskSlotSpec();
+        const auto coursePauseSpec = CoursePauseMainBeginSlotSpec();
 
         // Keep WipeMgr::calc patched on verified builds so 1P solo mode also gets
         // NSMBUD controls (ZL Ground Pound / Crouch, ZR Spin / World Next).
@@ -489,9 +589,19 @@ class Nsmb2CoopHooks {
             } else {
                 mStats.RootTaskPatched = false;
             }
-        } else if (!mPackChain.Active() && mStats.RootTaskPatched) {
-            const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
-            mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+            if (!mStats.CoursePausePatched) {
+                const auto cpState = starboard::coop::ApplySlotPatch(memory, coursePauseSpec);
+                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
+            }
+        } else {
+            if (!mPackChain.Active() && mStats.RootTaskPatched) {
+                const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
+                mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+            }
+            if (!mCoursePauseChain.Active() && mStats.CoursePausePatched) {
+                const auto cpState = starboard::coop::RevertSlotPatch(memory, coursePauseSpec);
+                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
+            }
         }
 
         // Wonder-style Player collision toggle (default: Vanilla / enabled).
@@ -544,7 +654,8 @@ class Nsmb2CoopHooks {
         return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
                (mStats.TitleMatchPatched != prevTitlePatched) ||
                (mStats.TitleModePatched != prevTitleModePatched) ||
-               (mStats.PlayerCollisionHookPatched != prevCollisionPatched);
+               (mStats.PlayerCollisionHookPatched != prevCollisionPatched) ||
+               (mStats.CoursePausePatched != prevCoursePausePatched);
     }
 
     template <typename GuestState, typename Memory>
@@ -579,6 +690,12 @@ class Nsmb2CoopHooks {
         } else if (pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc) {
             target = OnPlayerCollideHook(
                 state.r, memory, mBuild->Addresses.PlayerAttackCollideOrigPc);
+        } else if (pc == nsmb2_coop::kCoopCoursePauseMainBeginPc) {
+            target = OnCoursePauseMainBegin(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopCoursePauseMainBeginPostPc) {
+            target = OnCoursePauseMainBeginPost(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc) {
+            target = OnCoursePauseMainBeginDone(state.r);
         }
         if (target == 0U) {
             return false;
@@ -688,6 +805,270 @@ class Nsmb2CoopHooks {
             mBuild->Addresses.PlayerBubbleCollideOrigPc,
             nsmb2_coop::kCoopPlayerBodyCollideHookPc,
         };
+    }
+
+    [[nodiscard]] starboard::coop::SlotPatchSpec CoursePauseMainBeginSlotSpec() const noexcept {
+        return {
+            mBuild->Addresses.CoursePauseMainBeginSlot,
+            mBuild->Addresses.CoursePauseMainBeginOrigPc,
+            nsmb2_coop::kCoopCoursePauseMainBeginPc,
+        };
+    }
+
+    // Course Pause Menu State_MainMenu::begin hook (0x005BE378 -> 0xFFFF0270):
+    // Vanilla NSMB2 disables "Return to Map" (button ID 8) on any uncleared Main
+    // Game course (clearFlags & 0x0F == 0) or Toad House (AreaTask + 0x4D != 0).
+    // In active 2P Co-op on normal Main Game courses (ScCourse + 0x5C == 0 and
+    // AreaTask + 0x4D == 0), invoke CommonWindowA::setButtonDisabled(cw, 8, 0)
+    // right after vanilla begin() so Co-op players can always Return to Map
+    // cleanly via NSMB2's native barrier-7 lockstep exit path.
+    template <typename Memory>
+    uint32_t OnCoursePauseMainBegin(uint32_t* r, Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        if (!mGuestCoopActive || mCoursePauseChain.Active()) {
+            return kAddr.CoursePauseMainBeginOrigPc;
+        }
+        uint32_t scCourse = 0U;
+        uint8_t gameMode = 0xFFU;
+        if (!ReadGuestPtr(mem, kAddr.ScCoursePtr, &scCourse) ||
+            !mem.Read8(scCourse + Off::kScCourseGameMode, &gameMode) ||
+            gameMode != 0U) {
+            return kAddr.CoursePauseMainBeginOrigPc;
+        }
+        uint32_t areaTask = 0U;
+        uint8_t toadHouseFlag = 0U;
+        if (ReadGuestPtr(mem, kAddr.AreaTaskPtr, &areaTask) &&
+            mem.Read8(areaTask + Off::kAreaTaskToadHouseFlag, &toadHouseFlag) &&
+            toadHouseFlag != 0U) {
+            return kAddr.CoursePauseMainBeginOrigPc;
+        }
+        if (!mCoursePauseChain.Begin(r, r[14], 0U)) {
+            ++mStats.ChainFaults;
+            return kAddr.CoursePauseMainBeginOrigPc;
+        }
+        const std::array<uint32_t, 1U> args{r[0]};
+        const uint32_t callPc = mCoursePauseChain.Call(
+            r, kAddr.CoursePauseMainBeginOrigPc,
+            nsmb2_coop::kCoopCoursePauseMainBeginPostPc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            (void)mCoursePauseChain.Finish(r, true);
+            return kAddr.CoursePauseMainBeginOrigPc;
+        }
+        return callPc;
+    }
+
+    template <typename Memory>
+    uint32_t OnCoursePauseMainBeginPost(uint32_t* r, Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        if (!mCoursePauseChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mCoursePauseChain.Returned(r);
+        uint32_t cw = 0U;
+        if (!ReadGuestPtr(mem, kAddr.CommonWindowAPtr, &cw)) {
+            return mCoursePauseChain.Finish(r, true);
+        }
+        const std::array<uint32_t, 3U> args{cw, Off::kCommonWindowBtnReturnToMap, 0U};
+        const uint32_t callPc = mCoursePauseChain.Call(
+            r, kAddr.CommonWindowSetBtnDisabledPc,
+            nsmb2_coop::kCoopCoursePauseMainBeginDonePc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            return mCoursePauseChain.Finish(r, true);
+        }
+        return callPc;
+    }
+
+    uint32_t OnCoursePauseMainBeginDone(uint32_t* r) noexcept {
+        if (!mCoursePauseChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mCoursePauseChain.Returned(r);
+        ++mStats.CoopReturnToMapEnabled;
+        return mCoursePauseChain.Finish(r, true);
+    }
+
+    // Single-screen Co-op shared Reserve Item synchronization:
+    // Vanilla 3DS NSMB2 stores separate per-player reserve items at GameInfo
+    // +0x93/+0x94 (copied to ScCourse +0xDF/+0xE0 and display mirror +0x174/+0x175),
+    // and Host-mode StockIcon_00::setStockItem only refreshes the lower-screen HUD
+    // icon for P1 (playerId == 0). Mirroring P1 <-> P2 across ScCourse, StockIcon_00,
+    // and GameInfo keeps the Reserve Item HUD accurate when P2 picks up or deploys an
+    // item, prevents simultaneous-deploy duplication, and carries P2's reserve item
+    // over to P1 on World Map and when switching Co-op -> Solo.
+    template <typename Memory>
+    void RefreshStockIconHud(Memory& mem, uint8_t item) const noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        if (item >= Off::kReserveItemNone) {
+            // When cleared to empty (9), StockIcon_00::update (0x00351770) natively
+            // detects [ScCourse + 0xDF] == 9 and transitions cleanly to empty.
+            return;
+        }
+        uint32_t stockIcon = 0U;
+        if (ReadGuestPtr(mem, kAddr.StockIconPtr, &stockIcon)) {
+            (void)mem.Write8(stockIcon + Off::kStockIconNextItem, item);
+            (void)mem.Write8(stockIcon + Off::kStockIconChanged, 1U);
+        }
+    }
+
+    template <typename Memory>
+    void SyncCoopReserveItems(Memory& mem, nsmb2_coop::Nsmb2SceneId scene) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        if (scene == nsmb2_coop::Nsmb2SceneId::Course) {
+            mLastMapReserveP1 = 0xFFU;
+            mLastMapReserveP2 = 0xFFU;
+            uint32_t scCourse = 0U;
+            uint8_t p1 = Off::kReserveItemNone;
+            uint8_t p2 = Off::kReserveItemNone;
+            if (!ReadGuestPtr(mem, kAddr.ScCoursePtr, &scCourse) ||
+                !mem.Read8(scCourse + Off::kScCourseReserveP1, &p1) ||
+                !mem.Read8(scCourse + Off::kScCourseReserveP2, &p2)) {
+                return;
+            }
+            if (mLastCourseReserveP1 == 0xFFU || mLastCourseReserveP2 == 0xFFU) {
+                if (p1 != p2) {
+                    const uint8_t shared = (p1 < Off::kReserveItemNone) ? p1 : p2;
+                    const bool p1Updated = (p1 != shared);
+                    (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
+                    (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
+                    (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
+                    (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
+                    if (p1Updated) {
+                        RefreshStockIconHud(mem, shared);
+                    }
+                    p1 = shared;
+                    p2 = shared;
+                    ++mStats.ReserveItemsSynced;
+                }
+                mLastCourseReserveP1 = p1;
+                mLastCourseReserveP2 = p2;
+                return;
+            }
+            const bool p1Changed = (p1 != mLastCourseReserveP1);
+            const bool p2Changed = (p2 != mLastCourseReserveP2);
+            if (p1Changed && !p2Changed) {
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, p1);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, p1);
+                p2 = p1;
+                ++mStats.ReserveItemsSynced;
+            } else if (p2Changed && !p1Changed) {
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, p2);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, p2);
+                RefreshStockIconHud(mem, p2);
+                p1 = p2;
+                ++mStats.ReserveItemsSynced;
+            } else if (p1Changed && p2Changed && p1 != p2) {
+                const uint8_t shared =
+                    (p1 >= Off::kReserveItemNone || p2 >= Off::kReserveItemNone)
+                        ? Off::kReserveItemNone
+                        : p2;
+                const bool p1Updated = (p1 != shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
+                if (p1Updated) {
+                    RefreshStockIconHud(mem, shared);
+                }
+                p1 = shared;
+                p2 = shared;
+                ++mStats.ReserveItemsSynced;
+            } else if (p1 != p2) {
+                const uint8_t shared = (p1 < Off::kReserveItemNone) ? p1 : p2;
+                const bool p1Updated = (p1 != shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
+                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
+                if (p1Updated) {
+                    RefreshStockIconHud(mem, shared);
+                }
+                p1 = shared;
+                p2 = shared;
+                ++mStats.ReserveItemsSynced;
+            }
+            mLastCourseReserveP1 = p1;
+            mLastCourseReserveP2 = p2;
+            return;
+        }
+
+        if (scene == nsmb2_coop::Nsmb2SceneId::CourseSelect) {
+            mLastCourseReserveP1 = 0xFFU;
+            mLastCourseReserveP2 = 0xFFU;
+            uint32_t gameInfo = 0U;
+            uint8_t p1 = Off::kReserveItemNone;
+            uint8_t p2 = Off::kReserveItemNone;
+            if (!ReadGuestPtr(mem, kAddr.GameInfoPtr, &gameInfo) ||
+                !mem.Read8(gameInfo + Off::kGameInfoReserveP1, &p1) ||
+                !mem.Read8(gameInfo + Off::kGameInfoReserveP2, &p2)) {
+                return;
+            }
+            if (mLastMapReserveP1 == 0xFFU || mLastMapReserveP2 == 0xFFU) {
+                if (p1 != p2) {
+                    if (p1 >= Off::kReserveItemNone && p2 < Off::kReserveItemNone) {
+                        (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, p2);
+                        p1 = p2;
+                    } else {
+                        (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, p1);
+                        p2 = p1;
+                    }
+                    ++mStats.ReserveItemsSynced;
+                }
+                mLastMapReserveP1 = p1;
+                mLastMapReserveP2 = p2;
+                return;
+            }
+            const bool p1Changed = (p1 != mLastMapReserveP1);
+            const bool p2Changed = (p2 != mLastMapReserveP2);
+            if (p1Changed && !p2Changed) {
+                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, p1);
+                p2 = p1;
+                ++mStats.ReserveItemsSynced;
+            } else if (p2Changed && !p1Changed) {
+                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, p2);
+                p1 = p2;
+                ++mStats.ReserveItemsSynced;
+            } else if (p1 != p2) {
+                const uint8_t shared =
+                    (p1 >= Off::kReserveItemNone && p2 < Off::kReserveItemNone) ? p2 : p1;
+                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, shared);
+                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, shared);
+                p1 = shared;
+                p2 = shared;
+                ++mStats.ReserveItemsSynced;
+            }
+            mLastMapReserveP1 = p1;
+            mLastMapReserveP2 = p2;
+            return;
+        }
+
+        mLastCourseReserveP1 = 0xFFU;
+        mLastCourseReserveP2 = 0xFFU;
+        mLastMapReserveP1 = 0xFFU;
+        mLastMapReserveP2 = 0xFFU;
+    }
+
+    template <typename Memory>
+    void CarryOverReserveItemToP1(Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        uint32_t gameInfo = 0U;
+        uint8_t p1 = Off::kReserveItemNone;
+        uint8_t p2 = Off::kReserveItemNone;
+        if (ReadGuestPtr(mem, kAddr.GameInfoPtr, &gameInfo) &&
+            mem.Read8(gameInfo + Off::kGameInfoReserveP1, &p1) &&
+            mem.Read8(gameInfo + Off::kGameInfoReserveP2, &p2) &&
+            p1 >= Off::kReserveItemNone && p2 < Off::kReserveItemNone) {
+            (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, p2);
+            ++mStats.ReserveItemsSynced;
+        }
     }
 
     template <typename Memory>
@@ -809,7 +1190,8 @@ class Nsmb2CoopHooks {
     void FilterMenuDiagonalStick(Memory& mem, nsmb2_coop::Nsmb2SceneId scene) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
         const auto& kAddr = mBuild->Addresses;
-        if (!IsMenuDiagonalFilterScene(scene) && !IsCoursePaused()) {
+        if (!IsMenuDiagonalFilterScene(scene) && !IsCoursePaused() &&
+            !IsGuestPauseMenuActive()) {
             return;
         }
 
@@ -1252,6 +1634,14 @@ class Nsmb2CoopHooks {
         }
 
         if (nextState == nsmb2_coop::kNetStateSolo) {
+            CarryOverReserveItemToP1(mem);
+            mLastCourseReserveP1 = 0xFFU;
+            mLastCourseReserveP2 = 0xFFU;
+            mLastMapReserveP1 = 0xFFU;
+            mLastMapReserveP2 = 0xFFU;
+            mWasInNativePauseMenu = false;
+            mP2PauseSuppressedHold = 0U;
+            mPrevP2MenuHold = 0U;
             (void)mem.Write32(netMgr + Off::kNetMgrState, nsmb2_coop::kNetStateSolo);
             (void)mem.Write8(netMgr + Off::kNetMgrIsClient, 0U);
             (void)mem.Write8(netMgr + Off::kNetMgrHidSyncActive, 0U);
@@ -1388,10 +1778,16 @@ class Nsmb2CoopHooks {
 
         const auto curScene = static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId);
         FilterMenuDiagonalStick(mem, curScene);
+        SyncCoopReserveItems(mem, curScene);
         const bool inCourse = (curScene == nsmb2_coop::Nsmb2SceneId::Course);
         const bool onWorldMap = (curScene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
         const bool allowP1Zr = inCourse || onWorldMap;
         const bool coursePaused = inCourse && IsCoursePaused();
+        const bool worldMapOverlayPause = onWorldMap && IsWorldMapOverlayPause();
+        const bool guestPauseMenu = IsGuestPauseMenuActive();
+        const bool nativeGuestPauseMenu =
+            (inCourse && guestPauseMenu) ||
+            (onWorldMap && guestPauseMenu && !worldMapOverlayPause);
 
         // 2. Inspect P1 SyncedPad[0] for live ZL (Ground Pound/Crouch or World Prev),
         //    ZR (Spin/World Next), and L+R Bubble chord (P1 Reserve Item is mapped
@@ -1428,15 +1824,15 @@ class Nsmb2CoopHooks {
         } else {
             mP1ChordLatched = false;
         }
-        if (haveP1Pad && p1PadDirty) {
-            WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
-        }
 
         // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1]:
         //    - P2 ZL (HID bit 14) -> D-Pad Down (Ground Pound / Crouch) in-course
         //      (stripping kHidKeyZl so ZL never triggers kSeadBtnL!).
         //    - P2 ZR (HID bit 15) -> R (Spin / Twirl).
-        //    - P2 Minus / Select (or sideways stick-click) -> Reserve Item drop.
+        //    - P2 Minus / Select (upright) or sideways stick-click -> Reserve Item drop.
+        //    - P2 + (Start; or +/- on sideways Joy-Con) -> Pause on Course & World Map.
+        //    - During native guest pause/confirm menus, pass P2 D-pad/Stick/A/B live
+        //      into SyncedPad[0] so P2 can fully navigate/confirm/cancel!
         constexpr uint32_t kHidKeyDpadDown = 1U << 7U;
         constexpr uint32_t kHidKeyZl = 1U << 14U;
         constexpr uint32_t kHidKeyZr = 1U << 15U;
@@ -1466,47 +1862,102 @@ class Nsmb2CoopHooks {
         bool p2Reserve = false;
         if (inCourse) {
             if (mP2State.Joined && mP2State.Connected) {
-                if (nsmb2_coop::DetectChordRisingEdge(mP2State.Pad.Hold, mP2State.Pad.Trig,
-                                                      nsmb2_coop::kSeadBubbleChord)) {
-                    p2Bubble = true;
-                    mP2ChordLatched = true;
-                    ++mStats.P2Bubbles;
-                    mP2State.Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
-                    mP2State.Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
-                } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
+                if (!coursePaused) {
+                    if (nsmb2_coop::DetectChordRisingEdge(mP2State.Pad.Hold, mP2State.Pad.Trig,
+                                                          nsmb2_coop::kSeadBubbleChord)) {
+                        p2Bubble = true;
+                        mP2ChordLatched = true;
+                        ++mStats.P2Bubbles;
+                        mP2State.Pad.Hold &= ~nsmb2_coop::kSeadBubbleChord;
+                        mP2State.Pad.Trig &= ~nsmb2_coop::kSeadBubbleChord;
+                    } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
+                        mP2ChordLatched = false;
+                    }
+                    // Rising edge of Minus (Select) on upright controllers drops P2's
+                    // Reserve Item cleanly (sideways single Joy-Con uses stick click via
+                    // ReserveItemTriggered so sideways Minus stays dedicated to Pause).
+                    const bool p2SelectReserve =
+                        !mLastPort1.Sideways &&
+                        ((mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U);
+                    if (p2SelectReserve ||
+                        (mLastPort1.Sideways && mLastPort1.ReserveItemTriggered)) {
+                        p2Reserve = true;
+                        ++mStats.P2ReserveItems;
+                    }
+                } else {
                     mP2ChordLatched = false;
                 }
-                // Rising edge of Minus (Select) drops P2's Reserve Item cleanly
-                // (or stick click on a single sideways Joy-Con).
-                if ((mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U ||
-                    (mLastPort1.Sideways && mLastPort1.ReserveItemTriggered)) {
-                    p2Reserve = true;
-                    ++mStats.P2ReserveItems;
-                }
-                // Allow P2 to open Pause cleanly during active courses.
-                const bool p2PauseHeld = StarboardCtr::CoopPortTriggersPause(mLastPort1);
-                if (p2PauseHeld && !mPrevP2PauseHeld && haveP1Pad) {
-                    p1Pad.Hold |= nsmb2_coop::kSeadBtnStart;
-                    p1Pad.Trig |= nsmb2_coop::kSeadBtnStart;
-                    WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
-                    ++mStats.P2Pauses;
-                }
-                mPrevP2PauseHeld = p2PauseHeld;
             } else {
-                mPrevP2PauseHeld = false;
                 mP2ChordLatched = false;
                 // Mid-course P2 leave or temporary controller disconnect: PlayerMgr +0x50
                 // (mActiveMask) bit 1 is 1 while Luigi is alive & unbubbled and cleared by
                 // PlayerObject::onEnterBubble (0x002724DC), so pulsing P2 Bubble while bit 1
                 // is set cleanly tucks Luigi into a native Co-op Bubble and stops immediately.
-                if ((mStats.LastActiveMask & 0x0002U) != 0U) {
+                if (!coursePaused && (mStats.LastActiveMask & 0x0002U) != 0U) {
                     p2Bubble = true;
                     ++mStats.P2Bubbles;
                 }
             }
         } else {
-            mPrevP2PauseHeld = false;
             mP2ChordLatched = false;
+        }
+
+        // Allow P2 to open/close Pause on both Courses and the World Map
+        // (when WorldMapPause overlay is active, P2 + is handled by the overlay).
+        if ((inCourse || onWorldMap) && mP2State.Joined && mP2State.Connected) {
+            const bool p2PauseHeld = StarboardCtr::CoopPortTriggersPause(mLastPort1);
+            if (p2PauseHeld && !mPrevP2PauseHeld && haveP1Pad && !worldMapOverlayPause) {
+                p1Pad.Hold |= nsmb2_coop::kSeadBtnStart;
+                p1Pad.Trig |= nsmb2_coop::kSeadBtnStart;
+                p1PadDirty = true;
+                ++mStats.P2Pauses;
+            }
+            mPrevP2PauseHeld = p2PauseHeld;
+        } else {
+            mPrevP2PauseHeld = false;
+        }
+
+        // Pure live player-driven pass-through of P2 D-pad/Stick/A/B into
+        // SyncedPad[0] while a native guest Pause / Confirm dialog is open
+        // (Course Pause, Confirm Return to Map, World Map Save/Quit Confirm).
+        const uint32_t p2RawMenuHold =
+            (mP2State.Joined && mP2State.Connected)
+                ? ((mP2State.Pad.Hold & nsmb2_coop::kSeadMenuNavMask) &
+                   ~MinorAxisStickStripMask(mP2State.Pad.StickX, mP2State.Pad.StickY))
+                : 0U;
+        if (nativeGuestPauseMenu && mP2State.Joined && mP2State.Connected && haveP1Pad) {
+            uint32_t prevEffective = 0U;
+            if (!mWasInNativePauseMenu) {
+                mWasInNativePauseMenu = true;
+                // Suppress only buttons P2 already held before Pause opened
+                // (e.g. B while dashing or directional hold); fresh presses pass through immediately.
+                mP2PauseSuppressedHold = p2RawMenuHold & mPrevP2MenuHold;
+                prevEffective = 0U;
+            } else {
+                mP2PauseSuppressedHold &= p2RawMenuHold;
+                prevEffective = mPrevP2MenuHold;
+            }
+            const uint32_t p2MenuHold = p2RawMenuHold & ~mP2PauseSuppressedHold;
+            const uint32_t p2MenuTrig = p2MenuHold & ~prevEffective;
+            const uint32_t p2MenuRel = ~p2MenuHold & prevEffective;
+            mPrevP2MenuHold = p2MenuHold;
+            if ((p2MenuHold | p2MenuTrig | p2MenuRel) != 0U) {
+                p1Pad.Hold |= p2MenuHold;
+                p1Pad.Trig |= p2MenuTrig;
+                p1Pad.Release |= (p2MenuRel & ~p1Pad.Hold);
+                p1PadDirty = true;
+                if (p2MenuTrig != 0U) {
+                    ++mStats.P2PauseMenuInputs;
+                }
+            }
+        } else {
+            mWasInNativePauseMenu = false;
+            mP2PauseSuppressedHold = 0U;
+            mPrevP2MenuHold = p2RawMenuHold;
+        }
+
+        if (haveP1Pad && p1PadDirty) {
+            WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
         }
 
         mP2State.TriggerReserveItem = p2Reserve ? 1U : 0U;
@@ -1644,6 +2095,18 @@ class Nsmb2CoopHooks {
         return (mP1CoursePausedSource != nullptr) && mP1CoursePausedSource(mP1CoursePausedContext);
     }
 
+    [[nodiscard]] bool IsWorldMapOverlayPause() const noexcept {
+        return (mWorldMapOverlayPauseSource != nullptr) &&
+               mWorldMapOverlayPauseSource(mWorldMapOverlayPauseContext);
+    }
+
+    [[nodiscard]] bool IsGuestPauseMenuActive() const noexcept {
+        if (mGuestPauseMenuSource != nullptr) {
+            return mGuestPauseMenuSource(mGuestPauseMenuContext);
+        }
+        return IsCoursePaused();
+    }
+
     [[nodiscard]] bool HasTwoControllersLinked() const noexcept {
         return (mTwoControllersLinkedSource != nullptr) &&
                mTwoControllersLinkedSource(mTwoControllersLinkedContext);
@@ -1682,6 +2145,13 @@ class Nsmb2CoopHooks {
     bool mPendingP2Reserve = false;
     bool mPendingP2Bubble = false;
     bool mPrevP2PauseHeld = false;
+    bool mWasInNativePauseMenu = false;
+    uint32_t mP2PauseSuppressedHold = 0U;
+    uint32_t mPrevP2MenuHold = 0U;
+    uint8_t mLastCourseReserveP1 = 0xFFU;
+    uint8_t mLastCourseReserveP2 = 0xFFU;
+    uint8_t mLastMapReserveP1 = 0xFFU;
+    uint8_t mLastMapReserveP2 = 0xFFU;
     bool mP1ChordLatched = false;
     bool mP2ChordLatched = false;
     bool mPrevP1ZrHeld = false;
@@ -1694,6 +2164,11 @@ class Nsmb2CoopHooks {
     void* mP1ZlContext = nullptr;
     P1CoursePausedSourceFn mP1CoursePausedSource = &DefaultP1CoursePausedSource;
     void* mP1CoursePausedContext = nullptr;
+    WorldMapOverlayPauseSourceFn mWorldMapOverlayPauseSource =
+        &DefaultWorldMapOverlayPauseSource;
+    void* mWorldMapOverlayPauseContext = nullptr;
+    GuestPauseMenuSourceFn mGuestPauseMenuSource = nullptr;
+    void* mGuestPauseMenuContext = nullptr;
     TwoControllersLinkedFn mTwoControllersLinkedSource = &DefaultTwoControllersLinked;
     void* mTwoControllersLinkedContext = nullptr;
     ConnectedControllerCountFn mConnectedControllerCountSource = &DefaultConnectedControllerCount;
@@ -1703,6 +2178,7 @@ class Nsmb2CoopHooks {
     starboard::coop::GuestCallChain mPackChain{};
     starboard::coop::GuestCallChain mTitleMatchChain{};
     starboard::coop::GuestCallChain mTitleModeChain{};
+    starboard::coop::GuestCallChain mCoursePauseChain{};
     Stats mStats{};
 };
 

@@ -49,6 +49,26 @@ std::atomic<bool>& P1CoursePaused() noexcept {
     return paused;
 }
 
+std::atomic<bool>& WorldMapOverlayPause() noexcept {
+    static std::atomic<bool> active{false};
+    return active;
+}
+
+std::atomic<bool>& GuestPauseMenuActive() noexcept {
+    static std::atomic<bool> active{false};
+    return active;
+}
+
+std::atomic<uint32_t>& PrevP2WorldMapPauseButtons() noexcept {
+    static std::atomic<uint32_t> buttons{0U};
+    return buttons;
+}
+
+std::atomic<bool>& WasWorldMapPauseOverlayActive() noexcept {
+    static std::atomic<bool> active{false};
+    return active;
+}
+
 std::atomic<bool>& HostUiHoldingInput() noexcept {
     static std::atomic<bool> holding{false};
     return holding;
@@ -64,6 +84,14 @@ bool ReadNsmb2P1ZlHeld(void*) noexcept {
 
 bool ReadNsmb2P1CoursePaused(void*) noexcept {
     return P1CoursePaused().load(std::memory_order_acquire);
+}
+
+bool ReadNsmb2WorldMapOverlayPause(void*) noexcept {
+    return WorldMapOverlayPause().load(std::memory_order_acquire);
+}
+
+bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
+    return GuestPauseMenuActive().load(std::memory_order_acquire);
 }
 
 #if defined(__SWITCH__)
@@ -385,6 +413,8 @@ Nsmb2CoopHooks& CoopHooks() noexcept {
         hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
         hooks.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
         hooks.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
+        hooks.SetWorldMapOverlayPauseSource(&ReadNsmb2WorldMapOverlayPause, nullptr);
+        hooks.SetGuestPauseMenuSource(&ReadNsmb2GuestPauseMenuActive, nullptr);
         return true;
     }();
     (void)initialized;
@@ -478,9 +508,37 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
 
     const auto snap = LoadNsmb2UiGuestSnapshot();
 
-    NsmbudOverlay().SetCoopActiveForDisplay(
-        CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive));
-    auto res = NsmbudOverlay().HandleInput(input, snap);
+    const bool desiredCoop = CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive);
+    NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
+
+    // Pure live pass-through of P2 D-pad/Stick/A/B/+ into the 4-option World Map
+    // Pause overlay so P2 can navigate, confirm, cancel, and close Pause cleanly.
+    const bool worldMapPauseActive =
+        !input.Blocked && !input.SettingsMenuOpen && snap.Valid &&
+        snap.Scene == Nsmb2SceneId::CourseSelect && !input.HideHud &&
+        IsPanelVisible(snap.CoursePauseTopState) &&
+        IsPanelVisible(snap.CommonWindowState) &&
+        snap.CommonWindowLayoutType <= 2U && !snap.CommonWindowWaitSpinner;
+    StarboardCtr::TitleOverlayInput mergedInput = input;
+    if (desiredCoop && !input.Blocked && !input.SettingsMenuOpen) {
+        const uint32_t curP2Btns = CoopPortToOverlayPauseButtons(ReadNsmb2Port1Input(nullptr));
+        const uint32_t prevP2Btns = PrevP2WorldMapPauseButtons().exchange(
+            curP2Btns, std::memory_order_acq_rel);
+        const bool wasWorldMapPause = WasWorldMapPauseOverlayActive().exchange(
+            worldMapPauseActive, std::memory_order_acq_rel);
+        if (worldMapPauseActive && wasWorldMapPause) {
+            const uint32_t p2Pressed = curP2Btns & ~prevP2Btns;
+            mergedInput.Pressed |= p2Pressed;
+            if (mergedInput.GuestPadValid) {
+                mergedInput.GuestPressed |= p2Pressed;
+            }
+        }
+    } else {
+        PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
+        WasWorldMapPauseOverlayActive().store(worldMapPauseActive, std::memory_order_release);
+    }
+
+    auto res = NsmbudOverlay().HandleInput(mergedInput, snap);
     if (NsmbudOverlay().ConsumeTitleAttractSkipRequested()) {
         TitleAttractSkipPending().store(true, std::memory_order_release);
     }
@@ -491,11 +549,16 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     if (NsmbudOverlay().ConsumeCoopToggleRequested()) {
         const auto toggle = CoopHooks().ToggleWorldMapCoop(
             snap.Valid && snap.NetCoopActive,
-            []() noexcept { return LaunchSwitchCoopControllerApplet(); });
+            []() noexcept { return LaunchSwitchCoopControllerApplet(); },
+            []() noexcept { return LaunchSwitchSoloControllerApplet(); });
         SyncNsmb2CoopExtraPorts();
         NsmbudOverlay().SetCoopActiveForDisplay(toggle.CoopActiveAfter);
         if (toggle.Changed) {
             NsmbudOverlay().NotifyCoopToggleFlash(input.Seconds);
+            // Exit the World Map Pause menu cleanly via direct guest ButtonGroup
+            // dispatch (zero timed inputs) so Co-op <-> Solo applies immediately.
+            PendingPauseButtonId().store(
+                Nsmb2UiOffsets::kCommonWindowBtnIdContinue, std::memory_order_release);
             res.SoundEffect = StarboardCtr::UiSfxEvent::Confirm;
             if (toggle.SyncSettingsOff) {
                 res.SettingKey = "coop_enabled";
@@ -523,9 +586,16 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const bool coursePaused = input.Blocked || input.SettingsMenuOpen || input.DialogVisible ||
                               (snap.Valid && (IsPanelVisible(snap.CommonWindowState) ||
                                               IsPanelVisible(snap.CoursePauseTopState)));
+    const bool guestPauseMenu = !input.Blocked && !input.SettingsMenuOpen && snap.Valid &&
+                                (IsPanelVisible(snap.CommonWindowState) ||
+                                 IsPanelVisible(snap.CoursePauseTopState));
     P1ZrHeld().store(zrHeld, std::memory_order_release);
     P1ZlHeld().store(zlHeld, std::memory_order_release);
     P1CoursePaused().store(coursePaused, std::memory_order_release);
+    WorldMapOverlayPause().store(
+        NsmbudOverlay().Mode() == Nsmb2OverlayMode::WorldMapPause,
+        std::memory_order_release);
+    GuestPauseMenuActive().store(guestPauseMenu, std::memory_order_release);
     HostUiHoldingInput().store(input.SettingsMenuOpen || input.Blocked, std::memory_order_release);
     return res;
 }
@@ -550,6 +620,10 @@ void Nsmb2OverlayShutdown() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    WorldMapOverlayPause().store(false, std::memory_order_release);
+    GuestPauseMenuActive().store(false, std::memory_order_release);
+    PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
+    WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
     HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
 }
@@ -575,7 +649,8 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
     const std::string_view regionName = Nsmb2BuildRegionName(s.Region);
     std::fprintf(stderr,
                  "NSMB2_COOP_HOOKS enabled=%d support=%u region=%.*s root_hook=%d wipe_hook=%d "
-                 "title_match_hook=%d title_mode_hook=%d player_collision=%d collision_hook=%d "
+                 "title_match_hook=%d title_mode_hook=%d course_pause_hook=%d "
+                 "player_collision=%d collision_hook=%d "
                  "npad_players=%u unreadable_checks=%u\n",
                  s.Enabled ? 1 : 0,
                  static_cast<unsigned>(s.Support),
@@ -584,6 +659,7 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
                  s.WipeMgrPatched ? 1 : 0,
                  s.TitleMatchPatched ? 1 : 0,
                  s.TitleModePatched ? 1 : 0,
+                 s.CoursePausePatched ? 1 : 0,
                  coop.PlayerCollisionEnabled() ? 1 : 0,
                  s.PlayerCollisionHookPatched ? 1 : 0,
                  StarboardCtr::CoopSupportedNpadPlayers(coop.WantExtraPorts()),
@@ -666,6 +742,10 @@ void Nsmb2CheatsResetIdleState() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    WorldMapOverlayPause().store(false, std::memory_order_release);
+    GuestPauseMenuActive().store(false, std::memory_order_release);
+    PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
+    WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
     HostUiHoldingInput().store(false, std::memory_order_release);
 }
 
@@ -678,6 +758,10 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    WorldMapOverlayPause().store(false, std::memory_order_release);
+    GuestPauseMenuActive().store(false, std::memory_order_release);
+    PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
+    WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
     HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();
@@ -696,6 +780,10 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
+    WorldMapOverlayPause().store(false, std::memory_order_release);
+    GuestPauseMenuActive().store(false, std::memory_order_release);
+    PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
+    WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
     HostUiHoldingInput().store(false, std::memory_order_release);
     SharedNsmb2UiGuestBridge().Reset();
     SyncNsmb2CoopExtraPorts();

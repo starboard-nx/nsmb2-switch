@@ -6,6 +6,7 @@
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
 #include "nsmb2_ui_i18n.h"
+#include "starboard_coop_input.h"
 
 #include <chrono>
 #include <cmath>
@@ -2775,6 +2776,199 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
     }
 }
 
+void TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit() {
+    using namespace StarboardTitle;
+    namespace B = StarboardCtr::TitleOverlayButton;
+
+    RegisterTitleHooks();
+    const auto& h = StarboardCtr::GetTitleHooks();
+    Require(h.NativeOverlay.HandleInput != nullptr && h.Cheats.Update != nullptr &&
+                h.Settings.OnSettingChanged != nullptr,
+            "Runtime overlay, cheats, and settings providers must be wired");
+
+    // Set up a verified EUR v0 guest memory image on CourseSelect with active
+    // World Map Pause (CommonWindowA Active, PauseTop Active, dNetGameMgr state 50).
+    MockMemory mem;
+    const auto& eurBuild = kNsmb2KnownBuilds[0];
+    for (const auto& w : eurBuild.Words) {
+        mem.Write32(w[0], w[1]);
+    }
+    const auto& a = kNsmb2UiAddrsEurV0;
+    constexpr uint32_t kCw = 0x14010000U;
+    constexpr uint32_t kPauseMgr = 0x14012000U;
+    constexpr uint32_t kPauseTop = 0x14012200U;
+    constexpr uint32_t kNetMgr = 0x14012400U;
+    constexpr uint32_t kFader0 = 0x14012600U;
+    constexpr uint32_t kWipeTop = 0x14012800U;
+    constexpr uint32_t kActiveStateObj = 0x14012A00U;
+
+    mem.Write32(kActiveStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+    mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mem.Write32(a.CommonWindowAInstance, kCw);
+    mem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kActiveStateObj);
+    mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowLayoutType, 1U); // Menu3
+    mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowWaitSpinner, 0U);
+    // Populate CommonWindowA mButtons[2..4] with Continue(6), Save(8), Quit(10).
+    const uint32_t kContinueBtn =
+        kCw + Nsmb2UiOffsets::kCommonWindowBtnArray + 2U * Nsmb2UiOffsets::kCommonWindowBtnStride;
+    const uint32_t kSaveBtn =
+        kCw + Nsmb2UiOffsets::kCommonWindowBtnArray + 3U * Nsmb2UiOffsets::kCommonWindowBtnStride;
+    const uint32_t kQuitBtn =
+        kCw + Nsmb2UiOffsets::kCommonWindowBtnArray + 4U * Nsmb2UiOffsets::kCommonWindowBtnStride;
+    mem.Write32(kContinueBtn + Nsmb2UiOffsets::kButtonIdOffset,
+                static_cast<uint32_t>(Nsmb2UiOffsets::kCommonWindowBtnIdContinue));
+    mem.Write32(kSaveBtn + Nsmb2UiOffsets::kButtonIdOffset,
+                static_cast<uint32_t>(Nsmb2UiOffsets::kCommonWindowBtnIdSave));
+    mem.Write32(kQuitBtn + Nsmb2UiOffsets::kButtonIdOffset,
+                static_cast<uint32_t>(Nsmb2UiOffsets::kCommonWindowBtnIdQuit));
+    const uint32_t kBtnGroup = kCw + Nsmb2UiOffsets::kCommonWindowBtnGroup;
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff, 0U);
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupSelectedPtr, kContinueBtn);
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFocusPtr, kContinueBtn);
+
+    mem.Write32(a.MapPauseMgrInstance, kPauseMgr);
+    mem.Write32(kPauseMgr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kPauseTop);
+    mem.Write32(kPauseTop + Nsmb2UiOffsets::kStateMgrCurrentState, kActiveStateObj);
+    mem.Write32(a.NetGameMgrInstance, kNetMgr);
+    mem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, Nsmb2UiOffsets::kNetStateCoopActive);
+    mem.Write32(a.WipeMgrTopInstance, kWipeTop);
+    mem.Write32(kWipeTop + Nsmb2UiOffsets::kWipeMgrTopFaderOff, kFader0);
+    mem.Write8(kFader0 + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+
+    StarboardCtr::TitleCheatMemory bridge{};
+    bridge.Context = &mem;
+    bridge.Read8Fn = [](void* ctx, uint32_t addr, uint8_t* out) noexcept {
+        return static_cast<MockMemory*>(ctx)->Read8(addr, out);
+    };
+    bridge.Read16Fn = [](void* ctx, uint32_t addr, uint16_t* out) noexcept {
+        return static_cast<MockMemory*>(ctx)->Read16(addr, out);
+    };
+    bridge.Read32Fn = [](void* ctx, uint32_t addr, uint32_t* out) noexcept {
+        return static_cast<MockMemory*>(ctx)->Read32(addr, out);
+    };
+    bridge.Write8Fn = [](void* ctx, uint32_t addr, uint8_t v) noexcept {
+        return static_cast<MockMemory*>(ctx)->Write8(addr, v);
+    };
+    bridge.Write16Fn = [](void* ctx, uint32_t addr, uint16_t v) noexcept {
+        return static_cast<MockMemory*>(ctx)->Write16(addr, v);
+    };
+    bridge.Write32Fn = [](void* ctx, uint32_t addr, uint32_t v) noexcept {
+        return static_cast<MockMemory*>(ctx)->Write32(addr, v);
+    };
+
+    // Enable Co-op and drive scripted P2 input into Nsmb2OverlayHandleInput!
+    h.NativeOverlay.Shutdown();
+    h.Cheats.NoteStateRestored();
+    h.Settings.OnSettingChanged("coop_enabled", 1);
+    StarboardCtr::SetCoopPortScripted(1U, true);
+    StarboardCtr::SetCoopExtraPorts(1U);
+
+    // Publish guest snapshot via Nsmb2CheatsUpdate.
+    h.Cheats.Update(bridge);
+
+    StarboardCtr::CoopPortInput p2{};
+    p2.Joined = true;
+    p2.Connected = true;
+    StarboardCtr::PublishCoopPort(1U, p2);
+
+    StarboardCtr::TitleOverlayInput in{};
+    in.Seconds = 20.0;
+    in.GuestPadValid = true;
+    // Frame 1: enter WorldMapPause (latches P2 baseline, cursor at 0).
+    (void)h.NativeOverlay.HandleInput(in);
+    Require(h.NativeOverlay.Visible(), "WorldMapPause overlay must be visible");
+
+    // Frame 2..5: P2 navigates Down twice (cursor 0 -> 1 -> 2 = "Switch to Solo")
+    // strictly via P2's own controller while P1 presses nothing!
+    p2.GuestButtons = (1U << 7U); // D-Pad Down
+    StarboardCtr::PublishCoopPort(1U, p2);
+    in.Seconds = 20.02;
+    const auto rDown1 = h.NativeOverlay.HandleInput(in);
+    Require(rDown1.SoundEffect == StarboardCtr::UiSfxEvent::Cursor,
+            "P2 D-Pad Down #1 in WorldMapPause must move cursor with Cursor SFX");
+
+    p2.GuestButtons = 0U;
+    StarboardCtr::PublishCoopPort(1U, p2);
+    in.Seconds = 20.04;
+    (void)h.NativeOverlay.HandleInput(in);
+
+    p2.GuestButtons = (1U << 7U); // D-Pad Down -> slot 2 (Switch to Solo)
+    StarboardCtr::PublishCoopPort(1U, p2);
+    in.Seconds = 20.06;
+    const auto rDown2 = h.NativeOverlay.HandleInput(in);
+    Require(rDown2.SoundEffect == StarboardCtr::UiSfxEvent::Cursor,
+            "P2 D-Pad Down #2 in WorldMapPause must move cursor to Switch to Solo");
+
+    p2.GuestButtons = 0U;
+    StarboardCtr::PublishCoopPort(1U, p2);
+    in.Seconds = 20.08;
+    (void)h.NativeOverlay.HandleInput(in);
+
+    // Frame 6: P2 presses A on "Switch to Solo" -> launches 1P controller picker,
+    // turns off coop_enabled, AND queues direct guest Continue (button 6) to exit Pause!
+    p2.GuestButtons = (1U << 0U); // A
+    StarboardCtr::PublishCoopPort(1U, p2);
+    in.Seconds = 20.10;
+    const auto rConfirm = h.NativeOverlay.HandleInput(in);
+    Require(rConfirm.SoundEffect == StarboardCtr::UiSfxEvent::Confirm &&
+                rConfirm.HoldsGuest &&
+                rConfirm.SettingKey == "coop_enabled" && rConfirm.SettingValue == 0,
+            "P2 pressing A on Switch to Solo must launch 1P picker, confirm, and sync coop_enabled=0");
+
+    // Next Nsmb2CheatsUpdate tick must immediately confirm guest CommonWindowA Continue (btn 6)
+    // via direct ButtonGroup state so the World Map Pause menu closes cleanly!
+    h.Cheats.Update(bridge);
+    uint32_t bgFlags = 0U;
+    uint32_t bgSel = 0U;
+    Require(mem.Read32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff, &bgFlags) &&
+                (bgFlags & Nsmb2UiOffsets::kButtonGroupFlagDecided) != 0U &&
+                mem.Read32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupSelectedPtr, &bgSel) &&
+                bgSel == kContinueBtn,
+            "Switch to Solo must immediately close World Map Pause by dispatching guest Continue (button 6)");
+
+    // Verify Switch to Co-op ALSO cleanly closes World Map Pause via Continue (button 6)!
+    mem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 0U);
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff, 0U);
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupSelectedPtr, kSaveBtn);
+    mem.Write32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFocusPtr, kSaveBtn);
+    h.Settings.OnSettingChanged("coop_enabled", 0);
+    h.NativeOverlay.Shutdown();
+    h.Cheats.NoteStateRestored();
+    h.Cheats.Update(bridge); // publishes Solo WorldMapPause snapshot
+    StarboardCtr::TitleOverlayInput p1Solo{};
+    p1Solo.Seconds = 25.0;
+    p1Solo.GuestPadValid = true;
+    (void)h.NativeOverlay.HandleInput(p1Solo); // Frame 1: enter WorldMapPause at cursor 0
+    p1Solo.Seconds = 25.02;
+    p1Solo.Pressed = B::Down;
+    p1Solo.GuestPressed = B::Down;
+    (void)h.NativeOverlay.HandleInput(p1Solo); // cursor -> 1
+    p1Solo.Seconds = 25.04;
+    (void)h.NativeOverlay.HandleInput(p1Solo); // cursor -> 2 ("Switch to Co-op")
+    p1Solo.Seconds = 25.06;
+    p1Solo.Pressed = B::A;
+    p1Solo.GuestPressed = B::A;
+    const auto rToCoop = h.NativeOverlay.HandleInput(p1Solo);
+    Require(rToCoop.SoundEffect == StarboardCtr::UiSfxEvent::Confirm,
+            "P1 pressing A on Switch to Co-op with 2 linked controllers must confirm cleanly");
+    h.Cheats.Update(bridge);
+    bgFlags = 0U;
+    bgSel = 0U;
+    Require(mem.Read32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupFlagsOff, &bgFlags) &&
+                (bgFlags & Nsmb2UiOffsets::kButtonGroupFlagDecided) != 0U &&
+                mem.Read32(kBtnGroup + Nsmb2UiOffsets::kButtonGroupSelectedPtr, &bgSel) &&
+                bgSel == kContinueBtn,
+            "Switch to Co-op must also close World Map Pause cleanly via guest Continue (button 6)");
+
+    // Clean up static runtime state.
+    StarboardCtr::SetCoopPortScripted(1U, false);
+    StarboardCtr::SetCoopExtraPorts(0U);
+    h.Settings.OnSettingChanged("coop_enabled", 0);
+    h.NativeOverlay.Shutdown();
+    h.Cheats.NoteStateRestored();
+}
+
 } // namespace
 
 int main() {
@@ -2785,6 +2979,7 @@ int main() {
     TestOpeningCutsceneSkip();
     TestAuditStep1Fixes();
     TestReserveBrightnessBatchingAndCpuAudit();
+    TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

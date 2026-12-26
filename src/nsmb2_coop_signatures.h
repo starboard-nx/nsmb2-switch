@@ -36,24 +36,27 @@ inline constexpr uint32_t kEurBssStart    = 0x00603000U;
 inline constexpr uint32_t kEurBssEnd      = 0x006C1EB4U;
 
 inline constexpr size_t kNsmb2CoopCoreSignatureCount  = 29U;
-inline constexpr size_t kNsmb2CoopExtraSignatureCount = 16U;
+inline constexpr size_t kNsmb2CoopExtraSignatureCount = 18U;
 inline constexpr size_t kNsmb2CoopSignatureCount =
     kNsmb2CoopCoreSignatureCount + kNsmb2CoopExtraSignatureCount;
 
 // Synthetic PC sentinel range reserved for NSMB2 co-op hooks (disjoint from
 // kBgDrawPreHookPc = 0xFFFF0210 / kBgDrawPostHookPc = 0xFFFF0214 / kTitleDrawPreHookPc = 0xFFFF0218).
-inline constexpr uint32_t kCoopMainLoopPreHookPc         = 0xFFFF0240U;
-inline constexpr uint32_t kCoopMidFramePreHookPc         = 0xFFFF0244U;
-inline constexpr uint32_t kCoopPackPacketPostPc          = 0xFFFF0248U;
-inline constexpr uint32_t kCoopTitleMatchBeginPc         = 0xFFFF024CU;
-inline constexpr uint32_t kCoopTitleMatchExecPc          = 0xFFFF0250U;
-inline constexpr uint32_t kCoopTitleMatchCheckPc         = 0xFFFF0254U;
-inline constexpr uint32_t kCoopTitleMatchFinishPc        = 0xFFFF0258U;
-inline constexpr uint32_t kCoopPlayerBodyCollideHookPc   = 0xFFFF025CU;
-inline constexpr uint32_t kCoopPlayerAttackCollideHookPc = 0xFFFF0260U;
-inline constexpr uint32_t kCoopTitleModeExecPc           = 0xFFFF0264U;
-inline constexpr uint32_t kCoopTitleModeTickDonePc       = 0xFFFF0268U;
-inline constexpr uint32_t kCoopTitleModeFinishPc         = 0xFFFF026CU;
+inline constexpr uint32_t kCoopMainLoopPreHookPc          = 0xFFFF0240U;
+inline constexpr uint32_t kCoopMidFramePreHookPc          = 0xFFFF0244U;
+inline constexpr uint32_t kCoopPackPacketPostPc           = 0xFFFF0248U;
+inline constexpr uint32_t kCoopTitleMatchBeginPc          = 0xFFFF024CU;
+inline constexpr uint32_t kCoopTitleMatchExecPc           = 0xFFFF0250U;
+inline constexpr uint32_t kCoopTitleMatchCheckPc          = 0xFFFF0254U;
+inline constexpr uint32_t kCoopTitleMatchFinishPc         = 0xFFFF0258U;
+inline constexpr uint32_t kCoopPlayerBodyCollideHookPc    = 0xFFFF025CU;
+inline constexpr uint32_t kCoopPlayerAttackCollideHookPc  = 0xFFFF0260U;
+inline constexpr uint32_t kCoopTitleModeExecPc            = 0xFFFF0264U;
+inline constexpr uint32_t kCoopTitleModeTickDonePc        = 0xFFFF0268U;
+inline constexpr uint32_t kCoopTitleModeFinishPc          = 0xFFFF026CU;
+inline constexpr uint32_t kCoopCoursePauseMainBeginPc     = 0xFFFF0270U;
+inline constexpr uint32_t kCoopCoursePauseMainBeginPostPc = 0xFFFF0274U;
+inline constexpr uint32_t kCoopCoursePauseMainBeginDonePc = 0xFFFF0278U;
 
 // NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A; verified
 // identical across all 10 worldwide ActorProfileId tables).
@@ -108,6 +111,8 @@ inline constexpr uint32_t kSeadStickLeft      = 0x00400000U;
 inline constexpr uint32_t kSeadStickRight     = 0x00800000U;
 inline constexpr uint32_t kSeadStickVertMask  = kSeadStickUp | kSeadStickDown;
 inline constexpr uint32_t kSeadStickHorizMask = kSeadStickLeft | kSeadStickRight;
+// Menu navigation/confirm/cancel mask for P2 pause-menu pass-through (A, B, D-pad, left stick).
+inline constexpr uint32_t kSeadMenuNavMask    = kSeadBtnA | kSeadBtnB | 0x00FF0000U;
 
 // Guest struct field offsets (verified bit-for-bit identical across all 10 worldwide code.bin builds).
 struct Nsmb2CoopOffsets {
@@ -183,8 +188,24 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kSceneMgrPrevId    = 0x0CU; // uint16_t
 
     // ScCourse (*[ScCoursePtr])
-    static constexpr uint32_t kScCourseIsCoop   = 0x186U; // uint8_t
-    static constexpr uint32_t kScCourseIsClient = 0x187U; // uint8_t
+    static constexpr uint32_t kScCourseGameMode        = 0x5CU;  // uint8_t (0=Main, 1=CoinRush)
+    static constexpr uint32_t kScCourseReserveP1       = 0xDFU;  // uint8_t (9=None)
+    static constexpr uint32_t kScCourseReserveP2       = 0xE0U;  // uint8_t (9=None)
+    static constexpr uint32_t kScCourseReserveMirrorP1 = 0x174U; // uint8_t (display mirror)
+    static constexpr uint32_t kScCourseReserveMirrorP2 = 0x175U; // uint8_t (display mirror)
+    static constexpr uint32_t kScCourseIsCoop          = 0x186U; // uint8_t
+    static constexpr uint32_t kScCourseIsClient        = 0x187U; // uint8_t
+
+    // StockIcon_00 (*[StockIconPtr], size 0x6DC)
+    static constexpr uint32_t kStockIconNextItem       = 0x650U; // uint8_t (0..8 item, 9=None)
+    static constexpr uint32_t kStockIconChanged        = 0x653U; // uint8_t (1 triggers icon anim)
+    static constexpr uint8_t  kReserveItemNone         = 9U;
+
+    // AreaTask / CoursePauseActor (*[AreaTaskPtr])
+    static constexpr uint32_t kAreaTaskToadHouseFlag   = 0x4DU;  // uint8_t (nonzero on Toad Houses)
+
+    // CommonWindowA Course Pause button IDs
+    static constexpr uint32_t kCommonWindowBtnReturnToMap = 8U;
 
     // WorldMapMgr (*[WorldMapMgrPtr])
     // +0x1C holds the active World Map event ID (39 = idle, 35 = Pause menu,
@@ -212,8 +233,10 @@ struct Nsmb2CoopAddresses {
     uint32_t PlayerBodyCollideOrigPc    = 0U;
     uint32_t PlayerAttackCollideSlot    = 0U;
     uint32_t PlayerAttackCollideOrigPc  = 0U;
-    uint32_t PlayerBubbleCollideSlot    = 0U;
-    uint32_t PlayerBubbleCollideOrigPc  = 0U;
+    uint32_t PlayerBubbleCollideSlot      = 0U;
+    uint32_t PlayerBubbleCollideOrigPc    = 0U;
+    uint32_t CoursePauseMainBeginSlot     = 0U;
+    uint32_t CoursePauseMainBeginOrigPc   = 0U;
 
     // ScTitleMenu StateID globals (.bss).
     uint32_t TitleModeSelectStateAddr   = 0U;
@@ -253,8 +276,9 @@ struct Nsmb2CoopAddresses {
     uint32_t BubbleIconExecutePc        = 0U;
     uint32_t ScTitleMenuEnterMatchPc    = 0U;
     uint32_t TitleLayoutTickPc          = 0U;
-    uint32_t TitleLayoutStateIdFnPc     = 0U;
-    uint32_t TitleLayoutClosedStateId   = 0U;
+    uint32_t TitleLayoutStateIdFnPc       = 0U;
+    uint32_t CommonWindowSetBtnDisabledPc = 0U;
+    uint32_t TitleLayoutClosedStateId     = 0U;
 
     // Singleton pointers (.data).
     uint32_t NetGameMgrPtr              = 0U;
@@ -273,6 +297,9 @@ struct Nsmb2CoopAddresses {
     uint32_t SceneMgrStateAddr          = 0U;
     uint32_t SyncBarrierByte            = 0U;
     uint32_t ControllerMgrPtr           = 0U;
+    uint32_t CommonWindowAPtr           = 0U;
+    uint32_t AreaTaskPtr                = 0U;
+    uint32_t StockIconPtr               = 0U;
 
     // Native 2P SyncedPad & SyncedTouch buffers (.bss).
     uint32_t SyncedPadP1Addr            = 0U;
@@ -314,8 +341,8 @@ struct Nsmb2CoopBuild {
 };
 
 // All 10 verified worldwide co-op build tables (5 Standard: EUR/USA/JPN/KOR/TWN +
-// 5 Gold/Special Edition: EUR SE/USA GE/JPN GE/KOR GE/TWN GE), each with 45
-// verified 4-word immutable ARM32/.rodata signatures (180 words per build).
+// 5 Gold/Special Edition: EUR SE/USA GE/JPN GE/KOR GE/TWN GE), each with 47
+// verified 4-word immutable ARM32/.rodata signatures (188 words per build).
 inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
     // Europe, v0 (CTR-P-ABEP, title 000400000007AF00)
     {
@@ -342,6 +369,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002731DCU, // PlayerAttackCollideOrigPc
             0x0057F7DCU, // PlayerBubbleCollideSlot
             0x00262464U, // PlayerBubbleCollideOrigPc
+            0x005BE378U, // CoursePauseMainBeginSlot
+            0x0036A720U, // CoursePauseMainBeginOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -378,6 +407,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A694U, // ScTitleMenuEnterMatchPc
             0x00362FF8U, // TitleLayoutTickPc
             0x00485118U, // TitleLayoutStateIdFnPc
+            0x00365F0CU, // CommonWindowSetBtnDisabledPc
             0x00628BB4U, // TitleLayoutClosedStateId
             0x005EEF50U, // NetGameMgrPtr
             0x005EEF38U, // NetGameErrMgrPtr
@@ -395,6 +425,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EE928U, // SceneMgrStateAddr
             0x005E4F98U, // SyncBarrierByte
             0x005F2A58U, // ControllerMgrPtr
+            0x005EC808U, // CommonWindowAPtr
+            0x005E6048U, // AreaTaskPtr
+            0x005EE478U, // StockIconPtr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -448,6 +481,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A97CU, 0x00000000U, 0x0024A6C8U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A6C8U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038EE9CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A720U, 0x0036A50CU, 0x0036A5B0U, 0x0036AC18U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365F0CU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // North America, v0 (CTR-P-ABEE, title 000400000007AE00)
@@ -475,6 +510,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002731ACU, // PlayerAttackCollideOrigPc
             0x0057F7DCU, // PlayerBubbleCollideSlot
             0x00262434U, // PlayerBubbleCollideOrigPc
+            0x005BE378U, // CoursePauseMainBeginSlot
+            0x0036A6F0U, // CoursePauseMainBeginOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -511,6 +548,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A664U, // ScTitleMenuEnterMatchPc
             0x00362FC8U, // TitleLayoutTickPc
             0x004850E8U, // TitleLayoutStateIdFnPc
+            0x00365EDCU, // CommonWindowSetBtnDisabledPc
             0x00628BB4U, // TitleLayoutClosedStateId
             0x005EEF50U, // NetGameMgrPtr
             0x005EEF38U, // NetGameErrMgrPtr
@@ -528,6 +566,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EE928U, // SceneMgrStateAddr
             0x005E4F98U, // SyncBarrierByte
             0x005F2A58U, // ControllerMgrPtr
+            0x005EC808U, // CommonWindowAPtr
+            0x005E6048U, // AreaTaskPtr
+            0x005EE478U, // StockIconPtr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -581,6 +622,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A94CU, 0x00000000U, 0x0024A698U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A698U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038EE6CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A6F0U, 0x0036A4DCU, 0x0036A580U, 0x0036ABE8U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365EDCU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Japan, v0 (CTR-P-ABEJ, title 000400000007AD00)
@@ -608,6 +651,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0027319CU, // PlayerAttackCollideOrigPc
             0x0057F7DCU, // PlayerBubbleCollideSlot
             0x00262424U, // PlayerBubbleCollideOrigPc
+            0x005BE378U, // CoursePauseMainBeginSlot
+            0x0036A660U, // CoursePauseMainBeginOrigPc
             0x0061BB38U, // TitleModeSelectStateAddr
             0x0061BB58U, // TitleFileSelectStateAddr
             0x0061BB78U, // TitleOptionStateAddr
@@ -644,6 +689,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A654U, // ScTitleMenuEnterMatchPc
             0x00362F38U, // TitleLayoutTickPc
             0x00485058U, // TitleLayoutStateIdFnPc
+            0x00365E4CU, // CommonWindowSetBtnDisabledPc
             0x00628BB4U, // TitleLayoutClosedStateId
             0x005EEF50U, // NetGameMgrPtr
             0x005EEF38U, // NetGameErrMgrPtr
@@ -661,6 +707,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EE928U, // SceneMgrStateAddr
             0x005E4F98U, // SyncBarrierByte
             0x005F2A58U, // ControllerMgrPtr
+            0x005EC808U, // CommonWindowAPtr
+            0x005E6048U, // AreaTaskPtr
+            0x005EE478U, // StockIconPtr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -714,6 +763,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A93CU, 0x00000000U, 0x0024A688U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A688U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038EDDCU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BE378U, {0x0036A660U, 0x0036A44CU, 0x0036A4F0U, 0x0036AB58U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365E4CU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Korea, v0 (CTR-P-ABEK, title 00040000000B8900)
@@ -741,6 +792,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00273374U, // PlayerAttackCollideOrigPc
             0x0057F9A8U, // PlayerBubbleCollideSlot
             0x002625FCU, // PlayerBubbleCollideOrigPc
+            0x005BE4F8U, // CoursePauseMainBeginSlot
+            0x0036AA3CU, // CoursePauseMainBeginOrigPc
             0x0061BBA0U, // TitleModeSelectStateAddr
             0x0061BBC0U, // TitleFileSelectStateAddr
             0x0061BBE0U, // TitleOptionStateAddr
@@ -777,6 +830,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A82CU, // ScTitleMenuEnterMatchPc
             0x003632A4U, // TitleLayoutTickPc
             0x00485800U, // TitleLayoutStateIdFnPc
+            0x003661C8U, // CommonWindowSetBtnDisabledPc
             0x00628C2CU, // TitleLayoutClosedStateId
             0x005EEF88U, // NetGameMgrPtr
             0x005EEF70U, // NetGameErrMgrPtr
@@ -794,6 +848,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EE968U, // SceneMgrStateAddr
             0x005E4F98U, // SyncBarrierByte
             0x005F2A90U, // ControllerMgrPtr
+            0x005EC848U, // CommonWindowAPtr
+            0x005E6048U, // AreaTaskPtr
+            0x005EE4B8U, // StockIconPtr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -847,6 +904,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00580E04U, {0x0024AB14U, 0x00000000U, 0x0024A860U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A860U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038F480U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D8DBU}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BE4F8U, {0x0036AA3CU, 0x0036A828U, 0x0036A8CCU, 0x0036AF34U}},
+            {"CommonWindowA::setButtonDisabled", 0x003661C8U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Taiwan, v0 (CTR-P-ABEW, title 00040000000B8A00)
@@ -874,6 +933,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002733A4U, // PlayerAttackCollideOrigPc
             0x0057F9A8U, // PlayerBubbleCollideSlot
             0x0026262CU, // PlayerBubbleCollideOrigPc
+            0x005BE4F8U, // CoursePauseMainBeginSlot
+            0x0036AA74U, // CoursePauseMainBeginOrigPc
             0x0061BBA0U, // TitleModeSelectStateAddr
             0x0061BBC0U, // TitleFileSelectStateAddr
             0x0061BBE0U, // TitleOptionStateAddr
@@ -910,6 +971,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A85CU, // ScTitleMenuEnterMatchPc
             0x003632DCU, // TitleLayoutTickPc
             0x00485958U, // TitleLayoutStateIdFnPc
+            0x00366200U, // CommonWindowSetBtnDisabledPc
             0x00628C2CU, // TitleLayoutClosedStateId
             0x005EEF88U, // NetGameMgrPtr
             0x005EEF70U, // NetGameErrMgrPtr
@@ -927,6 +989,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EE968U, // SceneMgrStateAddr
             0x005E4F98U, // SyncBarrierByte
             0x005F2A90U, // ControllerMgrPtr
+            0x005EC848U, // CommonWindowAPtr
+            0x005E6048U, // AreaTaskPtr
+            0x005EE4B8U, // StockIconPtr
             0x0069C7B0U, // SyncedPadP1Addr
             0x0069C7C4U, // SyncedPadP2Addr
             0x0069C7D8U, // SyncedTouchP1Addr
@@ -980,6 +1045,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00580E04U, {0x0024AB44U, 0x00000000U, 0x0024A890U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A890U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038F4B8U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D923U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BE4F8U, {0x0036AA74U, 0x0036A860U, 0x0036A904U, 0x0036AF6CU}},
+            {"CommonWindowA::setButtonDisabled", 0x00366200U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Europe Special Edition, v0.1.0 (CTR-P-BMAP, title 0004000000137F00)
@@ -1007,6 +1074,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002730F4U, // PlayerAttackCollideOrigPc
             0x005809B8U, // PlayerBubbleCollideSlot
             0x0026237CU, // PlayerBubbleCollideOrigPc
+            0x005BF678U, // CoursePauseMainBeginSlot
+            0x0036ACA0U, // CoursePauseMainBeginOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1043,6 +1112,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A5ACU, // ScTitleMenuEnterMatchPc
             0x00362ECCU, // TitleLayoutTickPc
             0x00485608U, // TitleLayoutStateIdFnPc
+            0x00365DE0U, // CommonWindowSetBtnDisabledPc
             0x00629F8CU, // TitleLayoutClosedStateId
             0x005F0030U, // NetGameMgrPtr
             0x005F0018U, // NetGameErrMgrPtr
@@ -1060,6 +1130,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EF998U, // SceneMgrStateAddr
             0x005E5F98U, // SyncBarrierByte
             0x005F3B38U, // ControllerMgrPtr
+            0x005ED878U, // CommonWindowAPtr
+            0x005E7048U, // AreaTaskPtr
+            0x005EF4E8U, // StockIconPtr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1113,6 +1186,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00581E14U, {0x0024A894U, 0x00000000U, 0x0024A5E0U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A5E0U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038F4F0U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036ACA0U, 0x0036AA8CU, 0x0036AB30U, 0x0036B198U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365DE0U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // North America Gold Edition, v0 (CTR-P-BMAE, title 0004000000137E00)
@@ -1140,6 +1215,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002730C4U, // PlayerAttackCollideOrigPc
             0x005809B8U, // PlayerBubbleCollideSlot
             0x0026234CU, // PlayerBubbleCollideOrigPc
+            0x005BF678U, // CoursePauseMainBeginSlot
+            0x0036AC68U, // CoursePauseMainBeginOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1176,6 +1253,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A57CU, // ScTitleMenuEnterMatchPc
             0x00362E94U, // TitleLayoutTickPc
             0x004855D0U, // TitleLayoutStateIdFnPc
+            0x00365DA8U, // CommonWindowSetBtnDisabledPc
             0x00629F8CU, // TitleLayoutClosedStateId
             0x005F0030U, // NetGameMgrPtr
             0x005F0018U, // NetGameErrMgrPtr
@@ -1193,6 +1271,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EF998U, // SceneMgrStateAddr
             0x005E5F98U, // SyncBarrierByte
             0x005F3B38U, // ControllerMgrPtr
+            0x005ED878U, // CommonWindowAPtr
+            0x005E7048U, // AreaTaskPtr
+            0x005EF4E8U, // StockIconPtr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1246,6 +1327,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00581E14U, {0x0024A864U, 0x00000000U, 0x0024A5B0U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A5B0U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038F4B8U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AC68U, 0x0036AA54U, 0x0036AAF8U, 0x0036B160U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365DA8U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Japan Gold Edition, v0 (CTR-P-BMAJ, title 0004000000137D00)
@@ -1273,6 +1356,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x002730B4U, // PlayerAttackCollideOrigPc
             0x005809B8U, // PlayerBubbleCollideSlot
             0x0026233CU, // PlayerBubbleCollideOrigPc
+            0x005BF678U, // CoursePauseMainBeginSlot
+            0x0036ABD8U, // CoursePauseMainBeginOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1309,6 +1394,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A56CU, // ScTitleMenuEnterMatchPc
             0x00362E04U, // TitleLayoutTickPc
             0x00485540U, // TitleLayoutStateIdFnPc
+            0x00365D18U, // CommonWindowSetBtnDisabledPc
             0x00629F8CU, // TitleLayoutClosedStateId
             0x005F0030U, // NetGameMgrPtr
             0x005F0018U, // NetGameErrMgrPtr
@@ -1326,6 +1412,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EF998U, // SceneMgrStateAddr
             0x005E5F98U, // SyncBarrierByte
             0x005F3B38U, // ControllerMgrPtr
+            0x005ED878U, // CommonWindowAPtr
+            0x005E7048U, // AreaTaskPtr
+            0x005EF4E8U, // StockIconPtr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1379,6 +1468,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00581E14U, {0x0024A854U, 0x00000000U, 0x0024A5A0U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A5A0U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038F428U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D841U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036ABD8U, 0x0036A9C4U, 0x0036AA68U, 0x0036B0D0U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365D18U, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Korea Gold Edition, v0 (CTR-P-BMAK, title 0004000000143300)
@@ -1406,6 +1497,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00273204U, // PlayerAttackCollideOrigPc
             0x005809ACU, // PlayerBubbleCollideSlot
             0x0026248CU, // PlayerBubbleCollideOrigPc
+            0x005BF678U, // CoursePauseMainBeginSlot
+            0x0036AF48U, // CoursePauseMainBeginOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1442,6 +1535,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A6BCU, // ScTitleMenuEnterMatchPc
             0x00363088U, // TitleLayoutTickPc
             0x00485B78U, // TitleLayoutStateIdFnPc
+            0x00365FACU, // CommonWindowSetBtnDisabledPc
             0x00629F8CU, // TitleLayoutClosedStateId
             0x005F0030U, // NetGameMgrPtr
             0x005F0018U, // NetGameErrMgrPtr
@@ -1459,6 +1553,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EF998U, // SceneMgrStateAddr
             0x005E5F98U, // SyncBarrierByte
             0x005F3B38U, // ControllerMgrPtr
+            0x005ED878U, // CommonWindowAPtr
+            0x005E7048U, // AreaTaskPtr
+            0x005EF4E8U, // StockIconPtr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1512,6 +1609,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00581E08U, {0x0024A9A4U, 0x00000000U, 0x0024A6F0U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A6F0U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038FA64U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D840U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AF48U, 0x0036AD34U, 0x0036ADD8U, 0x0036B440U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365FACU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
     // Taiwan Gold Edition, v0 (CTR-P-BMAW, title 0004000000143400)
@@ -1539,6 +1638,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x00273234U, // PlayerAttackCollideOrigPc
             0x005809ACU, // PlayerBubbleCollideSlot
             0x002624BCU, // PlayerBubbleCollideOrigPc
+            0x005BF678U, // CoursePauseMainBeginSlot
+            0x0036AF78U, // CoursePauseMainBeginOrigPc
             0x0061CC48U, // TitleModeSelectStateAddr
             0x0061CC68U, // TitleFileSelectStateAddr
             0x0061CC88U, // TitleOptionStateAddr
@@ -1575,6 +1676,7 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x0024A6ECU, // ScTitleMenuEnterMatchPc
             0x003630B8U, // TitleLayoutTickPc
             0x00485CC8U, // TitleLayoutStateIdFnPc
+            0x00365FDCU, // CommonWindowSetBtnDisabledPc
             0x00629F8CU, // TitleLayoutClosedStateId
             0x005F0030U, // NetGameMgrPtr
             0x005F0018U, // NetGameErrMgrPtr
@@ -1592,6 +1694,9 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             0x005EF998U, // SceneMgrStateAddr
             0x005E5F98U, // SyncBarrierByte
             0x005F3B38U, // ControllerMgrPtr
+            0x005ED878U, // CommonWindowAPtr
+            0x005E7048U, // AreaTaskPtr
+            0x005EF4E8U, // StockIconPtr
             0x0069E7B0U, // SyncedPadP1Addr
             0x0069E7C4U, // SyncedPadP2Addr
             0x0069E7D8U, // SyncedTouchP1Addr
@@ -1645,6 +1750,8 @@ inline constexpr std::array<Nsmb2CoopBuild, 10U> kNsmb2CoopBuilds{{
             {"ScTitleMenu::titleModeSelect_table", 0x00581E08U, {0x0024A9D4U, 0x00000000U, 0x0024A720U, 0x00000000U}},
             {"ScTitleMenu::titleModeSelect_exec", 0x0024A720U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
             {"TitleMode::isFinished", 0x0038FA94U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D888U}},
+            {"CoursePauseMenu::mainMenu_vtable", 0x005BF678U, {0x0036AF78U, 0x0036AD64U, 0x0036AE08U, 0x0036B470U}},
+            {"CommonWindowA::setButtonDisabled", 0x00365FDCU, {0xE59FC060U, 0xE1A03001U, 0xE92D0030U, 0xE1A04002U}},
         }},
     },
 }};
@@ -1726,8 +1833,8 @@ template <typename Memory>
     return VerifyAllCoopSignaturesForBuild(mem, kNsmb2CoopBuilds[0]);
 }
 
-// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 45
-// signatures for a specific build. Accepts our own synthetic hook PCs in the 8
+// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 47
+// signatures for a specific build. Accepts our own synthetic hook PCs in the 9
 // patchable .rodata slots so savestates restored mid-co-op re-verify cleanly.
 template <typename Memory>
 [[nodiscard]] inline CoopSigProbe ProbeCoopSignaturesForBuild(
@@ -1763,6 +1870,9 @@ template <typename Memory>
                 } else if (addr == a.PlayerAttackCollideSlot &&
                            actual == kCoopPlayerAttackCollideHookPc) {
                     wordMatches = true;
+                } else if (addr == a.CoursePauseMainBeginSlot &&
+                           actual == kCoopCoursePauseMainBeginPc) {
+                    wordMatches = true;
                 }
             }
             if (!wordMatches) {
@@ -1794,7 +1904,7 @@ template <typename Memory>
 }
 
 // Multi-build fail-closed probe across all 10 verified worldwide builds.
-//   - Returns Matched iff strictly 1 verified region matches all 45/45 signatures.
+//   - Returns Matched iff strictly 1 verified region matches all 47/47 signatures.
 //   - Returns Mismatch (fail-closed) on ambiguity or once at least one build's
 //     full signature set is mapped & non-zero yet fails to match any region.
 //   - Returns Unreadable while guest code/rodata pages are unmapped or zeroed.
@@ -1978,7 +2088,7 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
 
 // Compile-time invariants across ALL 10 worldwide co-op builds:
 //   - Unique regions & title IDs matching kNsmb2KnownBuilds
-//   - Every one of the 45 signature addresses is aligned, immutable, and distinct
+//   - Every one of the 47 signature addresses is aligned, immutable, and distinct
 //   - Every .rodata hook slot matches its signature word & OrigPc
 //   - Every .text PC, .data pointer, and .bss buffer lies inside its verified segment
 static_assert([]() constexpr {
@@ -2021,7 +2131,7 @@ static_assert([]() constexpr {
             }
         }
         const auto& a = b.Addresses;
-        // Verify all 8 patchable .rodata slots & their signature words.
+        // Verify all 9 patchable .rodata slots & their signature words.
         if (!b.IsRodataAddress(a.RootTaskCalcVtableSlot) ||
             !b.IsRodataAddress(a.WipeMgrCalcVtableSlot) ||
             !b.IsRodataAddress(a.TitleMatchBeginSlot) ||
@@ -2029,7 +2139,8 @@ static_assert([]() constexpr {
             !b.IsRodataAddress(a.TitleModeExecSlot) ||
             !b.IsRodataAddress(a.PlayerBodyCollideSlot) ||
             !b.IsRodataAddress(a.PlayerAttackCollideSlot) ||
-            !b.IsRodataAddress(a.PlayerBubbleCollideSlot)) {
+            !b.IsRodataAddress(a.PlayerBubbleCollideSlot) ||
+            !b.IsRodataAddress(a.CoursePauseMainBeginSlot)) {
             return false;
         }
         if (b.CoreSignatures[0].Addr != a.RootTaskCalcVtableSlot ||
@@ -2048,14 +2159,18 @@ static_assert([]() constexpr {
             b.ExtraSignatures[10].Words[0] != a.PlayerBubbleCollideOrigPc ||
             b.ExtraSignatures[13].Addr + 8U != a.TitleModeExecSlot ||
             b.ExtraSignatures[13].Words[2] != a.TitleModeExecOrigPc ||
-            b.ExtraSignatures[15].Addr != a.TitleModeIsFinishedPc) {
+            b.ExtraSignatures[15].Addr != a.TitleModeIsFinishedPc ||
+            b.ExtraSignatures[16].Addr != a.CoursePauseMainBeginSlot ||
+            b.ExtraSignatures[16].Words[0] != a.CoursePauseMainBeginOrigPc ||
+            b.ExtraSignatures[17].Addr != a.CommonWindowSetBtnDisabledPc) {
             return false;
         }
         // Verify all .text targets, .data pointers, and .bss buffers.
-        const std::array<uint32_t, 40U> textPcs{{
+        const std::array<uint32_t, 42U> textPcs{{
             a.RootTaskCalcOrigPc, a.WipeMgrCalcOrigPc, a.TitleMatchBeginOrigPc,
             a.TitleMatchExecOrigPc, a.TitleModeExecOrigPc, a.TitleModeIsFinishedPc,
             a.PlayerBodyCollideOrigPc, a.PlayerAttackCollideOrigPc, a.PlayerBubbleCollideOrigPc,
+            a.CoursePauseMainBeginOrigPc,
             a.NetGameMgrCalcPc, a.NetGameMgrUpdateHidSyncPc, a.NetGameMgrIsNetActivePc,
             a.NetGameMgrIsClientPc, a.NetGameMgrIsState50Pc, a.NetGameMgrIsSyncReadyPc,
             a.NetGameMgrHasErrorPc, a.NetGameMgrDisconnectPc, a.NetGameMgrGetP1PacketPc,
@@ -2066,18 +2181,19 @@ static_assert([]() constexpr {
             a.ScCourseCreatePc, a.ScCourseCreateHudPc, a.GameInfoActiveCountPc,
             a.SceneBasePreCreatePc, a.SceneBasePreDeletePc, a.CourseSelectEnterCoursePc,
             a.BubbleIconExecutePc, a.ScTitleMenuEnterMatchPc, a.TitleLayoutTickPc,
-            a.TitleLayoutStateIdFnPc,
+            a.TitleLayoutStateIdFnPc, a.CommonWindowSetBtnDisabledPc,
         }};
         for (const uint32_t pc : textPcs) {
             if (!b.IsTextAddress(pc)) {
                 return false;
             }
         }
-        const std::array<uint32_t, 16U> dataPtrs{{
+        const std::array<uint32_t, 19U> dataPtrs{{
             a.NetGameMgrPtr, a.NetGameErrMgrPtr, a.NetGameFlagMgrPtr, a.NetGameDataPtr,
             a.GameInfoPtr, a.PlayerMgrPtr, a.PlayerInputMgrPtr, a.ScCoursePtr,
             a.WipeMgrTopPtr, a.WipeMgrBottomPtr, a.CourseViewRectPtr, a.TitleModeLayoutPtr,
             a.WorldMapMgrPtr, a.SceneMgrStateAddr, a.SyncBarrierByte, a.ControllerMgrPtr,
+            a.CommonWindowAPtr, a.AreaTaskPtr, a.StockIconPtr,
         }};
         for (const uint32_t ptr : dataPtrs) {
             if (!b.IsDataAddress(ptr)) {

@@ -1,5 +1,5 @@
 // Comprehensive host unit tests for New Super Mario Bros. 2 native 2P couch co-op:
-//   - All 45 per-build 4-word ARM32 opcode & .rodata vtable signatures across
+//   - All 47 per-build 4-word ARM32 opcode & .rodata vtable signatures across
 //     all 10 worldwide builds (5 Standard + 5 Gold/Special Edition)
 //   - Three-way multi-build signature probing (Unreadable, Mismatch, Matched,
 //     savestate-patched, ambiguous fail-closed)
@@ -195,8 +195,8 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
 void TestSignaturesAndProbing() {
     Require(kNsmb2CoopBuilds.size() == 10U,
             "kNsmb2CoopBuilds must cover all 10 worldwide NSMB2 builds (5 Standard + 5 Gold/Special)");
-    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 45U,
-            "Co-op signature table should hold 45 verified 4-word signatures per build");
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 47U,
+            "Co-op signature table should hold 47 verified 4-word signatures per build");
     Require(FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) == nullptr,
             "FindNsmb2CoopBuild(Unknown) must fail closed with nullptr");
     Require(FindNsmb2CoopBuildByTitleId(0x00040000001BFB00ULL) == nullptr,
@@ -236,9 +236,9 @@ void TestSignaturesAndProbing() {
         regMem.WritableDataStart = build.Segments.DataAddress;
         PopulateCoopBuildSignatures(regMem, build);
         Require(VerifyAllCoopSignaturesForBuild(regMem, build),
-                "VerifyAllCoopSignaturesForBuild must match complete 45-sig table");
+                "VerifyAllCoopSignaturesForBuild must match complete 47-sig table");
         Require(ProbeCoopSignaturesForBuild(regMem, build) == CoopSigProbe::Matched,
-                "ProbeCoopSignaturesForBuild must match complete 45-sig table");
+                "ProbeCoopSignaturesForBuild must match complete 47-sig table");
 
         const auto multi = ProbeNsmb2CoopBuild(regMem);
         Require(multi.Status == CoopSigProbe::Matched && multi.Build == &build,
@@ -275,6 +275,7 @@ void TestSignaturesAndProbing() {
         patched.PutU32(a.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
         patched.PutU32(a.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
         patched.PutU32(a.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
+        patched.PutU32(a.CoursePauseMainBeginSlot, kCoopCoursePauseMainBeginPc);
         const auto patchedOutcome = ProbeNsmb2CoopBuild(patched);
         Require(patchedOutcome.Status == CoopSigProbe::Matched && patchedOutcome.Build == &build,
                 "ProbeNsmb2CoopBuild must accept already-patched hook slots after savestate restore");
@@ -1089,15 +1090,30 @@ void TestEndToEndCoopHooks() {
                 "World Map 1P -> 2P toggle must transition dNetGameMgr::mState 0 -> 50 once Pause closes (ev=39)");
 
         // 2P -> 1P toggle while World Map Pause (ev=35) is open:
+        // First cancelling the 1P controller picker must keep 2P Co-op active!
+        int soloAppletCalls = 0;
+        bool soloAppletConfirm = false;
+        const auto runSoloApplet = [&]() noexcept -> bool {
+            ++soloAppletCalls;
+            return soloAppletConfirm;
+        };
+        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, 35U);
+        const auto cancelLeaveRes = coop.ToggleWorldMapCoop(true, runApplet, runSoloApplet);
+        Require(soloAppletCalls == 1 && appletCalls == 2 && cancelLeaveRes.LaunchedApplet &&
+                    !cancelLeaveRes.Changed && cancelLeaveRes.CoopActiveAfter &&
+                    coop.DesiredCoopActive(true) && coop.WorldMapCoopSelected(),
+                "Cancelling 1P controller picker on Switch to Solo must keep 2P Co-op active");
+
+        // Confirming the 1P controller picker switches to Solo:
         // DesiredCoopActive(true) immediately becomes false so UI updates instantly and
         // toggling back ON works cleanly, while mState stays 50 until Pause closes (ev=39)!
-        mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, 35U);
-        const auto leaveRes = coop.ToggleWorldMapCoop(true, runApplet);
-        Require(appletCalls == 2 && !leaveRes.LaunchedApplet && leaveRes.Changed &&
-                    !leaveRes.CoopActiveAfter && !leaveRes.SyncSettingsOff &&
+        soloAppletConfirm = true;
+        const auto leaveRes = coop.ToggleWorldMapCoop(true, runApplet, runSoloApplet);
+        Require(soloAppletCalls == 2 && appletCalls == 2 && leaveRes.LaunchedApplet &&
+                    leaveRes.Changed && !leaveRes.CoopActiveAfter && !leaveRes.SyncSettingsOff &&
                     !coop.Enabled() && !coop.WorldMapCoopSelected() &&
                     !coop.DesiredCoopActive(true),
-                "Toggling 2P -> 1P on World Map Pause must immediately update DesiredCoopActive=false");
+                "Confirming 1P controller picker on Switch to Solo must launch picker and update DesiredCoopActive=false");
         Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
                     mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
                 "While 2P World Map Pause (ev=35) is still open, mState must stay 50 until Pause finishes closing");
@@ -1107,8 +1123,8 @@ void TestEndToEndCoopHooks() {
         Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
                     mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
                 "World Map 2P -> 1P toggle must transition dNetGameMgr::mState 50 -> 0 once Pause closes (ev=39)");
-        Require(coop.Update(mem) && !coop.HooksPatched(),
-                "World Map 2P -> 1P teardown must revert RootTask::calc cleanly");
+        Require(coop.Update(mem) && !coop.HooksPatched() && !coop.GetStats().CoursePausePatched,
+                "World Map 2P -> 1P teardown must revert RootTask::calc and CoursePauseMainBegin cleanly");
 
         // 1P with 2 controllers ALREADY linked -> immediate 2P toggle with ZERO applet launch!
         twoLinked = true;
@@ -1521,8 +1537,9 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
                     coop.Region() == build.Region && coop.Build() == &build &&
                     coop.HooksPatched() && coop.GetStats().TitleMatchPatched &&
                     coop.GetStats().TitleModePatched &&
+                    coop.GetStats().CoursePausePatched &&
                     coop.GetStats().PlayerCollisionHookPatched,
-                "All 10 worldwide builds must patch RootTask, WipeMgr, TitleMatch, TitleMode, and Collision slots");
+                "All 10 worldwide builds must patch RootTask, WipeMgr, TitleMatch, TitleMode, CoursePause, and Collision slots");
         Require(mem.GetU32(a.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
                     mem.GetU32(a.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
                     mem.GetU32(a.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc &&
@@ -1531,6 +1548,7 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
                     mem.GetU32(a.PlayerBodyCollideSlot) == kCoopPlayerBodyCollideHookPc &&
                     mem.GetU32(a.PlayerAttackCollideSlot) == kCoopPlayerAttackCollideHookPc &&
                     mem.GetU32(a.PlayerBubbleCollideSlot) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(a.CoursePauseMainBeginSlot) == kCoopCoursePauseMainBeginPc &&
                     mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) ==
                         kCoopPlayerBodyCollideHookPc,
                 "Every regional .rodata slot and live player callback must hold its exact synthetic PC");
@@ -1587,6 +1605,34 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
         Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
                     nextPc == 0x00435500U && coop.GetStats().PlayerCollisionsSuppressed == 1U,
                 "Player collision Off must suppress P1<->P2 bump on every region");
+
+        // 5. Course Pause "Return to Map" hook enables button 8 on normal Main Game stage across all 10 regions!
+        constexpr uint32_t kScCourseObj = 0x14030000U;
+        constexpr uint32_t kAreaTaskObj = 0x14031000U;
+        constexpr uint32_t kCwObj       = 0x14032000U;
+        mem.MapRange(kScCourseObj, 0x200U, 0U);
+        mem.MapRange(kAreaTaskObj, 0x80U, 0U);
+        mem.MapRange(kCwObj, 0x80U, 0U);
+        mem.PutU32(a.ScCoursePtr, kScCourseObj);
+        mem.PutU32(a.AreaTaskPtr, kAreaTaskObj);
+        mem.PutU32(a.CommonWindowAPtr, kCwObj);
+        mem.PutU8(kScCourseObj + Off::kScCourseGameMode, 0U);      // Main Game
+        mem.PutU8(kAreaTaskObj + Off::kAreaTaskToadHouseFlag, 0U); // Normal course
+        regs[0] = 0x14033000U; // CoursePauseMenu*
+        regs[14] = 0x0036A000U;
+        Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                    nextPc == a.CoursePauseMainBeginOrigPc &&
+                    regs[14] == kCoopCoursePauseMainBeginPostPc,
+                "CoursePause hook must invoke regional CoursePauseMainBeginOrigPc on every region");
+        Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPostPc, st, mem, &nextPc) &&
+                    nextPc == a.CommonWindowSetBtnDisabledPc &&
+                    regs[0] == kCwObj && regs[1] == Off::kCommonWindowBtnReturnToMap &&
+                    regs[2] == 0U && regs[14] == kCoopCoursePauseMainBeginDonePc,
+                "CoursePause post-hook must invoke regional CommonWindowA::setButtonDisabled(cw, 8, 0)");
+        Require(coop.ExecuteHook(kCoopCoursePauseMainBeginDonePc, st, mem, &nextPc) &&
+                    nextPc == 0x0036A000U && coop.GetStats().CoopReturnToMapEnabled == 1U,
+                "CoursePause done-hook must restore caller LR and count enabled Return to Map");
+
         coop.SetPlayerCollisionEnabled(true);
         Require(coop.Update(mem) && !coop.GetStats().PlayerCollisionHookPatched &&
                     mem.GetU32(a.PlayerBodyCollideSlot) == a.PlayerBodyCollideOrigPc &&
@@ -1594,6 +1640,339 @@ void TestAllTenBuildsCoopHooksEndToEnd() {
                         a.PlayerBodyCollideOrigPc,
                 "Restoring PlayerCollision On must cleanly revert .rodata and live callbacks on every region");
     }
+}
+
+void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
+    using Off = Nsmb2CoopOffsets;
+    const auto& build = kNsmb2CoopBuilds[0]; // Europe v0
+    const auto& a = build.Addresses;
+
+    FakeGuestMemory mem;
+    mem.WritableDataStart = build.Segments.DataAddress;
+    PopulateCoopBuildSignatures(mem, build);
+
+    constexpr uint32_t kNetMgrAddr   = 0x14001000U;
+    constexpr uint32_t kErrMgrAddr   = 0x14001200U;
+    constexpr uint32_t kFlagMgrAddr  = 0x14001400U;
+    constexpr uint32_t kNetDataAddr  = 0x14001600U;
+    constexpr uint32_t kGameInfoAddr = 0x14001800U;
+    constexpr uint32_t kScCourseAddr = 0x14001A00U;
+    constexpr uint32_t kStockIcon    = 0x14002000U;
+    constexpr uint32_t kAreaTaskAddr = 0x14002800U;
+    constexpr uint32_t kCwAddr       = 0x14002A00U;
+    constexpr uint32_t kWipeTopAddr  = 0x14002C00U;
+    constexpr uint32_t kWmMgrAddr    = 0x14002E00U;
+
+    mem.MapRange(kNetMgrAddr, 0x80U, 0U);
+    mem.MapRange(kErrMgrAddr, 0x80U, 0U);
+    mem.MapRange(kFlagMgrAddr, 0x40U, 0U);
+    mem.MapRange(kNetDataAddr, 0x1C0U, 0U);
+    mem.MapRange(kGameInfoAddr, 0xC0U, 0U);
+    mem.MapRange(kScCourseAddr, 0x200U, 0U);
+    mem.MapRange(kStockIcon, 0x700U, 0U);
+    mem.MapRange(kAreaTaskAddr, 0x80U, 0U);
+    mem.MapRange(kCwAddr, 0x80U, 0U);
+    mem.MapRange(kWipeTopAddr, 0x40U, 0U);
+    mem.MapRange(kWmMgrAddr, 0x40U, 0U);
+    mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
+    mem.MapRange(a.SyncedPadP1Addr, 40U, 0U);
+
+    mem.PutU32(a.NetGameMgrPtr, kNetMgrAddr);
+    mem.PutU32(a.NetGameErrMgrPtr, kErrMgrAddr);
+    mem.PutU32(a.NetGameFlagMgrPtr, kFlagMgrAddr);
+    mem.PutU32(a.NetGameDataPtr, kNetDataAddr);
+    mem.PutU32(a.GameInfoPtr, kGameInfoAddr);
+    mem.PutU32(a.ScCoursePtr, kScCourseAddr);
+    mem.PutU32(a.StockIconPtr, kStockIcon);
+    mem.PutU32(a.AreaTaskPtr, kAreaTaskAddr);
+    mem.PutU32(a.CommonWindowAPtr, kCwAddr);
+    mem.PutU32(a.WipeMgrTopPtr, kWipeTopAddr);
+    mem.PutU32(a.WorldMapMgrPtr, kWmMgrAddr);
+    mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+
+    StarboardCtr::CoopPortInput mockP2{};
+    mockP2.Joined = true;
+    mockP2.Connected = true;
+    bool coursePaused = false;
+    bool worldMapOverlayPause = false;
+    bool guestPauseMenu = false;
+
+    Nsmb2CoopHooks coop;
+    coop.SetEnabled(true);
+    coop.SetPort1Source([](void* ctx) noexcept {
+        return *static_cast<StarboardCtr::CoopPortInput*>(ctx);
+    }, &mockP2);
+    coop.SetTwoControllersLinkedSource([](void*) noexcept { return true; }, nullptr);
+    coop.SetP1CoursePausedSource([](void* ctx) noexcept {
+        return *static_cast<const bool*>(ctx);
+    }, &coursePaused);
+    coop.SetWorldMapOverlayPauseSource([](void* ctx) noexcept {
+        return *static_cast<const bool*>(ctx);
+    }, &worldMapOverlayPause);
+    coop.SetGuestPauseMenuSource([](void* ctx) noexcept {
+        return *static_cast<const bool*>(ctx);
+    }, &guestPauseMenu);
+
+    Require(coop.Update(mem) && coop.HooksPatched() && coop.GetStats().CoursePausePatched,
+            "UX test setup must match and patch RootTask, WipeMgr, and CoursePauseMainBegin");
+
+    uint32_t regs[16]{};
+    StarboardCtr::TitleCheatGuestState st{regs};
+    uint32_t nextPc = 0U;
+    const auto runFrame = [&](uint32_t p1Hold = 0U, uint32_t p1Trig = 0U) {
+        mem.PutU32(a.SyncedPadP1Addr + 0x00U, 0U);
+        mem.PutU32(a.SyncedPadP1Addr + 0x04U, 0U);
+        mem.PutU32(a.SyncedPadP1Addr + 0x08U, p1Hold);
+        mem.PutU32(a.SyncedPadP1Addr + 0x0CU, p1Trig);
+        mem.PutU32(a.SyncedPadP1Addr + 0x10U, 0U);
+        regs[14] = 0x00137900U;
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "MainLoopPre");
+        regs[0] = kWipeTopAddr;
+        regs[14] = 0x00255600U;
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "MidFramePre");
+        if (nextPc == a.NetGameDataPackLocalPc) {
+            Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "PackPacketPost");
+        }
+    };
+
+    // Enter active Co-op on World Map first (0 -> 50).
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP1, Off::kReserveItemNone);
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP2, Off::kReserveItemNone);
+    runFrame();
+    Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+            "Co-op must reach active state 50 on World Map");
+
+    // --- Issue #1: Shared Co-op Reserve Item (Course + StockIcon_00 + World Map + Solo carryover) ---
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::Course));
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, Off::kReserveItemNone);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, Off::kReserveItemNone);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveMirrorP1, Off::kReserveItemNone);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveMirrorP2, Off::kReserveItemNone);
+    mem.PutU8(kStockIcon + Off::kStockIconNextItem, Off::kReserveItemNone);
+    mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
+    runFrame();
+
+    // 1a. P2 picks up a Fire Flower (1) -> mirrors to P1 + display mirror + refreshes StockIcon_00!
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, 1U);
+    runFrame();
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == 1U &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 1U &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP1) == 1U &&
+                mem.GetU8(kStockIcon + Off::kStockIconNextItem) == 1U &&
+                mem.GetU8(kStockIcon + Off::kStockIconChanged) == 1U,
+            "P2 reserve pickup in-course must mirror to P1 and refresh StockIcon_00 HUD");
+
+    // 1b. P1 picks up a Super Leaf (6) -> mirrors to P2 + display mirror!
+    mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, 6U);
+    runFrame();
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == 6U &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 6U &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP2) == 6U,
+            "P1 reserve pickup in-course must mirror to P2");
+
+    // 1c. P2 deploys reserve item (P2 -> 9) -> clears P1 to 9 without forcing StockIcon mChanged=1!
+    mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, Off::kReserveItemNone);
+    runFrame();
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == Off::kReserveItemNone &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == Off::kReserveItemNone &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP1) == Off::kReserveItemNone &&
+                mem.GetU8(kStockIcon + Off::kStockIconChanged) == 0U,
+            "P2 deploying reserve item must clear P1 cleanly and let StockIcon_00 handle empty natively");
+
+    // 1d. Simultaneous deploy + pickup conflict: P1 clears to 9 while P2 changes -> clears both (no dupe)!
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, 0U); // Mushroom
+    runFrame();
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 0U, "Synced Mushroom");
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, Off::kReserveItemNone);
+    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, 7U); // Gold Flower same frame
+    runFrame();
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == Off::kReserveItemNone &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == Off::kReserveItemNone,
+            "Simultaneous deploy/change must clear both slots to prevent item duplication");
+
+    // 1e. World Map sync promotes P2 reserve item to P1 when P1 is empty!
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP1, Off::kReserveItemNone);
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP2, 7U); // Gold Flower on P2
+    runFrame();
+    Require(mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP1) == 7U &&
+                mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP2) == 7U,
+            "World Map Co-op sync must promote P2 reserve item to P1 when P1 slot is empty");
+
+    // --- Issue #2: Co-op Course Pause "Return to Map" guardrails ---
+    // 2a. Coin Rush (ScCourse + 0x5C == 1) must pass straight through without enabling button 8!
+    mem.PutU8(kScCourseAddr + Off::kScCourseGameMode, 1U);
+    mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+    regs[0] = 0x14033000U;
+    regs[14] = 0x0036A000U;
+    Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                nextPc == a.CoursePauseMainBeginOrigPc && regs[14] == 0x0036A000U,
+            "CoursePause hook must NOT intercept Coin Rush mode");
+
+    // 2b. Toad House (AreaTask + 0x4D != 0) must pass straight through!
+    mem.PutU8(kScCourseAddr + Off::kScCourseGameMode, 0U);
+    mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 1U);
+    regs[0] = 0x14033000U;
+    regs[14] = 0x0036A000U;
+    Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                nextPc == a.CoursePauseMainBeginOrigPc && regs[14] == 0x0036A000U,
+            "CoursePause hook must preserve Toad House Return to Map lock");
+
+    // 2c. Normal Main Game stage enables button 8 via CommonWindowA::setButtonDisabled(cw, 8, 0)!
+    mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+    regs[0] = 0x14033000U;
+    regs[14] = 0x0036A000U;
+    Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                nextPc == a.CoursePauseMainBeginOrigPc &&
+                regs[14] == kCoopCoursePauseMainBeginPostPc,
+            "Normal Co-op course must chain CoursePauseMainBeginOrigPc");
+    Require(coop.ExecuteHook(kCoopCoursePauseMainBeginPostPc, st, mem, &nextPc) &&
+                nextPc == a.CommonWindowSetBtnDisabledPc &&
+                regs[0] == kCwAddr && regs[1] == Off::kCommonWindowBtnReturnToMap && regs[2] == 0U,
+            "Normal Co-op course must re-enable Return to Map button 8");
+    Require(coop.ExecuteHook(kCoopCoursePauseMainBeginDonePc, st, mem, &nextPc) &&
+                nextPc == 0x0036A000U && coop.GetStats().CoopReturnToMapEnabled == 1U,
+            "CoursePause hook must return cleanly to caller LR");
+
+    // --- Issue #3: P2 Pause Menu Navigation (Course Pause + World Map + Sideways Joy-Con) ---
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::Course));
+    // 3a. P2 holding B (dash) during gameplay when Pause opens must NOT fire spurious B cancel on Pause Frame 1!
+    coursePaused = false;
+    guestPauseMenu = false;
+    mockP2.GuestButtons = (1U << 1U); // B held in gameplay
+    mockP2.CirclePadX = 0;
+    mockP2.CirclePadY = 0;
+    mockP2.Sideways = false;
+    runFrame();
+
+    coursePaused = true;
+    guestPauseMenu = true;
+    runFrame(); // Pause Frame 1 with B still held from gameplay
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnB) == 0U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnB) == 0U,
+            "Buttons P2 already held in gameplay (e.g. dash B) must NOT bleed into Pause Frame 1");
+
+    // 3b. P2 releases B, then presses D-Pad Down -> merges into SyncedPadP1 (navigates to Return to Map)!
+    mockP2.GuestButtons = 0U;
+    runFrame();
+    mockP2.GuestButtons = (1U << 7U); // HID D-Pad Down
+    runFrame();
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnDown) != 0U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnDown) != 0U,
+            "P2 D-Pad Down while Course Pause is open must pass through into SyncedPadP1");
+
+    // 3c. P2 diagonal Left Stick (slightly right, strongly down) strips horizontal minor axis!
+    mockP2.GuestButtons = (1U << 28U) | (1U << 31U); // Stick Right + Down
+    mockP2.CirclePadX = 45;
+    mockP2.CirclePadY = -130;
+    runFrame();
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadStickDown) != 0U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadStickRight) == 0U,
+            "P2 Pause stick navigation must strip minor horizontal axis so vertical menus never swallow diagonals");
+
+    // 3d. P2 presses A -> confirms menu option; P2 presses B -> cancels; L+R & Select suppressed while paused!
+    const uint64_t bubBefore = coop.GetStats().P2Bubbles;
+    const uint64_t resBefore = coop.GetStats().P2ReserveItems;
+    mockP2.CirclePadX = 0;
+    mockP2.CirclePadY = 0;
+    mockP2.GuestButtons = (1U << 0U) | (1U << 2U) | (1U << 8U) | (1U << 9U); // A + Select + L + R
+    runFrame();
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnA) != 0U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnA) != 0U &&
+                coop.GetStats().P2Bubbles == bubBefore &&
+                coop.GetStats().P2ReserveItems == resBefore,
+            "P2 A confirms in Course Pause while Bubble & Reserve Item stay gated while paused");
+
+    // 3e. Sideways single Joy-Con (JoyLeft): Minus (Select) pauses WITHOUT dropping Reserve Item!
+    coursePaused = false;
+    guestPauseMenu = false;
+    mockP2.GuestButtons = 0U;
+    mockP2.Sideways = true;
+    mockP2.ReserveItemTriggered = false;
+    runFrame();
+    const uint64_t pausesBeforeSideways = coop.GetStats().P2Pauses;
+    const uint64_t resBeforeSideways = coop.GetStats().P2ReserveItems;
+    mockP2.GuestButtons = (1U << 2U); // HID Select (Minus on JoyLeft)
+    runFrame();
+    Require(coop.GetStats().P2Pauses == pausesBeforeSideways + 1U &&
+                coop.GetStats().P2ReserveItems == resBeforeSideways &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
+            "Sideways JoyLeft Minus must trigger Pause cleanly without also dropping Reserve Item");
+
+    // 3f. World Map Pause: P2 + opens World Map Pause; while WorldMapOverlayPause is true,
+    //     guest SyncedPadP1 is NOT poked (overlay owns P2 input); when native Save/Quit confirm
+    //     sub-dialog opens (guestPauseMenu=true, worldMapOverlayPause=false), P2 controls it!
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+    mockP2.Sideways = false;
+    mockP2.GuestButtons = 0U;
+    worldMapOverlayPause = false;
+    guestPauseMenu = false;
+    runFrame();
+    const uint64_t wmPausesBefore = coop.GetStats().P2Pauses;
+    mockP2.GuestButtons = (1U << 3U); // HID Start (+)
+    runFrame();
+    Require(coop.GetStats().P2Pauses == wmPausesBefore + 1U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
+            "P2 + on World Map must open World Map Pause via SyncedPadP1");
+
+    // Overlay open -> P2 D-pad/A/Start stay out of SyncedPadP1!
+    worldMapOverlayPause = true;
+    guestPauseMenu = true;
+    mockP2.GuestButtons = 0U;
+    runFrame();
+    mockP2.GuestButtons = (1U << 3U) | (1U << 0U);
+    runFrame();
+    Require(coop.GetStats().P2Pauses == wmPausesBefore + 1U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & (kSeadBtnStart | kSeadBtnA)) == 0U,
+            "While WorldMapPause overlay owns Pause, P2 buttons must not leak into SyncedPadP1");
+
+    // Native World Map confirm dialog -> P2 A passes through cleanly into SyncedPadP1!
+    worldMapOverlayPause = false;
+    guestPauseMenu = true;
+    mockP2.GuestButtons = 0U;
+    runFrame();
+    mockP2.GuestButtons = (1U << 0U); // A
+    runFrame();
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnA) != 0U,
+            "During World Map native Save/Quit confirm dialog, P2 A must pass through into SyncedPadP1");
+
+    // 3g. Pure helper CoopPortToOverlayPauseButtons maps D-pad, filtered stick, A, B, and Pause!
+    {
+        namespace OB = StarboardCtr::TitleOverlayButton;
+        StarboardCtr::CoopPortInput p2{};
+        p2.Joined = true;
+        p2.Connected = true;
+        p2.GuestButtons = (1U << 0U) | (1U << 3U); // A + Start
+        p2.CirclePadX = 35;
+        p2.CirclePadY = -120; // Down dominates over slight Right
+        const uint32_t mapped = CoopPortToOverlayPauseButtons(p2);
+        Require((mapped & OB::A) != 0U && (mapped & OB::Plus) != 0U &&
+                    (mapped & OB::Down) != 0U && (mapped & OB::Right) == 0U,
+                "CoopPortToOverlayPauseButtons must map A, Plus, and dominant stick axis cleanly");
+        p2.Connected = false;
+        Require(CoopPortToOverlayPauseButtons(p2) == 0U,
+                "Disconnected P2 port must produce zero overlay pause buttons");
+    }
+
+    // 1f. Co-op -> Solo transition carries P2 reserve item over to P1 when P1 is empty!
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP1, Off::kReserveItemNone);
+    mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP2, 4U); // Mini Mushroom on P2
+    coop.SetEnabled(false);
+    mockP2.Joined = false;
+    worldMapOverlayPause = false;
+    guestPauseMenu = false;
+    runFrame();
+    Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo &&
+                mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP1) == 4U,
+            "Switching Co-op -> Solo must carry P2's reserve item over to P1");
 }
 
 void TestRealRegionalCodeBinsIfConfigured() {
@@ -1664,9 +2043,9 @@ void TestRealRegionalCodeBinsIfConfigured() {
         Require(bin.Data.size() == spec.ExpectedSize,
                 "Real code.bin must match exact Standard (5,255,168) or Gold/Special (5,263,360) size");
 
-        // 100% of 45 signatures (180 words) must match bit-for-bit on the exact build!
+        // 100% of 47 signatures (188 words) must match bit-for-bit on the exact build!
         Require(VerifyAllCoopSignaturesForBuild(bin, build),
-                "Real code.bin must match 45/45 co-op signatures (180/180 words) bit-for-bit");
+                "Real code.bin must match 47/47 co-op signatures (188/188 words) bit-for-bit");
         const auto probe = ProbeNsmb2CoopBuild(bin);
         Require(probe.Status == CoopSigProbe::Matched && probe.Build == &build &&
                     probe.Build->Region == spec.Region,
@@ -1679,7 +2058,7 @@ void TestRealRegionalCodeBinsIfConfigured() {
                     "Real code.bin must mismatch all 9 other worldwide co-op signature tables");
         }
 
-        // Verify all 8 .rodata hook slots match their exact OrigPc bit-for-bit!
+        // Verify all 9 .rodata hook slots match their exact OrigPc bit-for-bit!
         const auto& a = build.Addresses;
         uint32_t slotWord = 0U;
         Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
@@ -1689,8 +2068,9 @@ void TestRealRegionalCodeBinsIfConfigured() {
                     bin.Read32(a.TitleModeExecSlot, &slotWord) && slotWord == a.TitleModeExecOrigPc &&
                     bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
                     bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
-                    bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
-                "All 8 .rodata hook slots in real code.bin must match OrigPc bit-for-bit");
+                    bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc &&
+                    bin.Read32(a.CoursePauseMainBeginSlot, &slotWord) && slotWord == a.CoursePauseMainBeginOrigPc,
+                "All 9 .rodata hook slots in real code.bin must match OrigPc bit-for-bit");
 
         // Patch via Nsmb2CoopHooks::Update, verify savestate re-probe succeeds while patched,
         // and verify disabling reverts every revertible slot cleanly!
@@ -1699,6 +2079,7 @@ void TestRealRegionalCodeBinsIfConfigured() {
         coop.SetPlayerCollisionEnabled(false);
         Require(coop.Update(bin) && coop.Region() == spec.Region && coop.HooksPatched() &&
                     coop.GetStats().TitleMatchPatched && coop.GetStats().TitleModePatched &&
+                    coop.GetStats().CoursePausePatched &&
                     coop.GetStats().PlayerCollisionHookPatched,
                 "Nsmb2CoopHooks::Update must patch all hook slots cleanly on real code.bin");
         const auto patchedProbe = ProbeNsmb2CoopBuild(bin);
@@ -1708,12 +2089,13 @@ void TestRealRegionalCodeBinsIfConfigured() {
         coop.SetPlayerCollisionEnabled(true);
         (void)coop.Update(bin);
         Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
+                    bin.Read32(a.CoursePauseMainBeginSlot, &slotWord) && slotWord == a.CoursePauseMainBeginOrigPc &&
                     bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
                     bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
                     bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
                 "Disabling co-op and collision bypass must restore original real code.bin bytes");
     }
-    std::printf("nsmb2_coop_tests: verified 10/10 real worldwide code.bin binaries (45/45 sigs each) via NSMB2_TEST_CODE_DIR\n");
+    std::printf("nsmb2_coop_tests: verified 10/10 real worldwide code.bin binaries (47/47 sigs each) via NSMB2_TEST_CODE_DIR\n");
 }
 
 } // namespace
@@ -1736,6 +2118,7 @@ int main() {
     TestHidTranslationAndStateMachine();
     TestEndToEndCoopHooks();
     TestAllTenBuildsCoopHooksEndToEnd();
+    TestCoopUxFixesReserveReturnToMapAndP2Pause();
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
 
