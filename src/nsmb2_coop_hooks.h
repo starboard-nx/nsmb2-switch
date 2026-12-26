@@ -146,6 +146,7 @@ class Nsmb2CoopHooks {
         bool PlayerObjExecPatched = false;
         bool DynamicCameraActive = false;
         float LastCameraZoom = 1.0F;
+        float PeakCameraZoom = 1.0F;
         nsmb2_coop::Nsmb2DynamicCameraSuspendReason LastCameraSuspendReason =
             nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
         uint32_t UnreadableChecks = 0U;
@@ -494,6 +495,7 @@ class Nsmb2CoopHooks {
         mDynamicCamera.Reset();
         mStats.DynamicCameraActive = false;
         mStats.LastCameraZoom = 1.0F;
+        mStats.PeakCameraZoom = 1.0F;
     }
 
     void NoteStateRestored() noexcept {
@@ -545,6 +547,7 @@ class Nsmb2CoopHooks {
         mStats.PlayerObjExecPatched = false;
         mStats.DynamicCameraActive = false;
         mStats.LastCameraZoom = 1.0F;
+        mStats.PeakCameraZoom = 1.0F;
         mStats.LastCameraSuspendReason =
             nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
         mCameraAppliedThisFrame = false;
@@ -659,6 +662,7 @@ class Nsmb2CoopHooks {
             mCameraAppliedThisFrame = false;
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
+            mStats.PeakCameraZoom = 1.0F;
             if (!mPackChain.Active() && mStats.RootTaskPatched) {
                 const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
                 mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
@@ -803,7 +807,7 @@ class Nsmb2CoopHooks {
             out, size,
             "nsmb2_coop=%d coop_state=%u scene=%u p2_frames=%llu packs=%llu "
             "p_mask=0x%X p1=0x%08X p2=0x%08X bub=%llu/%llu res=%llu/%llu redir=%llu "
-            "cam_dyn=%d cam_zoom=%.2f",
+            "cam_dyn=%d cam_zoom=%.2f cam_peak=%.2f",
             (EffectiveEnabled() && HooksPatched()) ? 1 : 0,
             mStats.LastNetState,
             static_cast<unsigned>(mStats.LastSceneId),
@@ -818,7 +822,8 @@ class Nsmb2CoopHooks {
             static_cast<unsigned long long>(mStats.P2ReserveItems),
             static_cast<unsigned long long>(mStats.TitleCoopRedirects),
             mStats.DynamicCameraActive ? 1 : 0,
-            static_cast<double>(mStats.LastCameraZoom));
+            static_cast<double>(mStats.LastCameraZoom),
+            static_cast<double>(mStats.PeakCameraZoom));
         if (n <= 0) {
             return 0U;
         }
@@ -948,6 +953,9 @@ class Nsmb2CoopHooks {
         const auto camOut = mDynamicCamera.Step(camIn);
         mStats.DynamicCameraActive = camOut.Active;
         mStats.LastCameraZoom = camOut.Zoom;
+        if (camOut.Active && camOut.Zoom > mStats.PeakCameraZoom) {
+            mStats.PeakCameraZoom = camOut.Zoom;
+        }
         mStats.LastCameraSuspendReason = camOut.SuspendReason;
         if (camOut.ApplyWrite &&
             mDynamicCamera.WriteStageCameraDynamicRect(
@@ -1752,6 +1760,7 @@ class Nsmb2CoopHooks {
             mDynamicCamera.Reset();
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
+            mStats.PeakCameraZoom = 1.0F;
             return kAddr.RootTaskCalcOrigPc;
         }
 
@@ -1806,6 +1815,7 @@ class Nsmb2CoopHooks {
             mDynamicCamera.Reset();
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
+            mStats.PeakCameraZoom = 1.0F;
             return kAddr.RootTaskCalcOrigPc;
         }
 
@@ -1849,6 +1859,7 @@ class Nsmb2CoopHooks {
             mDynamicCamera.Reset();
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
+            mStats.PeakCameraZoom = 1.0F;
         }
 
         return kAddr.RootTaskCalcOrigPc;

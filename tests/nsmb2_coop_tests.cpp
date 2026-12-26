@@ -2186,7 +2186,7 @@ void TestDynamicCoopCamera() {
         Nsmb2DynamicCoopCamera cam;
         auto in = makeBaseInput();
         in.P1X = 600.0F;
-        in.P2X = 960.0F; // dx = 360u -> (360 + 104)/320 = 1.45x exact!
+        in.P2X = 960.0F; // dx = 360u -> (360 + 128)/320 > 1.45x -> clamped to 1.45x!
         in.P1Y = 80.0F;
         in.P2Y = 200.0F; // dy = 120u -> midY = 140 + 28 = 168
 
@@ -2614,10 +2614,11 @@ void TestDynamicCoopCamera() {
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x0CU) - (-dynB)) < 0.001F,
                 "Guest StageCamera derived edges & mScreenRect must match dynamic zoomed rect on all 10 builds");
 
-        // Verify FormatPerfMetrics includes cam_dyn=1 and cam_zoom=
+        // Verify FormatPerfMetrics includes cam_dyn=1, cam_zoom=, and cam_peak=
         char perfBuf[256]{};
         const size_t perfLen = coop.FormatPerfMetrics(perfBuf, sizeof(perfBuf));
-        Require(perfLen > 0U && std::strstr(perfBuf, "cam_dyn=1 cam_zoom=1.") != nullptr,
+        Require(perfLen > 0U && std::strstr(perfBuf, "cam_dyn=1 cam_zoom=1.") != nullptr &&
+                    std::strstr(perfBuf, "cam_peak=1.") != nullptr,
                 "FormatPerfMetrics must report active dynamic camera telemetry");
 
         // Verify Classic toggle + Autoscroller suspension via live guest memory!

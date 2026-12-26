@@ -85,9 +85,9 @@ struct Nsmb2CoopCameraTuning {
     static constexpr float kMaxDynamicZoom             = 1.45F;
 
     // Total horizontal & vertical edge comfort padding before zoom-out begins:
-    //   X: 104u total (52u/side) -> zoom starts past 216u (~13.5 tiles) apart
+    //   X: 128u total (64u/side) -> zoom starts past 192u (12 tiles) apart
     //   Y:  76u total (38u/edge) -> normal jumps stay steady; vertical splits zoom out
-    static constexpr float kHorizComfortPadding        = 104.0F;
+    static constexpr float kHorizComfortPadding        = 128.0F;
     static constexpr float kVertComfortPadding         = 76.0F;
 
     // Vertical framing center above player feet (+Y is up in NSMB2 world space).
@@ -108,7 +108,8 @@ struct Nsmb2CoopCameraTuning {
 
     // Linear blend ramp per frame between native camera (0.0) and dynamic (1.0).
     static constexpr float kBlendInStep                = 0.06F;  // ~0.28s
-    static constexpr float kBlendOutStep               = 0.075F; // ~0.22s
+    static constexpr float kBlendOutStep               = 0.045F; // ~0.37s smooth yield
+    static constexpr float kYieldFollowAlpha           = 0.08F;
     static constexpr float kBlendActiveEpsilon         = 0.001F;
 
     // Discontinuity / zone-change detection thresholds.
@@ -414,9 +415,9 @@ class Nsmb2DynamicCoopCamera {
                 mHasPrevOutput = false;
                 return out;
             }
-            mSmoothCx += (nativeCx - mSmoothCx) * Tuning::kFollowXAlpha;
-            mSmoothCy += (nativeCy - mSmoothCy) * Tuning::kFollowYAlpha;
-            mSmoothZoom += (in.NativeZoom - mSmoothZoom) * Tuning::kZoomOutAlpha;
+            mSmoothCx += (nativeCx - mSmoothCx) * Tuning::kYieldFollowAlpha;
+            mSmoothCy += (nativeCy - mSmoothCy) * Tuning::kYieldFollowAlpha;
+            mSmoothZoom += (in.NativeZoom - mSmoothZoom) * Tuning::kZoomInAlpha;
             mSmoothZoom = ClampZoomToBounds(mSmoothZoom, in.NativeZoom, in.EffectiveBounds);
         }
 
