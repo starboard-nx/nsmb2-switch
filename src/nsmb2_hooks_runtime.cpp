@@ -148,6 +148,20 @@ bool ReadNsmb2P1CoursePaused(void*) noexcept {
     return ReadSwitchNpadRaw(npadId, style, buttons, lx, ly, rx, ry);
 }
 
+[[nodiscard]] bool IsSwitchHandheldConnected() noexcept {
+    const u32 style = hidGetNpadStyleSet(HidNpadIdType_Handheld);
+    if ((style & HidNpadStyleTag_NpadHandheld) == 0U) {
+        return false;
+    }
+    HidNpadHandheldState st{};
+    constexpr u32 kHandheldConnMask =
+        static_cast<u32>(HidNpadAttribute_IsConnected) |
+        static_cast<u32>(HidNpadAttribute_IsLeftConnected) |
+        static_cast<u32>(HidNpadAttribute_IsRightConnected);
+    return hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &st, 1U) > 0U &&
+           (st.attributes & kHandheldConnMask) != 0U;
+}
+
 [[nodiscard]] uint32_t GamepadMaskToCtrHidButtons(uint32_t gbMask) noexcept {
     // ThreeDsRecomp::Input::GamepadButton bits 0..16 -> 3DS HID bits.
     uint32_t hid = 0U;
@@ -215,9 +229,59 @@ bool ReadNsmb2P1CoursePaused(void*) noexcept {
                  rc, static_cast<int>(resultInfo.player_count), confirmed ? 1 : 0);
     return confirmed;
 }
+
+[[nodiscard]] bool LaunchSwitchSoloControllerApplet() noexcept {
+    Sm3dlNativeGame::HangWatch::PauseScope watchdogPause;
+
+    // Ask Horizon's native Controller Support Applet to choose 1 controller
+    // for Solo Play when 2+ controllers are connected (supports Handheld,
+    // Pro Controller, Dual Joy-Con, and single sideways Joy-Con).
+    const std::array<HidNpadIdType, 2U> onePlayerIds = {
+        HidNpadIdType_No1,
+        HidNpadIdType_Handheld,
+    };
+    (void)hidSetSupportedNpadIdType(onePlayerIds.data(), onePlayerIds.size());
+    (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
+    (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+
+    HidLaControllerSupportArg arg{};
+    hidLaCreateControllerSupportArg(&arg);
+    arg.hdr.player_count_min = 1;
+    arg.hdr.player_count_max = 1;
+    arg.hdr.enable_take_over_connection = 1;
+    arg.hdr.enable_left_justify = 1;
+    arg.hdr.enable_permit_joy_dual = 1;
+    arg.hdr.enable_single_mode = 1;
+    arg.hdr.enable_identification_color = 1;
+    arg.identification_color[0] = {228U, 38U, 32U, 255U};  // Mario Red
+    arg.enable_explain_text = 1;
+    (void)hidLaSetExplainText(&arg, "Mario", HidNpadIdType_No1);
+
+    HidLaControllerSupportResultInfo resultInfo{};
+    const Result rc = hidLaShowControllerSupport(&resultInfo, &arg);
+
+    // Restore full 8-player supported Npad ID set so normal controller swapping works.
+    const std::array<HidNpadIdType, 9U> allPlayerIds = {
+        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
+        HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
+        HidNpadIdType_Handheld,
+    };
+    (void)hidSetSupportedNpadIdType(allPlayerIds.data(), allPlayerIds.size());
+    (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
+    (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+
+    const bool confirmed = R_SUCCEEDED(rc);
+    std::fprintf(stderr, "NSMB2_SOLO_APPLET rc=0x%x players=%d confirmed=%d\n",
+                 rc, static_cast<int>(resultInfo.player_count), confirmed ? 1 : 0);
+    return confirmed;
+}
 #else
 [[nodiscard]] bool LaunchSwitchCoopControllerApplet() noexcept {
     return StarboardCtr::IsCoopPortScripted(1U);
+}
+
+[[nodiscard]] bool LaunchSwitchSoloControllerApplet() noexcept {
+    return true;
 }
 #endif
 
@@ -229,6 +293,24 @@ bool ReadNsmb2P1CoursePaused(void*) noexcept {
     return IsSwitchNpadConnected(HidNpadIdType_No1) && IsSwitchNpadConnected(HidNpadIdType_No2);
 #else
     return false;
+#endif
+}
+
+[[nodiscard]] uint32_t CountConnectedSwitchControllers(void*) noexcept {
+    if (StarboardCtr::IsCoopPortScripted(1U)) {
+        return 2U;
+    }
+#if defined(__SWITCH__)
+    uint32_t count = IsSwitchHandheldConnected() ? 1U : 0U;
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        const auto id = static_cast<HidNpadIdType>(HidNpadIdType_No1 + i);
+        if (IsSwitchNpadConnected(id)) {
+            ++count;
+        }
+    }
+    return count;
+#else
+    return 1U;
 #endif
 }
 
@@ -285,6 +367,7 @@ Nsmb2CoopHooks& CoopHooks() noexcept {
     static const bool initialized = [&]() noexcept {
         hooks.SetPort1Source(&ReadNsmb2Port1Input, nullptr);
         hooks.SetTwoControllersLinkedSource(&HasTwoControllersLinked, nullptr);
+        hooks.SetConnectedControllerCountSource(&CountConnectedSwitchControllers, nullptr);
         hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
         hooks.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
         hooks.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
@@ -348,6 +431,19 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     if (CoopHooks().CurrentPairingState() == Nsmb2CoopHooks::PairingState::Requested) {
         const bool confirmed = LaunchSwitchCoopControllerApplet();
         CoopHooks().CompletePairing(confirmed);
+        StarboardCtr::TitleOverlayInputResult pairingRes{};
+        pairingRes.HoldsGuest = true;
+        pairingRes.SwallowButtons = 0xFFFFFFFFU;
+        pairingRes.SwallowSticks = true;
+        pairingRes.SwallowPointer = true;
+        return pairingRes;
+    }
+
+    // Handle native Switch 1-player controller picker synchronously on the host
+    // UI thread when the player selects "Solo Play" while 2+ controllers are connected.
+    if (CoopHooks().CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Requested) {
+        const bool confirmed = LaunchSwitchSoloControllerApplet();
+        CoopHooks().CompleteSoloPairing(confirmed);
         StarboardCtr::TitleOverlayInputResult pairingRes{};
         pairingRes.HoldsGuest = true;
         pairingRes.SwallowButtons = 0xFFFFFFFFU;

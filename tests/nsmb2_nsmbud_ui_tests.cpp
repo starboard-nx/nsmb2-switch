@@ -267,18 +267,29 @@ void TestProfileInvariants() {
             "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
     Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud && p.UpperHudRegions[2].HideWithHud,
             "Course UpperHudRegions must have HideWithHud=true for 1-frame post-pause lockstep sync");
-    Require(reserve1p.WideSide == 1.0F && reserve2p.WideSide == 1.0F &&
+    Require(reserve1p.WideSide == -1.0F && reserve2p.WideSide == -1.0F &&
+                std::fabs(reserve1p.TargetX - Nsmb2NsmbudOverlay::kReserveTargetX) < 0.01F &&
+                std::fabs(reserve1p.TargetY - Nsmb2NsmbudOverlay::kReserveTargetY) < 0.01F &&
+                std::fabs(reserve2p.TargetX - Nsmb2NsmbudOverlay::kReserveTargetX) < 0.01F &&
+                std::fabs(reserve2p.TargetY - Nsmb2NsmbudOverlay::kReserveTargetY) < 0.01F &&
                 reserve1p.RequiredTextureWidth == 64U && reserve1p.MaxDrawWidth <= 86.0F &&
                 reserve2p.RequiredTextureWidth == 64U && reserve2p.MaxDrawWidth <= 64.0F,
-            "Reserve Item regions must lift ONLY clean 64x64 item sprites into Bottom-Right medallion");
+            "Reserve Item regions must lift ONLY clean 64x64 item sprites into Bottom-Left medallion (SM3DL parity)");
+    // P-Meter (UpperHudRegion 2) sits cleanly to the right of Bottom-Left Reserve Item with zero overlap!
+    const auto& pMeter = p.UpperHudRegions[2];
+    const float reserveRight3ds =
+        Nsmb2NsmbudOverlay::kReserveTargetX + Nsmb2NsmbudOverlay::kReserveRingDiameterUpper * 0.5F;
+    Require(pMeter.WideSide == -1.0F && pMeter.TargetX >= reserveRight3ds + 6.0F &&
+                pMeter.TargetY <= 220.0F,
+            "P-Meter must sit cleanly right of Bottom-Left Reserve Item and clear of Bottom-Left FPS pill");
 
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
     Require(p.LowerHudRegionCount == 8U, "1P + 2P course HUD defines 8 LowerHudRegions");
     for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
-        Require(p.LowerHudRegions[ri].YieldGroup == 1U,
-                "all course LowerHudRegions must share YieldGroup=1U for lockstep wipes");
+        Require(!p.LowerHudRegions[ri].YieldToUpperUi && p.LowerHudRegions[ri].YieldGroup == 0U,
+                "Course LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
     }
     Require(p.LowerDrawProbeCount == 3U, "3 overflow-free LowerDrawProbes defined");
     Require(p.LowerDrawProbes[0].TextureWidth == 64U && p.LowerDrawProbes[0].TextureHeight == 64U,
@@ -592,41 +603,161 @@ void TestOverlayModesAndRendering() {
         in.Seconds = 1.95;
         in.UpperFadeAlpha = 0.0F;
         snap.PlayerSelectState = Nsmb2PanelLifecycle::Opening;
-        const auto openRes = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && openRes.SuppressAutoModal && !ov.Visible(),
-                "Title Opening lifecycle holds back modal until fade-in finishes");
+        snap.TopWipeActive = true;
+        snap.TopWipeState = Nsmb2UiOffsets::kFaderStateFadingIn;
+        snap.TopWipeAlpha = 0.55F;
+        const auto openFadeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && !openFadeRes.SuppressAutoModal &&
+                    ov.Visible() && std::fabs(ov.TitleFadeAlpha() - 0.55F) < 0.01F,
+                "Title Opening lifecycle with active WipeMgr fade-in must smoothly fade in via TitleFade (no premature CutsceneClean!)");
+        snap.TopWipeActive = false;
+        snap.TopWipeState = Nsmb2UiOffsets::kFaderStateOpen;
+        snap.TopWipeAlpha = 0.0F;
+        const auto openClearRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !openClearRes.SuppressAutoModal,
+                "Title Opening lifecycle after fade completes keeps REAL 3DS menu visible via AutoModal");
 
-        in.Seconds = 2.0;
-        snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
-        const auto res = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal &&
-                    res.SuppressLowerHud && !ov.Visible(),
-                "Active Title Mode Select must let REAL 3DS UI render via AutoModal (zero custom pills!)");
+        // Cold-boot StartUp (Nsmb2SceneId::StartUp = 4): suppress AutoModal during
+        // Hidden/Opening/Closing/wipes (zero 1-frame 0.42H flash!), allow Active Rule 2 dialog!
+        {
+            Nsmb2UiGuestSnapshot suSnap{};
+            suSnap.Valid = true;
+            suSnap.Scene = Nsmb2SceneId::StartUp;
+            for (const auto st : {Nsmb2PanelLifecycle::Hidden, Nsmb2PanelLifecycle::Opening,
+                                  Nsmb2PanelLifecycle::Closing}) {
+                suSnap.CommonWindowState = st;
+                const auto suRes = ov.HandleInput(in, suSnap);
+                Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && suRes.SuppressAutoModal,
+                        "StartUp Hidden/Opening/Closing must suppress AutoModal to prevent 1-frame 0.42H flash");
+            }
+            suSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+            const auto suActRes = ov.HandleInput(in, suSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::None && !suActRes.SuppressAutoModal,
+                    "StartUp Active CommonWindowA dialog must render cleanly via AutoModal Rule 2 (0.56H)");
+        }
 
-        // Peach's Castle attract cutscene inside TitleMenu (OpeningDemoMgr + 0x6579 != 0):
-        // must keep bottom screen menu 100% hidden until returning to TitleMenu!
+        // Title Menu fade-out into attract cutscene (TitleAttractDemoState == 1) smoothly
+        // fades out via TitleFade, then stays hidden (CutsceneClean) for states 2..5!
         {
             const auto& a = kNsmb2UiAddrsEurV0;
             constexpr uint32_t kDemoMgr = 0x08750000U;
+            constexpr uint32_t kTopWipeMgr = 0x08760000U;
+            constexpr uint32_t kTopFader0 = 0x08760100U;
+            constexpr uint32_t kFaderLayout = 0x08760400U;
             MockMemory attractMem;
             attractMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
                                static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
             attractMem.Write32(a.OpeningDemoMgrInstance, kDemoMgr);
             attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoModeOff, 1U); // Title mode
-            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 3U); // Attract playing!
-            const auto attractSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
-            Require(attractSnap.TitleAttractDemoActive,
-                    "OpeningDemoMgr + 0x6579 != 0 on TitleMenu must set TitleAttractDemoActive");
-            const auto attractRes = ov.HandleInput(in, attractSnap);
-            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && attractRes.SuppressAutoModal &&
-                        !ov.Visible(),
-                    "Peach's Castle attract cutscene must keep Title bottom menu 100% hidden");
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 1U); // Fading out!
+            attractMem.Write32(a.WipeMgrTopInstance, kTopWipeMgr);
+            attractMem.Write32(kTopWipeMgr + Nsmb2UiOffsets::kWipeMgrFader0Off, kTopFader0);
+            attractMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff,
+                              Nsmb2UiOffsets::kFaderStateFadingOut);
+            attractMem.Write32(kTopFader0 + Nsmb2UiOffsets::kFaderLayoutPtrOff, kFaderLayout);
+            const float len45 = 45.0F;
+            const float frame22 = 22.0F;
+            attractMem.Write32(kFaderLayout + Nsmb2UiOffsets::kFaderLayoutFadeOutLenOff,
+                               std::bit_cast<uint32_t>(len45));
+            attractMem.Write32(kFaderLayout + Nsmb2UiOffsets::kFaderLayoutFadeOutFrameOff,
+                               std::bit_cast<uint32_t>(frame22));
+            const auto fadeOutSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            Require(fadeOutSnap.TitleAttractDemoState == 1U &&
+                        std::fabs(fadeOutSnap.TopWipeAlpha - 0.50F) < 0.02F,
+                    "ReadNsmb2UiGuestSnapshot must read live FaderBase FadeOut alpha from Fade_00 layout");
+            StarboardCtr::TitleOverlayInput fadeIn{};
+            fadeIn.Seconds = 2.0;
+            fadeIn.UpperFadeAlpha = 0.0F;
+            const auto foRes = ov.HandleInput(fadeIn, fadeOutSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && !foRes.SuppressAutoModal &&
+                        ov.Visible() && std::fabs(ov.TitleFadeAlpha() - 0.50F) < 0.02F,
+                    "Title fade-out into attract cutscene (state 1) must smoothly fade via TitleFade");
 
-            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 0U); // Back to Title!
-            const auto backSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
-            Require(!backSnap.TitleAttractDemoActive,
-                    "Returning from attract cutscene (mTitleDemoState==0) clears TitleAttractDemoActive");
+            // States 2..5 (attract black, playing, end delay, skip fade-out): CutsceneClean!
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 3U); // Attract playing!
+            attractMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff,
+                              Nsmb2UiOffsets::kFaderStateOpen);
+            const auto attractSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            Require(attractSnap.TitleAttractDemoActive && attractSnap.TitleAttractDemoState == 3U,
+                    "OpeningDemoMgr + 0x6579 == 3 on TitleMenu must set TitleAttractDemoActive");
+            StarboardCtr::TitleOverlayInput skipIn{};
+            skipIn.Seconds = 2.1;
+            skipIn.Pressed = StarboardCtr::TitleOverlayButton::A;
+            skipIn.Held = StarboardCtr::TitleOverlayButton::A;
+            const auto attractRes = ov.HandleInput(skipIn, attractSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && attractRes.SuppressAutoModal &&
+                        !ov.Visible() &&
+                        (attractRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) == 0U,
+                    "Attract cutscene playback (state 3) must hide menu AND allow skip button A through");
+
+            // Cutscene-skip input bleed latch: when state transitions 3 -> 5 -> 0 while A is
+            // still held (or during fade-in), ALL menu confirm/cancel/nav buttons are swallowed
+            // until fade-in finishes AND face/Start/Select buttons are released!
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 5U); // Exiting attract
+            const auto exitAttractSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            const auto exitRes = ov.HandleInput(skipIn, exitAttractSnap);
+            Require(ov.TitleInputSwallowLatched() &&
+                        (exitRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) != 0U &&
+                        exitRes.SwallowSticks && exitRes.SwallowPointer,
+                    "Skipping attract cutscene (state 5) must arm button-release swallow latch");
+
+            // Back on TitleMenu (state 0), fade-in halfway (FadingIn frame 15 / 31 -> alpha 0.50):
+            attractMem.Write8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 0U);
+            attractMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff,
+                              Nsmb2UiOffsets::kFaderStateFadingIn);
+            const float len31 = 31.0F;
+            const float frame15 = 15.0F;
+            attractMem.Write32(kFaderLayout + Nsmb2UiOffsets::kFaderLayoutFadeInLenOff,
+                               std::bit_cast<uint32_t>(len31));
+            attractMem.Write32(kFaderLayout + Nsmb2UiOffsets::kFaderLayoutFadeInFrameOff,
+                               std::bit_cast<uint32_t>(frame15));
+            const auto backFadingSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            Require(!backFadingSnap.TitleAttractDemoActive &&
+                        std::fabs(backFadingSnap.TopWipeAlpha - 0.50F) < 0.02F,
+                    "Returning to TitleMenu reads live FadeIn alpha (~0.50 at midpoint)");
+            StarboardCtr::TitleOverlayInput heldIn{};
+            heldIn.Seconds = 2.2;
+            heldIn.Held = StarboardCtr::TitleOverlayButton::A;
+            const auto heldFadeRes = ov.HandleInput(heldIn, backFadingSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && ov.TitleInputSwallowLatched() &&
+                        (heldFadeRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) != 0U,
+                    "Held skip button during Title fade-in must stay swallowed");
+
+            // Fade finishes, but player is STILL holding A -> still swallowed!
+            attractMem.Write8(kTopFader0 + Nsmb2UiOffsets::kFaderStateOff,
+                              Nsmb2UiOffsets::kFaderStateOpen);
+            const auto backClearSnap = ReadNsmb2UiGuestSnapshot(attractMem, a);
+            const auto stillHeldRes = ov.HandleInput(heldIn, backClearSnap);
+            Require(ov.TitleInputSwallowLatched() &&
+                        (stillHeldRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) != 0U,
+                    "Held skip button after Title fade-in finishes must stay swallowed until released");
+
+            // Player releases A -> latch clears cleanly!
+            StarboardCtr::TitleOverlayInput releasedIn{};
+            releasedIn.Seconds = 2.3;
+            const auto releasedRes = ov.HandleInput(releasedIn, backClearSnap);
+            Require(!ov.TitleInputSwallowLatched() &&
+                        (releasedRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) == 0U,
+                    "Releasing all face/Start/Select buttons after fade clears Title swallow latch");
+
+            // Next fresh A press passes cleanly through to TitleModeSelect!
+            StarboardCtr::TitleOverlayInput freshPress{};
+            freshPress.Seconds = 2.4;
+            freshPress.Pressed = StarboardCtr::TitleOverlayButton::A;
+            freshPress.Held = StarboardCtr::TitleOverlayButton::A;
+            const auto freshRes = ov.HandleInput(freshPress, backClearSnap);
+            Require(!ov.TitleInputSwallowLatched() &&
+                        (freshRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) == 0U,
+                    "Fresh A press after latch release passes cleanly through to Title Menu");
         }
+
+        in.Seconds = 2.5;
+        in.UpperFadeAlpha = 0.0F;
+        snap.PlayerSelectState = Nsmb2PanelLifecycle::Active;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal &&
+                    res.SuppressLowerHud && !ov.Visible(),
+                "Active Title Mode Select must let REAL 3DS UI render via AutoModal (zero custom pills!)");
 
         // FileSelect and Option on TitleMenu also use REAL 3DS UI via AutoModal!
         snap.PlayerSelectState = Nsmb2PanelLifecycle::Hidden;
@@ -675,10 +806,38 @@ void TestOverlayModesAndRendering() {
         const auto& reg = canvas.Regions[0];
         Require(!reg.Round,
                 "WorldMapHud must keep P_MapBace rectangular (no elliptical bevel clipping)");
-        Require((reg.Target.W / 1920.0F) >= 0.30F && (reg.Target.H / 1080.0F) >= 0.16F,
-                "Native World Map overview widget is cleanly sized");
+        Require((reg.Target.W / 1920.0F) >= 0.30F && (reg.Target.H / 1080.0F) >= 0.14F,
+                "Native World Map overview widget is cleanly sized at 0.145H");
         Require(canvas.Glyphs == 1 && canvas.Texts.empty(),
                 "Native World Map HUD draws ONLY compact (-) badge");
+
+        // Verify Bottom-Center World Map strip + docked (-) badge + zero overlap with
+        // Bottom-Left (Star Coins + FPS) and Bottom-Right (TotalCoin_00) at 720p & 1080p!
+        for (const auto& dim : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            const float cw = dim.first;
+            const float ch = dim.second;
+            const float scale = ch / 240.0F;
+            const float s = ch / 720.0F;
+            const auto wmLayout = Nsmb2NsmbudOverlay::ComputeWorldMapCardLayout(cw, ch);
+            const auto& m = wmLayout.MapScreenRect;
+            const float centerErr = std::fabs((m.X + m.W * 0.5F) - cw * 0.5F);
+            const auto badge = Nsmb2NsmbudOverlay::ComputeWorldMapMinusBadgeCenter(m, ch);
+            const float badgeRadius = std::max(18.0F, 20.0F * s) * 0.5F;
+            // Bottom-left MapSceneTop Star Coins right edge (X = 12 + (102.4-6)*0.76 = 85.26u):
+            const float blStarCoinsRight = 85.3F * scale;
+            // Bottom-right TotalCoin_00 left edge (180 * 0.72 = 129.6u from right edge):
+            const float brTotalCoinsLeft = cw - 129.6F * scale;
+            Require(centerErr < 0.5F && m.Y > ch * 0.78F && m.Y + m.H < ch,
+                    "World Map strip must be bottom-centered cleanly inside safe margins at 720p & 1080p");
+            Require(std::fabs(badge.X - (m.X + m.W - 6.0F * s)) < 0.01F &&
+                        std::fabs(badge.Y - (m.Y + 6.0F * s)) < 0.01F,
+                    "World Map (-) badge must dock cleanly on the strip's top-right corner frame");
+            Require(m.X >= blStarCoinsRight + 120.0F * s,
+                    "Bottom-Center World Map strip must leave wide clearance from Bottom-Left Star Coins & FPS");
+            Require(m.X + m.W <= brTotalCoinsLeft - 35.0F * s &&
+                        badge.X + badgeRadius <= brTotalCoinsLeft - 30.0F * s,
+                    "Bottom-Center World Map strip and (-) badge must never overlap Bottom-Right Total Coins");
+        }
 
         snap.CourseSelectValid = true;
         snap.UnlockedWorldsMask = (1U << 0U) | (1U << 1U) | (1U << 6U);
@@ -810,11 +969,19 @@ void TestOverlayModesAndRendering() {
                     (s1.CenterX - s0.CenterX - s0.Diameter) <= 8.0F,
                 "Star Coins at 1080p must be noticeably bigger (>= 98px) and closer together (<= 8px gap)");
 
-        // Verify Bottom-Right Reserve Item medallion rect aligns with LowerHudRegions 3 & 4!
-        const auto rBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(1920.0F, 1080.0F);
-        Require(rBox.X > 1920.0F * 0.80F && rBox.Y > 1080.0F * 0.75F &&
-                    rBox.X + rBox.W < 1920.0F && rBox.Y + rBox.H < 1080.0F,
-                "Reserve Item medallion sits cleanly inside Bottom-Right safe area");
+        // Verify Bottom-Left Reserve Item medallion rect aligns with LowerHudRegions 3 & 4
+        // and clears Bottom-Left FPS pill at BOTH 720p and 1080p (SM3DL parity)!
+        for (const auto& dim : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            const float cw = dim.first;
+            const float ch = dim.second;
+            const auto rBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch);
+            const float fpsPillTop = ch * (228.9F / 240.0F);
+            Require(rBox.X > 0.0F && rBox.X + rBox.W < cw * 0.20F &&
+                        rBox.Y > ch * 0.70F && rBox.Y + rBox.H <= fpsPillTop - 20.0F * (ch / 720.0F),
+                    "Reserve Item medallion must sit cleanly in Bottom-Left above FPS pill at 720p & 1080p");
+        }
+        Require(res.BottomLeftAvoidHeight >= 170.0F,
+                "CourseHud must reserve BottomLeftAvoidHeight above Bottom-Left Reserve Item");
 
         RecordingCanvas canvasAll3(1920.0F, 1080.0F);
         ov.Draw(canvasAll3, 6.1);
@@ -828,15 +995,21 @@ void TestOverlayModesAndRendering() {
                                             StarboardCtr::TitleOverlayButton::ZR)) == 0U,
                 "ZL and ZR stay unswallowed in CourseHud (ZL=Ground Pound/Crouch, ZR=Spin/Twirl)");
 
-        // 2P Co-op via direct guest RAM + Minus Reserve Item hold.
+        // 2P Co-op via direct guest RAM + Minus Reserve Item hold:
+        //   - HasActiveReserveItem() MUST check ReserveItemP1 (Host screen's item!)
+        //     even when ReserveItemP2 == None so P1's live item is NEVER dimmed!
+        //   - Permanent "L+R" Bubble HUD pill MUST NOT be drawn!
         in.LowerMarkCount = 0U;
         in.Held = StarboardCtr::TitleOverlayButton::Minus;
         snap.CourseStarCoinsValid = true;
         snap.CourseIs2P = true;
         snap.CourseStarCoinsMask = 0x01U;
-        snap.ReserveItemP2 = 1U;
+        snap.ReserveItemP1 = 2U; // P1 has Fire Flower
+        snap.ReserveItemP2 = Nsmb2UiOffsets::kReserveItemNone; // P2 empty!
         const auto res2P = ov.HandleInput(in, snap);
         Require(ov.Is2PCourse(), "Direct guest RAM selects 2P Co-op course HUD");
+        Require(ov.HasActiveReserveItemForTest(),
+                "2P Co-op HasActiveReserveItem must check ReserveItemP1 (never dim P1's item when P2 is empty!)");
         Require(ov.CollectedStarCoins()[0] && !ov.CollectedStarCoins()[1] && !ov.CollectedStarCoins()[2],
                 "Direct guest RAM StarCoin mask decoded cleanly");
         Require(res2P.GuestTouch && res2P.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
@@ -850,7 +1023,38 @@ void TestOverlayModesAndRendering() {
                 sawBubblePrompt = true;
             }
         }
-        Require(sawBubblePrompt, "2P Co-op CourseHud renders bottom-right [Bubble] L+R pill");
+        Require(!sawBubblePrompt,
+                "2P Co-op CourseHud must NOT draw permanent always-on L+R Bubble pill");
+
+        // When P1 reserve is empty (even if P2 has one), Host StockIcon_00 is empty.
+        snap.ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
+        snap.ReserveItemP2 = 1U;
+        (void)ov.HandleInput(in, snap);
+        Require(!ov.HasActiveReserveItemForTest(),
+                "2P Co-op HasActiveReserveItem reflects Host P1 empty slot when ReserveItemP1==None");
+
+        // Belt-and-suspenders Fix #10: In-Course default fallback returns CutsceneClean
+        // (SuppressAutoModal + HideHud) whenever LowerHudPresent == false during transitions!
+        {
+            StarboardCtr::TitleOverlayInput transIn{};
+            transIn.Seconds = 6.3;
+            transIn.LowerHudPresent = false;
+            Nsmb2UiGuestSnapshot transSnap{};
+            transSnap.Valid = true;
+            transSnap.Scene = Nsmb2SceneId::Course;
+            const auto transRes = ov.HandleInput(transIn, transSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean &&
+                        transRes.SuppressAutoModal && transRes.HideHud && transRes.SuppressLowerHud,
+                    "In-Course default fallback when LowerHudPresent==false must return CutsceneClean");
+
+            transIn.LowerScreenShown = true;
+            const auto manualRes = ov.HandleInput(transIn, transSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::None && !manualRes.SuppressAutoModal,
+                    "Manual LowerScreenShown in Course still returns None");
+        }
+        // Restore steady CourseHud state for Pause lockstep test below.
+        snap.ReserveItemP1 = 1U;
+        snap.ReserveItemP2 = 1U;
 
         in.Held = 0U;
         const auto releaseRes = ov.HandleInput(in, snap);

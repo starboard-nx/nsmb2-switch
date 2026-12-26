@@ -600,7 +600,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     StarboardCtr::TitleOverlayInputResult res{};
     mSnap = snap;
     mCoopToggleRequested = false;
-    mTitleFadeAlpha = std::clamp(input.UpperFadeAlpha, 0.0F, 1.0F);
+    mTitleFadeAlpha = EffectiveTitleFadeAlpha(input, snap);
     const bool prevPointerDown = mPrevPointerDown;
     mPrevPointerDown = input.PointerDown;
 
@@ -696,6 +696,65 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     const uint32_t pressedButtons = input.GuestPadValid ? input.GuestPressed : input.Pressed;
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
+
+    // Pure state-driven button-release swallow latch on TitleMenu:
+    // Prevents attract-cutscene skip presses (or OpeningDemo -> TitleMenu /
+    // active Title wipe inputs) from bleeding into Solo Play / Co-op Play and
+    // triggering a glitched FileSelect transition. Never swallows during live
+    // attract playback (TitleAttractDemoState == 3) so the skip press itself
+    // reaches OpeningDemoMgr cleanly.
+    {
+        constexpr uint32_t kTitleActionMask =
+            B::A | B::B | B::X | B::Y | B::Plus | B::Minus;
+        constexpr uint32_t kTitleSwallowMask =
+            kTitleActionMask | B::Up | B::Down | B::Left | B::Right;
+        if (snap.Valid && snap.Scene == Nsmb2SceneId::TitleMenu) {
+            const bool attractPlaying =
+                (snap.TitleAttractDemoState == 3U) ||
+                (snap.TitleAttractDemoActive && snap.TitleAttractDemoState == 0U);
+            const bool attractFlippedOff =
+                mPrevTitleAttractActive && !snap.TitleAttractDemoActive;
+            const bool fromOpeningDemo =
+                (mPrevSnapScene == Nsmb2SceneId::OpeningDemo);
+            const bool attractExiting =
+                (snap.TitleAttractDemoState == 4U || snap.TitleAttractDemoState == 5U);
+            const bool titleWipeOrFade =
+                !attractPlaying &&
+                (snap.TopWipeActive || snap.BottomWipeActive || mTitleFadeAlpha > 0.01F);
+
+            if (attractPlaying) {
+                mTitleInputSwallowLatch = false;
+            } else {
+                if (attractFlippedOff || fromOpeningDemo || attractExiting || titleWipeOrFade) {
+                    mTitleInputSwallowLatch = true;
+                }
+                if (mTitleInputSwallowLatch) {
+                    const bool fadeFinished =
+                        !snap.TitleAttractDemoActive &&
+                        !snap.TopWipeActive && !snap.BottomWipeActive &&
+                        mTitleFadeAlpha <= 0.01F;
+                    const bool buttonsReleased =
+                        ((heldButtons & kTitleActionMask) == 0U) &&
+                        ((pressedButtons & kTitleActionMask) == 0U) &&
+                        !input.PointerDown;
+                    if (fadeFinished && buttonsReleased) {
+                        mTitleInputSwallowLatch = false;
+                    } else {
+                        res.SwallowButtons |= kTitleSwallowMask;
+                        res.SwallowSticks = true;
+                        res.SwallowPointer = true;
+                    }
+                }
+            }
+        } else {
+            mTitleInputSwallowLatch = false;
+        }
+        if (snap.Valid) {
+            mPrevSnapScene = snap.Scene;
+            mPrevTitleAttractActive =
+                (snap.Scene == Nsmb2SceneId::TitleMenu) && snap.TitleAttractDemoActive;
+        }
+    }
 
     // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map.
     if (onWorldMap && !input.SettingsMenuOpen && !input.Blocked && !input.LowerScreenShown) {
@@ -867,6 +926,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         break;
 
     case Nsmb2OverlayMode::CourseHud: {
+        // Reserve bottom-left corner height above the Reserve Item medallion
+        // (matching SM3DL so host notifications stack above without moving FPS).
+        res.BottomLeftAvoidHeight = 177.0F;
         // Pure player-driven pass-through hold on Minus (-) drops the Reserve Item
         // cleanly (while ZL maps to Ground Pound / Crouch in Nsmb2CoopHooks!).
         const bool holdReserve = !input.SettingsMenuOpen && ((heldButtons & B::Minus) != 0U);
@@ -1163,7 +1225,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
         }
     }
 
-    // 2. Silky-smooth Bottom-Right Reserve Item Medallion (256x256 supersampled SDF
+    // 2. Silky-smooth Bottom-Left Reserve Item Medallion (256x256 supersampled SDF
     //    ring with transparent interior so PICA's live P_Item_00 renders cleanly at
     //    full brightness) + subtle dark glass disk ONLY when empty + [-] badge.
     const Rect reserve = ComputeReserveBoxRect(w, h);
@@ -1189,41 +1251,6 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
     const float badgeCx = cx + ringOuterR * 0.68F;
     const float badgeCy = cy + ringOuterR * 0.68F;
     DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, capSz, s, 0.98F);
-
-    // 3. 2P Co-op: compact [Bubble] L+R pill tucked cleanly to the left of the
-    //    Bottom-Right Reserve Item medallion (zero overlap, zero join badge).
-    if (mIs2PCourse) {
-        const float bPillH = 36.0F * s;
-        const float iconD = 26.0F * s;
-        const float padX = 10.0F * s;
-        const float gap = 6.0F * s;
-        const float fSz = 14.5F * s;
-        const auto lblSz = canvas.MeasureText(Font::Text, fSz, "L+R");
-        const float textW = lblSz.W > 1.0F ? lblSz.W : (28.0F * s);
-        const float bPillW = padX + iconD + gap + textW + padX;
-        const float px = reserve.X - 14.0F * s - bPillW;
-        const float py = cy - bPillH * 0.5F;
-        const float rad = bPillH * 0.5F;
-
-        canvas.FillRect({px, py + 2.0F * s, bPillW, bPillH}, Rgba(10, 14, 24, 110), rad);
-        canvas.FillRect({px, py, bPillW, bPillH}, Rgba(16, 26, 44, 188), rad);
-        canvas.StrokeRect({px, py, bPillW, bPillH}, Rgba(170, 224, 255, 225),
-                          rad, std::max(1.5F, 1.8F * s));
-
-        const float iconX = px + padX;
-        const float iconY = py + (bPillH - iconD) * 0.5F;
-        if (mTexBubbleIcon != 0U) {
-            canvas.Image(mTexBubbleIcon, {iconX, iconY, iconD, iconD},
-                         0.0F, 0.0F, 1.0F, 1.0F, kColWhite);
-        } else {
-            canvas.FillCircle(iconX + iconD * 0.5F, iconY + iconD * 0.5F, iconD * 0.42F,
-                              Rgba(140, 215, 255, 190));
-            canvas.StrokeCircle(iconX + iconD * 0.5F, iconY + iconD * 0.5F, iconD * 0.44F,
-                                Rgba(235, 250, 255, 240), std::max(1.5F, 1.6F * s));
-        }
-        canvas.Text(Font::Text, fSz, iconX + iconD + gap, py + (bPillH - fSz) * 0.5F - 1.0F * s,
-                    Rgba(246, 252, 255, 255), "L+R");
-    }
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
@@ -1247,10 +1274,9 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noe
                       ScaleAlpha(kColShadow, 0.55F), 2.0F * s, std::max(2.0F, 3.0F * s));
     canvas.StrokeRect(m, Rgba(172, 172, 172, 245), 2.0F * s, std::max(1.5F, 2.0F * s));
 
-    const float glyphSz = std::max(18.0F, 22.0F * s);
-    const float badgeCx = m.X - glyphSz * 0.88F;
-    const float badgeCy = m.Y + m.H - glyphSz * 0.56F;
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, glyphSz, s, 1.0F);
+    const float glyphSz = std::max(18.0F, 20.0F * s);
+    const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h);
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 1.0F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
@@ -1583,6 +1609,9 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mModeFrames = 0U;
     mIsMoonCoinCourse = false;
     mTitleFadeAlpha = 0.0F;
+    mTitleInputSwallowLatch = false;
+    mPrevTitleAttractActive = false;
+    mPrevSnapScene = Nsmb2SceneId::Unknown;
     mCollected = {false, false, false};
     mLiveCollected = {false, false, false};
     mSavedCollected = {false, false, false};

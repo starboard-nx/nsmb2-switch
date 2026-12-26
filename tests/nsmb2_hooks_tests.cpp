@@ -393,25 +393,28 @@ void TestProfileAndLayoutBounds() {
     Require(profile.CornerMinimap.HasCrop(), "World Map corner minimap crop should be valid");
     Require(profile.OverlayModalDarkRim,
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");
-    Require(profile.UpperHudRegionCount == 14U,
-            "profile should register 10 relocated + 4 pause-suppress UpperHudRegions");
-    Require(profile.UpperDrawProbeCount == 1U,
-            "profile should register 1 UpperDrawProbe for PauseTop_00 dim scrim");
+    Require(profile.UpperHudRegionCount == 16U,
+            "profile should register 10 relocated + 4 pause-suppress + 2 2P-underline UpperHudRegions");
+    Require(profile.UpperDrawProbeCount == 2U,
+            "profile should register 2 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon)");
     Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
             "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
     Require(profile.UpperHudRegions[6].ExcludeUpperProbeMask == (1U << 0U) &&
                 profile.UpperHudRegions[10].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[11].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                profile.UpperHudRegions[13].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
-            "PauseTop_00 UpperDrawProbe 0 must suppress Coins, Timer, P-Meter, and Total Coins on Pause");
+                profile.UpperHudRegions[13].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
+            "PauseTop_00 suppresses Pause HUD and Regions 14/15 handle 2P Coin underline cleanly");
     Require(profile.LowerHudRegionCount == 8U,
             "profile should register 8 verified LowerHudRegions (1P + 2P co-op HUD parity)");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
-        Require(profile.LowerHudRegions[i].YieldGroup == 1U,
-                "all course LowerHudRegions must share YieldGroup=1U for 1-frame lockstep wipes");
+        Require(!profile.LowerHudRegions[i].YieldToUpperUi &&
+                    profile.LowerHudRegions[i].YieldGroup == 0U,
+                "Course LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! sparkles never strobe HUD");
     }
     Require(profile.LowerDrawProbeCount == 3U,
             "profile should register 3 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin)");
@@ -419,6 +422,10 @@ void TestProfileAndLayoutBounds() {
             "profile should register 6 verified LowerScreenAutoModeRules");
     Require(profile.LowerAutoModeRules[0].EnterStreak == 6U,
             "Rule 0 blank-screen suppression must bridge 4-frame TitleModeSelect -> FileSelect gap");
+    Require(profile.LowerAutoModeRules[2].EnterStreak <= profile.LowerAutoModeRules[5].EnterStreak &&
+                profile.LowerAutoModeRules[2].EnterStreak == 2U &&
+                profile.LowerAutoModeRules[5].EnterStreak >= 4U,
+            "Rule 2 (0.56H CommonWindowA) must enter before Rule 5 (0.42H fallback) to prevent 1-frame cold-boot flash");
     Require(kNsmb2InteractiveMenuLayout.HeightFraction == kNsmb2TitleMenuLayout.HeightFraction &&
                 kNsmb2InteractiveMenuLayout.HeightFraction == 0.42F,
             "TitleModeSelect and FileSelect must share exact 0.42H height (zero Co-op Play bounce)");
@@ -439,54 +446,69 @@ void TestProfileAndLayoutBounds() {
     }
 
     // Verify exact .bclyt upper-screen panes during in-course gameplay.
-    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F}, true) == 0,
-            "PlaySceneTop1P T_CoinSuuji_00 must match UpperHudRegion 0 (Course Coins)");
-    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 104.0F, 30.0F}, true) == 0,
-            "PlaySceneTop1P T_Coin4Suuji_00 must match UpperHudRegion 0 (Coin Rush 4-digit)");
-    Require(MatchUpperRegion(profile, {89.2F, 11.2F, 102.8F, 24.8F}, true) == 0,
-            "PlaySceneTop1P P_X2_00 must match UpperHudRegion 0 (x2 badge)");
-    Require(MatchUpperRegion(profile, {-14.0F, -10.0F, 42.0F, 46.0F}, true) == 0,
-            "PlaySceneTop1P coin-collect starburst N_EffectPos must relocate with Course Coins");
-    Require(MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F}, true) == 1,
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F, 32U, 32U}, true) == 0,
+            "PlaySceneTop1P T_CoinSuuji_00 (32x32) must match UpperHudRegion 0 (Course Coins)");
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 104.0F, 30.0F, 32U, 32U}, true) == 0,
+            "PlaySceneTop1P T_Coin4Suuji_00 (32x32) must match UpperHudRegion 0 (Coin Rush 4-digit)");
+    Require(MatchUpperRegion(profile, {89.2F, 11.2F, 102.8F, 24.8F, 32U, 32U}, true) == 0,
+            "PlaySceneTop1P P_X2_00 (32x32) must match UpperHudRegion 0 (x2 badge)");
+    // 2P golden underline (P_Coin2PBase_00/01, 8x8) relocates during active gameplay
+    // and suppresses during iris transitions when lowerHudPresent == false!
+    Require(MatchUpperRegion(profile, {5.0F, 26.0F, 57.0F, 30.0F, 8U, 8U}, true) == 14 &&
+                MatchUpperRegion(profile, {4.0F, 26.0F, 74.0F, 30.0F, 8U, 8U}, true) == 14,
+            "PlaySceneTop1P 2P yellow underline (8x8) must relocate via Region 14 during active gameplay");
+    Require(MatchUpperRegion(profile, {5.0F, 26.0F, 57.0F, 30.0F, 8U, 8U}, false) == 15 &&
+                MatchUpperRegion(profile, {4.0F, 28.0F, 74.0F, 32.0F, 8U, 8U}, false) == 15,
+            "Stranded 2P yellow underline (8x8) must suppress via Region 15 during iris/pipe/exit transitions");
+    // Rising flagpole scores (PointGetTop_00 T_M100_00 48.6x27.5 / T_M1000_00 48x29 /
+    // T_M1UP_00 22x29 using 32x32 RP_PictureFont) must NEVER be captured by Region 0 or Region 3!
+    Require(MatchUpperRegion(profile, {14.0F, 7.0F, 62.6F, 34.5F, 32U, 32U}, true, 0U) == -1 &&
+                MatchUpperRegion(profile, {14.0F, 22.0F, 62.0F, 51.0F, 32U, 32U}, true, 0U) == -1 &&
+                MatchUpperRegion(profile, {20.0F, 6.0F, 42.0F, 35.0F, 32U, 32U}, true, 0U) == -1 &&
+                MatchUpperRegion(profile, {14.0F, 22.0F, 62.0F, 51.0F, 32U, 32U}, false, 0U) == -1,
+            "Flagpole rising score popups (PointGetTop_00 27.5..29u tall) must NEVER be grabbed into top-left HUD");
+    Require(MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F, 32U, 32U}, true) == 1,
             "PlaySceneTop1P T_TimerSuuji_00 must match UpperHudRegion 1 (Course Timer)");
-    Require(MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F}, true) == 2,
+    Require(MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F, 16U, 16U}, true) == 2,
             "PlayScenePMeterTop P_TMeterTri1_00 must match UpperHudRegion 2 (P-Meter)");
-    Require(MatchUpperRegion(profile, {98.0F, 214.0F, 130.0F, 246.0F}, true) == 2,
+    Require(MatchUpperRegion(profile, {98.0F, 214.0F, 130.0F, 246.0F, 32U, 32U}, true) == 2,
             "PlayScenePMeterTop P_TMeterP_00 must match UpperHudRegion 2 (P-Meter P icon)");
 
-    // Verify exact .bclyt upper-screen panes on World Map and Title Screen (lowerHudPresent=false).
-    Require(MatchUpperRegion(profile, {9.0F, 4.4F, 133.8F, 27.6F}, false) == 3,
-            "MapSceneTop T_CourseNum_00 must match UpperHudRegion 3 (Map Course Info)");
-    Require(MatchUpperRegion(profile, {1.0F, 44.0F, 33.0F, 76.0F}, false) == 3,
-            "MapSceneTop P_StCoinAGet_00 must match UpperHudRegion 3 (Map Star Coins)");
-    Require(MatchUpperRegion(profile, {286.8F, 5.0F, 394.0F, 56.2F}, false) == 4,
+    // Verify exact .bclyt upper-screen panes on World Map (UpperDrawProbe 1 = MapSceneTop
+    // P_StCoinIcon_00 active -> upperProbeMask = 1<<1) and Title Screen (lowerHudPresent=false).
+    constexpr uint8_t kWorldMapProbeMask = (1U << 1U);
+    Require(MatchUpperRegion(profile, {9.0F, 4.4F, 133.8F, 27.6F, 32U, 32U}, false, kWorldMapProbeMask) == 3,
+            "MapSceneTop T_CourseNum_00 must match UpperHudRegion 3 when WorldMap probe is active");
+    Require(MatchUpperRegion(profile, {1.0F, 44.0F, 33.0F, 76.0F, 32U, 32U}, false, kWorldMapProbeMask) == 3,
+            "MapSceneTop P_StCoinAGet_00 must match UpperHudRegion 3 when WorldMap probe is active");
+    Require(MatchUpperRegion(profile, {286.8F, 5.0F, 394.0F, 56.2F, 32U, 32U}, false, kWorldMapProbeMask) == 4,
             "MapSceneTop T_Mario_00 must match UpperHudRegion 4 (Map Lives)");
-    Require(MatchUpperRegion(profile, {359.0F, 25.0F, 399.0F, 65.0F}, false) == 4,
+    Require(MatchUpperRegion(profile, {359.0F, 25.0F, 399.0F, 65.0F, 64U, 64U}, false, kWorldMapProbeMask) == 4,
             "MapSceneTop P_ItemBase_00 must match UpperHudRegion 4 (Map Reserve Item)");
-    Require(MatchUpperRegion(profile, {3.0F, 205.0F, 35.0F, 237.0F}, false) == 5,
+    Require(MatchUpperRegion(profile, {3.0F, 205.0F, 35.0F, 237.0F, 32U, 32U}, false, kWorldMapProbeMask) == 5,
             "MapSceneTop P_StCoinIcon_00 must match UpperHudRegion 5 (Map Total Star Coins)");
-    Require(MatchUpperRegion(profile, {6.0F, 208.0F, 134.0F, 240.0F}, false) == 9,
+    Require(MatchUpperRegion(profile, {6.0F, 208.0F, 134.0F, 240.0F, 128U, 32U}, false) == 9,
             "TitleTop P_Copylight_00 must match UpperHudRegion 9 (Title Copyright)");
-    Require(MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F}, false) == 6,
+    Require(MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F, 32U, 32U}, false) == 6,
             "TitleTop P_TCoinBase_01 must match UpperHudRegion 6 (Total Coin ribbon)");
-    Require(MatchUpperRegion(profile, {243.0F, 204.0F, 275.0F, 236.0F}, false) == 6,
+    Require(MatchUpperRegion(profile, {243.0F, 204.0F, 275.0F, 236.0F, 32U, 32U}, false) == 6,
             "TitleTop P_TotalCoin_00 must match UpperHudRegion 6 (Total Coin icon)");
-    Require(MatchUpperRegion(profile, {9.2F, 96.8F, 34.8F, 143.2F}, false) == 7,
+    Require(MatchUpperRegion(profile, {9.2F, 96.8F, 34.8F, 143.2F, 32U, 64U}, false, kWorldMapProbeMask) == 7,
             "MapCursorTop P_YajirushiL_00 must match UpperHudRegion 7 (Map Left Arrow)");
-    Require(MatchUpperRegion(profile, {365.2F, 96.8F, 390.8F, 143.2F}, false) == 8,
+    Require(MatchUpperRegion(profile, {365.2F, 96.8F, 390.8F, 143.2F, 32U, 64U}, false, kWorldMapProbeMask) == 8,
             "MapCursorTop P_YajirushiR_00 must match UpperHudRegion 8 (Map Right Arrow)");
     // 16x16 CoinRushMiiListBGTop corner dots must NOT match map/title corner regions.
-    Require(MatchUpperRegion(profile, {26.0F, 23.7F, 42.0F, 39.7F}, false) == -1,
+    Require(MatchUpperRegion(profile, {26.0F, 23.7F, 42.0F, 39.7F, 16U, 16U}, false) == -1,
             "16x16 CoinRushMiiListBGTop corner dot LT must not match UpperHudRegions");
-    Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F}, false) == -1,
+    Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F, 16U, 16U}, false) == -1,
             "16x16 CoinRushMiiListBGTop corner dot RB must not match UpperHudRegions");
 
     // During Pause (UpperDrawProbe 0 = PauseTop_00 P_Bg_00 active, lowerHudPresent=false),
     // Coins, Timer, P-Meter, and bottom-right Total Coins must ALL match Suppress regions 10..13!
-    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F}, false, 1U) == 10 &&
-                MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F}, false, 1U) == 11 &&
-                MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F}, false, 1U) == 12 &&
-                MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F}, false, 1U) == 13,
+    Require(MatchUpperRegion(profile, {4.0F, 6.0F, 74.0F, 30.0F, 32U, 32U}, false, 1U) == 10 &&
+                MatchUpperRegion(profile, {327.0F, 7.0F, 395.0F, 31.0F, 32U, 32U}, false, 1U) == 11 &&
+                MatchUpperRegion(profile, {8.0F, 222.0F, 24.0F, 238.0F, 16U, 16U}, false, 1U) == 12 &&
+                MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F, 32U, 32U}, false, 1U) == 13,
             "PauseTop_00 UpperDrawProbe 0 must drop Coins, Timer, P-Meter, and Total Coins cleanly on Pause");
 
     // Verify exact .bclyt lower-screen gameplay HUD matching:
@@ -660,7 +682,8 @@ void TestProfileAndLayoutBounds() {
     // Verify polished NSMBUD gameplay HUD layout:
     //   Top-left stack: Lives (2) -> 3 Bigger/Tighter Star Coins (5..7) -> Coins (Upper 0)
     //   Top-right row:  Score (0/1) left of Timer (Upper 1)
-    //   Bottom-right:   Sprite-only Reserve Item (3/4) inside smooth SDF medallion
+    //   Bottom-left:    Sprite-only Reserve Item (3/4) inside smooth SDF medallion
+    //                   (SM3DL parity) with P-Meter (Upper 2) cleanly to its right
     Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[5].TargetY &&
                 profile.LowerHudRegions[5].TargetY < profile.UpperHudRegions[0].TargetY &&
                 profile.LowerHudRegions[2].WideSide < 0.0F &&
@@ -671,10 +694,15 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerHudRegions[0].TargetX < 345.0F &&
                 profile.LowerHudRegions[0].TargetY < 16.0F,
             "Score digits must sit cleanly in top-right row to the left of Timer");
-    Require(profile.LowerHudRegions[3].WideSide > 0.0F &&
-                profile.LowerHudRegions[3].TargetY > 180.0F &&
-                profile.LowerHudRegions[3].RequiredTextureWidth == 64U,
-            "Reserve Item sprite-only region must sit cleanly in Bottom-Right medallion");
+    Require(profile.LowerHudRegions[3].WideSide < 0.0F &&
+                profile.LowerHudRegions[4].WideSide < 0.0F &&
+                profile.LowerHudRegions[3].TargetX <= 40.0F &&
+                profile.LowerHudRegions[3].TargetY >= 190.0F &&
+                profile.LowerHudRegions[3].TargetY <= 210.0F &&
+                profile.LowerHudRegions[3].RequiredTextureWidth == 64U &&
+                profile.UpperHudRegions[2].WideSide < 0.0F &&
+                profile.UpperHudRegions[2].TargetX >= profile.LowerHudRegions[3].TargetX + 24.0F,
+            "Reserve Item sprite-only region sits in Bottom-Left medallion clear of FPS pill & P-Meter");
     Require(profile.UpperHudRegions[0].Scale <= 0.64F && profile.UpperHudRegions[1].Scale <= 0.70F,
             "upper gameplay HUD must use crisp Switch-native NSMBUD scale");
     Require(profile.CornerMinimap.HeightFraction >= 0.175F,

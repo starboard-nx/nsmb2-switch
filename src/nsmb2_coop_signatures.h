@@ -42,8 +42,11 @@ inline constexpr uint32_t kCoopTitleMatchBeginPc  = 0xFFFF024CU;
 inline constexpr uint32_t kCoopTitleMatchExecPc   = 0xFFFF0250U;
 inline constexpr uint32_t kCoopTitleMatchCheckPc        = 0xFFFF0254U;
 inline constexpr uint32_t kCoopTitleMatchFinishPc       = 0xFFFF0258U;
-inline constexpr uint32_t kCoopPlayerBodyCollideHookPc  = 0xFFFF025CU;
+inline constexpr uint32_t kCoopPlayerBodyCollideHookPc   = 0xFFFF025CU;
 inline constexpr uint32_t kCoopPlayerAttackCollideHookPc = 0xFFFF0260U;
+inline constexpr uint32_t kCoopTitleModeExecPc           = 0xFFFF0264U;
+inline constexpr uint32_t kCoopTitleModeTickDonePc       = 0xFFFF0268U;
+inline constexpr uint32_t kCoopTitleModeFinishPc         = 0xFFFF026CU;
 
 // NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A).
 enum class Nsmb2SceneId : uint16_t {
@@ -196,6 +199,12 @@ struct Nsmb2CoopAddresses {
     uint32_t TitleMatchBeginOrigPc      = 0x0024A954U;
     uint32_t TitleMatchExecSlot         = 0x00580D60U;
     uint32_t TitleMatchExecOrigPc       = 0x0024A690U;
+    // ScTitleMenu::State_TitleModeSelect::exec (.rodata state table slot 0x00580C40
+    // -> 0x0024A6C8, verified EUR v0) for Solo Play 1P controller picker when 2+
+    // controllers are connected.
+    uint32_t TitleModeExecSlot          = 0x00580C40U;
+    uint32_t TitleModeExecOrigPc        = 0x0024A6C8U;
+    uint32_t TitleModeIsFinishedPc      = 0x0038EE9CU;
     // PlayerObject ActivePhysics template callback slots (.rodata) & targets (.text),
     // verified EUR v0 0x0057F774..0x0057F7DC, 0x00262464, 0x002731DC:
     uint32_t PlayerBodyCollideSlot      = 0x0057F794U;
@@ -208,8 +217,13 @@ struct Nsmb2CoopAddresses {
     //   0x0061BB38 = State_TitleModeSelect (Solo / Co-op / Options)
     //   0x0061BB58 = State_FileSelect
     //   0x0061BB78 = State_Option
+    //   0x0061BC98 = State_CoinRush
+    //   0x0061BCB8 = State_EnterMatching
     uint32_t TitleModeSelectStateAddr   = 0x0061BB38U;
     uint32_t TitleFileSelectStateAddr   = 0x0061BB58U;
+    uint32_t TitleOptionStateAddr       = 0x0061BB78U;
+    uint32_t TitleCoinRushStateAddr     = 0x0061BC98U;
+    uint32_t TitleEnterMatchStateAddr   = 0x0061BCB8U;
 
     // Key guest functions (.text).
     uint32_t NetGameMgrCalcPc          = 0x001C0350U;
@@ -307,9 +321,9 @@ inline constexpr std::array<OpcodeSig4, 29U> kEurV0CoopSignatures{{
 }};
 
 // Additional verified signatures for scene exit, World Map course entry,
-// BubbleIcon, Title Co-op entry / state table / ModeSelect close, and
-// PlayerObject ActivePhysics collision callbacks (total: 42).
-inline constexpr std::array<OpcodeSig4, 13U> kEurV0CoopExtraSignatures{{
+// BubbleIcon, Title Co-op/Solo state tables & ModeSelect close, and
+// PlayerObject ActivePhysics collision callbacks (total: 44).
+inline constexpr std::array<OpcodeSig4, 15U> kEurV0CoopExtraSignatures{{
     {"SceneBase::preDelete",              0x00483D88U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
     {"CourseSelectEnterCourse",           0x002B4410U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
     {"BubbleIcon_00::execute",            0x00354E80U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
@@ -323,6 +337,8 @@ inline constexpr std::array<OpcodeSig4, 13U> kEurV0CoopExtraSignatures{{
     {"PlayerBubAP_cb",                    0x0057F7DCU, {0x00262464U, 0x00000001U, 0x00000002U, 0x00000002U}},
     {"PlayerObject::onCollide",           0x00262464U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
     {"PlayerObject::onAttackCollide",     0x002731DCU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+    {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A97CU, 0x00000000U, 0x0024A6C8U, 0x00000000U}},
+    {"ScTitleMenu::titleModeSelect_exec",  0x0024A6C8U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
 }};
 
 enum class CoopSigProbe : uint8_t {
@@ -397,6 +413,9 @@ template <typename Memory>
                     wordMatches = true;
                 } else if (addr == kEurV0CoopAddresses.TitleMatchExecSlot &&
                            actual == kCoopTitleMatchExecPc) {
+                    wordMatches = true;
+                } else if (addr == kEurV0CoopAddresses.TitleModeExecSlot &&
+                           actual == kCoopTitleModeExecPc) {
                     wordMatches = true;
                 } else if ((addr == kEurV0CoopAddresses.PlayerBodyCollideSlot ||
                             addr == kEurV0CoopAddresses.PlayerBubbleCollideSlot) &&
@@ -578,7 +597,14 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
     return currentState;
 }
 
-// Compile-time invariants: all 33 signature addresses strictly immutable,
+// Returns true when selecting Solo Play should invoke Switch's native 1-player
+// Controller Support Applet to ask which connected controller plays as P1.
+[[nodiscard]] constexpr bool ShouldPromptSoloControllerPicker(
+    uint32_t connectedControllerCount) noexcept {
+    return connectedControllerCount >= 2U;
+}
+
+// Compile-time invariants: all 44 signature addresses strictly immutable,
 // aligned, and pairwise distinct.
 static_assert([]() constexpr {
     for (size_t i = 0U; i < kEurV0CoopSignatures.size(); ++i) {

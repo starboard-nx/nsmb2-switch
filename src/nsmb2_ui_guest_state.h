@@ -11,7 +11,10 @@
 
 #include "starboard_guest_channel.h"
 
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 
 namespace StarboardTitle {
@@ -245,12 +248,21 @@ inline constexpr uint32_t kOpeningDemoTitleStateOff = 0x6579U;
 inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 
-// WipeMgr / FaderBase offsets (verified 0x00255504 & 0x0043759C..0x00437724):
+// WipeMgr / FaderBase offsets (verified 0x00255504 & 0x0043759C..0x00437724,
+// 0x0038E944..0x0038E9A0, 0x004B2F9C):
 //   [wipeMgr + 0x04] = FaderBase* slot 0, [wipeMgr + 0x08] = FaderBase* slot 1.
 //   u8 [fader + 0x05]: 0=FadingOut, 1=Closed/Black, 2=FadingIn/Opening, 3=Open/Idle.
+//   u32 [fader + 0x08]: Fade_00 layout ptr (null on instant fader);
+//     FadeOut anim: [layout + 0x14C] = float totalLen, [layout + 0x150] = float curFrame.
+//     FadeIn  anim: [layout + 0x174] = float totalLen, [layout + 0x178] = float curFrame.
 inline constexpr uint32_t kWipeMgrFader0Off = 0x04U;
 inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;
 inline constexpr uint32_t kFaderStateOff = 0x05U;
+inline constexpr uint32_t kFaderLayoutPtrOff = 0x08U;
+inline constexpr uint32_t kFaderLayoutFadeOutLenOff = 0x14CU;
+inline constexpr uint32_t kFaderLayoutFadeOutFrameOff = 0x150U;
+inline constexpr uint32_t kFaderLayoutFadeInLenOff = 0x174U;
+inline constexpr uint32_t kFaderLayoutFadeInFrameOff = 0x178U;
 inline constexpr uint8_t kFaderStateFadingOut = 0U;
 inline constexpr uint8_t kFaderStateClosed = 1U;
 inline constexpr uint8_t kFaderStateFadingIn = 2U;
@@ -328,14 +340,18 @@ struct Nsmb2UiGuestSnapshot {
     bool OpeningDemoReadyToSkip = false;
     uint8_t OpeningDemoEndPhase = 0U;
     bool TitleAttractDemoActive = false;
+    uint8_t TitleAttractDemoState = 0U; // 0=TitleMenu, 1=FadeOut to attract, 2..5=Attract cutscene
 
-    // Verified live WipeMgr::sTop / sBottom iris/circle/fade wipe activity & fader state.
+    // Verified live WipeMgr::sTop / sBottom iris/circle/fade wipe activity,
+    // fader state, and live normalized black-fade alpha [0..1].
     bool TopWipeActive = false;
     bool BottomWipeActive = false;
     bool TopWipeClosed = false;
     bool BottomWipeClosed = false;
     uint8_t TopWipeState = Nsmb2UiOffsets::kFaderStateOpen;
     uint8_t BottomWipeState = Nsmb2UiOffsets::kFaderStateOpen;
+    float TopWipeAlpha = 0.0F;
+    float BottomWipeAlpha = 0.0F;
 
     // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in
     // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
@@ -785,43 +801,89 @@ template <typename Memory>
             } else if (snap.Scene == Nsmb2SceneId::TitleMenu && mode == 1U) {
                 uint8_t titleState = 0U;
                 if (memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, &titleState)) {
+                    snap.TitleAttractDemoState = titleState;
                     snap.TitleAttractDemoActive = (titleState != 0U);
                 }
             }
         }
     }
 
-    const auto readWipeState = [&](uint32_t wipeMgrPtrAddr) noexcept -> uint8_t {
+    struct WipeReadResult {
+        uint8_t State = Nsmb2UiOffsets::kFaderStateOpen;
+        float Alpha = 0.0F;
+    };
+    const auto readWipeInfo = [&](uint32_t wipeMgrPtrAddr) noexcept -> WipeReadResult {
+        WipeReadResult out{};
         if (wipeMgrPtrAddr == 0U) {
-            return Nsmb2UiOffsets::kFaderStateOpen;
+            return out;
         }
         uint32_t mgrPtr = 0U;
         if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
-            return Nsmb2UiOffsets::kFaderStateOpen;
+            return out;
         }
-        uint8_t bestState = Nsmb2UiOffsets::kFaderStateOpen;
         for (const uint32_t slotOff :
              {Nsmb2UiOffsets::kWipeMgrFader0Off, Nsmb2UiOffsets::kWipeMgrFader1Off}) {
             uint32_t faderPtr = 0U;
             uint8_t faderState = Nsmb2UiOffsets::kFaderStateOpen;
-            if (memory.Read32(mgrPtr + slotOff, &faderPtr) &&
-                ui_detail::IsValidGuestPtr(faderPtr) &&
-                memory.Read8(faderPtr + Nsmb2UiOffsets::kFaderStateOff, &faderState) &&
-                faderState < Nsmb2UiOffsets::kFaderStateOpen) {
-                // Prioritize Closed (1) > FadingOut (0) > FadingIn (2) > Open (3).
-                if (faderState == Nsmb2UiOffsets::kFaderStateClosed) {
-                    return Nsmb2UiOffsets::kFaderStateClosed;
-                }
-                if (bestState == Nsmb2UiOffsets::kFaderStateOpen ||
-                    faderState == Nsmb2UiOffsets::kFaderStateFadingOut) {
-                    bestState = faderState;
+            if (!memory.Read32(mgrPtr + slotOff, &faderPtr) ||
+                !ui_detail::IsValidGuestPtr(faderPtr) ||
+                !memory.Read8(faderPtr + Nsmb2UiOffsets::kFaderStateOff, &faderState) ||
+                faderState >= Nsmb2UiOffsets::kFaderStateOpen) {
+                continue;
+            }
+            float slotAlpha = 0.0F;
+            if (faderState == Nsmb2UiOffsets::kFaderStateClosed) {
+                slotAlpha = 1.0F;
+            } else {
+                uint32_t layoutPtr = 0U;
+                if (memory.Read32(faderPtr + Nsmb2UiOffsets::kFaderLayoutPtrOff, &layoutPtr) &&
+                    ui_detail::IsValidGuestPtr(layoutPtr)) {
+                    const uint32_t lenOff = (faderState == Nsmb2UiOffsets::kFaderStateFadingOut)
+                        ? Nsmb2UiOffsets::kFaderLayoutFadeOutLenOff
+                        : Nsmb2UiOffsets::kFaderLayoutFadeInLenOff;
+                    const uint32_t frameOff = (faderState == Nsmb2UiOffsets::kFaderStateFadingOut)
+                        ? Nsmb2UiOffsets::kFaderLayoutFadeOutFrameOff
+                        : Nsmb2UiOffsets::kFaderLayoutFadeInFrameOff;
+                    uint32_t lenBits = 0U;
+                    uint32_t frameBits = 0U;
+                    if (memory.Read32(layoutPtr + lenOff, &lenBits) &&
+                        memory.Read32(layoutPtr + frameOff, &frameBits)) {
+                        const float totalLen = std::bit_cast<float>(lenBits);
+                        const float curFrame = std::bit_cast<float>(frameBits);
+                        if (std::isfinite(totalLen) && std::isfinite(curFrame) &&
+                            totalLen >= 1.0F && totalLen <= 600.0F &&
+                            curFrame >= 0.0F && curFrame <= totalLen + 2.0F) {
+                            const float denom = (totalLen > 1.0F) ? (totalLen - 1.0F) : 1.0F;
+                            const float prog = std::clamp(curFrame / denom, 0.0F, 1.0F);
+                            slotAlpha = (faderState == Nsmb2UiOffsets::kFaderStateFadingOut)
+                                ? prog
+                                : (1.0F - prog);
+                        }
+                    }
                 }
             }
+            if (slotAlpha > out.Alpha) {
+                out.Alpha = slotAlpha;
+            }
+            // Prioritize Closed (1) > FadingOut (0) > FadingIn (2) > Open (3).
+            if (faderState == Nsmb2UiOffsets::kFaderStateClosed) {
+                out.State = Nsmb2UiOffsets::kFaderStateClosed;
+                out.Alpha = 1.0F;
+                return out;
+            }
+            if (out.State == Nsmb2UiOffsets::kFaderStateOpen ||
+                faderState == Nsmb2UiOffsets::kFaderStateFadingOut) {
+                out.State = faderState;
+            }
         }
-        return bestState;
+        return out;
     };
-    snap.TopWipeState = readWipeState(addrs.WipeMgrTopInstance);
-    snap.BottomWipeState = readWipeState(addrs.WipeMgrBottomInstance);
+    const WipeReadResult topWipe = readWipeInfo(addrs.WipeMgrTopInstance);
+    const WipeReadResult botWipe = readWipeInfo(addrs.WipeMgrBottomInstance);
+    snap.TopWipeState = topWipe.State;
+    snap.BottomWipeState = botWipe.State;
+    snap.TopWipeAlpha = topWipe.Alpha;
+    snap.BottomWipeAlpha = botWipe.Alpha;
     snap.TopWipeActive = (snap.TopWipeState < Nsmb2UiOffsets::kFaderStateOpen);
     snap.BottomWipeActive = (snap.BottomWipeState < Nsmb2UiOffsets::kFaderStateOpen);
     snap.TopWipeClosed = (snap.TopWipeState == Nsmb2UiOffsets::kFaderStateClosed);

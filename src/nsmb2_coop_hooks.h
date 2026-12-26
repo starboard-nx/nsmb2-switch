@@ -83,6 +83,7 @@ class Nsmb2CoopHooks {
         bool RootTaskPatched = false;
         bool WipeMgrPatched = false;
         bool TitleMatchPatched = false;
+        bool TitleModePatched = false;
         bool PlayerCollisionHookPatched = false;
         uint32_t UnreadableChecks = 0U;
         uint32_t LastNetState = 0U;
@@ -102,6 +103,9 @@ class Nsmb2CoopHooks {
         uint64_t P2Pauses = 0U;
         uint64_t TitleCoopRedirects = 0U;
         uint64_t TitleCoopCancellations = 0U;
+        uint64_t TitleSoloPickerPrompts = 0U;
+        uint64_t TitleSoloPickerConfirms = 0U;
+        uint64_t TitleSoloPickerCancellations = 0U;
         uint64_t WorldMapCoopToggles = 0U;
         uint64_t PlayerCollisionsSuppressed = 0U;
         uint64_t MenuDiagonalSticksFiltered = 0U;
@@ -120,6 +124,7 @@ class Nsmb2CoopHooks {
     using P1ZlSourceFn = bool (*)(void* context) noexcept;
     using P1CoursePausedSourceFn = bool (*)(void* context) noexcept;
     using TwoControllersLinkedFn = bool (*)(void* context) noexcept;
+    using ConnectedControllerCountFn = uint32_t (*)(void* context) noexcept;
 
     [[nodiscard]] static StarboardCtr::CoopPortInput DefaultPort1Source(void* /*context*/) noexcept {
         return StarboardCtr::ReadCoopPort(1U);
@@ -139,6 +144,10 @@ class Nsmb2CoopHooks {
 
     [[nodiscard]] static bool DefaultTwoControllersLinked(void* /*context*/) noexcept {
         return StarboardCtr::IsCoopPortScripted(1U);
+    }
+
+    [[nodiscard]] static uint32_t DefaultConnectedControllerCount(void* /*context*/) noexcept {
+        return StarboardCtr::IsCoopPortScripted(1U) ? 2U : 1U;
     }
 
     Nsmb2CoopHooks() noexcept = default;
@@ -259,6 +268,18 @@ class Nsmb2CoopHooks {
                             std::memory_order_release);
     }
 
+    // 1-player controller picker handshake between guest thread (Title Solo Play
+    // selection when 2+ controllers are connected) and host UI thread (Switch
+    // Controller Support Applet configured for 1 player).
+    [[nodiscard]] PairingState CurrentSoloPairingState() const noexcept {
+        return mSoloPairingState.load(std::memory_order_acquire);
+    }
+
+    void CompleteSoloPairing(bool confirmed) noexcept {
+        mSoloPairingState.store(confirmed ? PairingState::Confirmed : PairingState::Cancelled,
+                                std::memory_order_release);
+    }
+
     // Request extra Starboard runtime ports ONLY when a scripted test drives
     // port 1 (suppresses L+R join corner toasts completely on normal/Switch runs,
     // where NSMB2 uses Switch Controller Support Applet + direct No2 Npad input).
@@ -294,13 +315,20 @@ class Nsmb2CoopHooks {
         mTwoControllersLinkedContext = context;
     }
 
+    void SetConnectedControllerCountSource(ConnectedControllerCountFn fn, void* context) noexcept {
+        mConnectedControllerCountSource =
+            (fn != nullptr) ? fn : &DefaultConnectedControllerCount;
+        mConnectedControllerCountContext = context;
+    }
+
     [[nodiscard]] bool ShouldUpdate() const noexcept {
         if (mSupport == BuildSupport::Unsupported) {
             return false;
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
-               !mStats.WipeMgrPatched || EffectiveEnabled() || mStats.RootTaskPatched ||
-               mGuestCoopActive || !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
+               !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
+               mStats.RootTaskPatched || mGuestCoopActive || !PlayerCollisionEnabled() ||
+               mStats.PlayerCollisionHookPatched;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -311,6 +339,9 @@ class Nsmb2CoopHooks {
                pc == nsmb2_coop::kCoopTitleMatchExecPc ||
                pc == nsmb2_coop::kCoopTitleMatchCheckPc ||
                pc == nsmb2_coop::kCoopTitleMatchFinishPc ||
+               pc == nsmb2_coop::kCoopTitleModeExecPc ||
+               pc == nsmb2_coop::kCoopTitleModeTickDonePc ||
+               pc == nsmb2_coop::kCoopTitleModeFinishPc ||
                pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc ||
                pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc;
     }
@@ -326,7 +357,7 @@ class Nsmb2CoopHooks {
     }
 
     void ResetIdleState() noexcept {
-        if (mPackChain.Active() || mTitleMatchChain.Active()) {
+        if (mPackChain.Active() || mTitleMatchChain.Active() || mTitleModeChain.Active()) {
             return;
         }
         mPendingMidFrameSync = false;
@@ -336,7 +367,10 @@ class Nsmb2CoopHooks {
     void NoteStateRestored() noexcept {
         mPackChain = {};
         mTitleMatchChain = {};
+        mTitleModeChain = {};
         mPendingTitleLayout = 0U;
+        mPendingTitleModeCtrl = 0U;
+        mPendingTitleModeChoice = 0U;
         mPendingMidFrameSync = false;
         mPendingNetData = 0U;
         mPendingP1Reserve = false;
@@ -353,6 +387,7 @@ class Nsmb2CoopHooks {
         mWorldMapCoopSelected.store(false, std::memory_order_release);
         mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
         mPairingState.store(PairingState::Idle, std::memory_order_release);
+        mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
@@ -360,6 +395,7 @@ class Nsmb2CoopHooks {
         mStats.RootTaskPatched = false;
         mStats.WipeMgrPatched = false;
         mStats.TitleMatchPatched = false;
+        mStats.TitleModePatched = false;
         mStats.PlayerCollisionHookPatched = false;
     }
 
@@ -369,6 +405,7 @@ class Nsmb2CoopHooks {
         const BuildSupport prevSupport = mSupport;
         const bool prevPatched = HooksPatched();
         const bool prevTitlePatched = mStats.TitleMatchPatched;
+        const bool prevTitleModePatched = mStats.TitleModePatched;
         const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
 
         if (mSupport == BuildSupport::NotChecked) {
@@ -403,6 +440,13 @@ class Nsmb2CoopHooks {
                 (void)starboard::coop::RevertSlotPatch(memory, tmExecSpec);
             }
         }
+
+        // Always intercept ScTitleMenu::State_TitleModeSelect::exec on verified
+        // EUR v0 so selecting Solo Play when 2+ controllers are connected prompts
+        // Switch's 1P Controller Support Applet (zero overhead passthrough when <= 1).
+        const auto modeExecSpec = TitleModeExecSlotSpec();
+        const auto modeExecState = starboard::coop::ApplySlotPatch(memory, modeExecSpec);
+        mStats.TitleModePatched = (modeExecState == starboard::coop::SlotState::Patched);
 
         const auto rootSpec = RootTaskSlotSpec();
         const auto wipeSpec = WipeMgrSlotSpec();
@@ -465,6 +509,7 @@ class Nsmb2CoopHooks {
 
         return (mSupport != prevSupport) || (HooksPatched() != prevPatched) ||
                (mStats.TitleMatchPatched != prevTitlePatched) ||
+               (mStats.TitleModePatched != prevTitleModePatched) ||
                (mStats.PlayerCollisionHookPatched != prevCollisionPatched);
     }
 
@@ -488,6 +533,12 @@ class Nsmb2CoopHooks {
             target = OnTitleMatchCheck(state.r);
         } else if (pc == nsmb2_coop::kCoopTitleMatchFinishPc) {
             target = OnTitleMatchFinish(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopTitleModeExecPc) {
+            target = OnTitleModeExec(state.r, memory);
+        } else if (pc == nsmb2_coop::kCoopTitleModeTickDonePc) {
+            target = OnTitleModeTickDone(state.r);
+        } else if (pc == nsmb2_coop::kCoopTitleModeFinishPc) {
+            target = OnTitleModeFinish(state.r, memory);
         } else if (pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc) {
             target = OnPlayerCollideHook(
                 state.r, memory, nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideOrigPc);
@@ -570,6 +621,14 @@ class Nsmb2CoopHooks {
             nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecSlot,
             nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecOrigPc,
             nsmb2_coop::kCoopTitleMatchExecPc,
+        };
+    }
+
+    static constexpr starboard::coop::SlotPatchSpec TitleModeExecSlotSpec() noexcept {
+        return {
+            nsmb2_coop::kEurV0CoopAddresses.TitleModeExecSlot,
+            nsmb2_coop::kEurV0CoopAddresses.TitleModeExecOrigPc,
+            nsmb2_coop::kCoopTitleModeExecPc,
         };
     }
 
@@ -862,6 +921,127 @@ class Nsmb2CoopHooks {
             return FinishTitleCoopRedirect(r, mem);
         }
         return CancelTitleCoopRedirect(r, mem);
+    }
+
+    template <typename Memory>
+    static uint32_t ChangeTitleSceneState(uint32_t* r, Memory& mem, uint32_t stateAddr) noexcept {
+        const uint32_t titleScene = r[0];
+        uint32_t vtable = 0U;
+        uint32_t changeStateFn = 0U;
+        if (ValidGuestPtr(titleScene) && mem.Read32(titleScene, &vtable) &&
+            ValidGuestPtr(vtable) && mem.Read32(vtable + 0x48U, &changeStateFn) &&
+            ValidGuestPtr(changeStateFn)) {
+            r[1] = stateAddr;
+            return changeStateFn;
+        }
+        return r[14];
+    }
+
+    // ScTitleMenu::State_TitleModeSelect::exec hook (0x00580C40 -> 0xFFFF0264):
+    // When <= 1 controller is connected, passes straight through to vanilla
+    // 0x0024A6C8 with zero friction. When 2+ controllers are connected, mirrors
+    // 0x0024A6C8 and pauses right before entering State_FileSelect on Solo Play
+    // (choice == 5) so Switch's native 1-player Controller Support Applet asks
+    // which controller plays as Player 1.
+    template <typename Memory>
+    uint32_t OnTitleModeExec(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const PairingState soloState = mSoloPairingState.load(std::memory_order_acquire);
+        if (soloState == PairingState::Requested) {
+            return r[14];
+        }
+        if (soloState == PairingState::Confirmed) {
+            mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
+            ++mStats.TitleSoloPickerConfirms;
+            return ChangeTitleSceneState(r, mem, kAddr.TitleFileSelectStateAddr);
+        }
+        if (soloState == PairingState::Cancelled) {
+            mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
+            ++mStats.TitleSoloPickerCancellations;
+            return ChangeTitleSceneState(r, mem, kAddr.TitleModeSelectStateAddr);
+        }
+
+        if (!nsmb2_coop::ShouldPromptSoloControllerPicker(ConnectedControllerCount())) {
+            return kAddr.TitleModeExecOrigPc;
+        }
+
+        const uint32_t titleScene = r[0];
+        uint32_t ctrl = 0U;
+        uint32_t ctrlVtable = 0U;
+        uint32_t tickFn = 0U;
+        if (!ValidGuestPtr(titleScene) ||
+            !mem.Read32(titleScene + 0x40U, &ctrl) || !ValidGuestPtr(ctrl) ||
+            !mem.Read32(ctrl, &ctrlVtable) || !ValidGuestPtr(ctrlVtable) ||
+            !mem.Read32(ctrlVtable + 0x38U, &tickFn) || !ValidGuestPtr(tickFn) ||
+            !mTitleModeChain.Begin(r, r[14], 0U)) {
+            return kAddr.TitleModeExecOrigPc;
+        }
+        mPendingTitleModeCtrl = ctrl;
+        mPendingTitleModeChoice = 0U;
+        const uint32_t args[1] = {ctrl};
+        const uint32_t next = mTitleModeChain.Call(
+            r, tickFn, nsmb2_coop::kCoopTitleModeTickDonePc, args);
+        if (next != 0U) {
+            return next;
+        }
+        mPendingTitleModeCtrl = 0U;
+        (void)mTitleModeChain.Finish(r, true);
+        ++mStats.ChainFaults;
+        return kAddr.TitleModeExecOrigPc;
+    }
+
+    uint32_t OnTitleModeTickDone(uint32_t* r) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (!mTitleModeChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        mPendingTitleModeChoice = mTitleModeChain.Returned(r);
+        const uint32_t args[1] = {mPendingTitleModeCtrl};
+        const uint32_t next = mTitleModeChain.Call(
+            r, kAddr.TitleModeIsFinishedPc, nsmb2_coop::kCoopTitleModeFinishPc, args);
+        if (next != 0U) {
+            return next;
+        }
+        mPendingTitleModeCtrl = 0U;
+        mPendingTitleModeChoice = 0U;
+        ++mStats.ChainFaults;
+        return mTitleModeChain.Finish(r, true);
+    }
+
+    template <typename Memory>
+    uint32_t OnTitleModeFinish(uint32_t* r, Memory& mem) noexcept {
+        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        if (!mTitleModeChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        const uint32_t finished = mTitleModeChain.Returned(r);
+        const uint32_t choice = mPendingTitleModeChoice;
+        mPendingTitleModeCtrl = 0U;
+        mPendingTitleModeChoice = 0U;
+        const uint32_t origLr = mTitleModeChain.Finish(r, true);
+        if (finished == 0U) {
+            return origLr;
+        }
+        if (choice == 5U) {
+            if (nsmb2_coop::ShouldPromptSoloControllerPicker(ConnectedControllerCount())) {
+                ++mStats.TitleSoloPickerPrompts;
+                mSoloPairingState.store(PairingState::Requested, std::memory_order_release);
+                return origLr;
+            }
+            return ChangeTitleSceneState(r, mem, kAddr.TitleFileSelectStateAddr);
+        }
+        if (choice == 6U) {
+            return ChangeTitleSceneState(r, mem, kAddr.TitleEnterMatchStateAddr);
+        }
+        if (choice == 7U) {
+            return ChangeTitleSceneState(r, mem, kAddr.TitleCoinRushStateAddr);
+        }
+        if (choice == 8U) {
+            return ChangeTitleSceneState(r, mem, kAddr.TitleOptionStateAddr);
+        }
+        return origLr;
     }
 
     template <typename Memory>
@@ -1424,6 +1604,12 @@ class Nsmb2CoopHooks {
                mTwoControllersLinkedSource(mTwoControllersLinkedContext);
     }
 
+    [[nodiscard]] uint32_t ConnectedControllerCount() const noexcept {
+        return (mConnectedControllerCountSource != nullptr)
+                   ? mConnectedControllerCountSource(mConnectedControllerCountContext)
+                   : 1U;
+    }
+
     [[nodiscard]] bool EffectiveEnabled() const noexcept {
         return mSettingsEnabled.load(std::memory_order_acquire) ||
                mTitleCoopSelected.load(std::memory_order_acquire) ||
@@ -1436,11 +1622,14 @@ class Nsmb2CoopHooks {
     std::atomic<bool> mWorldMapCoopSelected{false};
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
     std::atomic<PairingState> mPairingState{PairingState::Idle};
+    std::atomic<PairingState> mSoloPairingState{PairingState::Idle};
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mPendingMidFrameSync = false;
     uint32_t mPendingNetData = 0U;
     uint32_t mPendingTitleLayout = 0U;
+    uint32_t mPendingTitleModeCtrl = 0U;
+    uint32_t mPendingTitleModeChoice = 0U;
     bool mPendingP1Reserve = false;
     bool mPendingP1Bubble = false;
     bool mPendingP2Reserve = false;
@@ -1460,10 +1649,13 @@ class Nsmb2CoopHooks {
     void* mP1CoursePausedContext = nullptr;
     TwoControllersLinkedFn mTwoControllersLinkedSource = &DefaultTwoControllersLinked;
     void* mTwoControllersLinkedContext = nullptr;
+    ConnectedControllerCountFn mConnectedControllerCountSource = &DefaultConnectedControllerCount;
+    void* mConnectedControllerCountContext = nullptr;
     StarboardCtr::CoopPortInput mLastPort1{};
     nsmb2_coop::Nsmb2CoopControllerState mP2State{};
     starboard::coop::GuestCallChain mPackChain{};
     starboard::coop::GuestCallChain mTitleMatchChain{};
+    starboard::coop::GuestCallChain mTitleModeChain{};
     Stats mStats{};
 };
 

@@ -169,8 +169,8 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
 }
 
 void TestSignaturesAndProbing() {
-    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 42U,
-            "EUR v0 co-op signature table should hold 42 verified 4-word signatures");
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 44U,
+            "EUR v0 co-op signature table should hold 44 verified 4-word signatures");
 
     // Empty memory -> Unreadable.
     FakeGuestMemory emptyMem;
@@ -209,6 +209,7 @@ void TestSignaturesAndProbing() {
     patched.PutU32(kEurV0CoopAddresses.WipeMgrCalcVtableSlot, kCoopMidFramePreHookPc);
     patched.PutU32(kEurV0CoopAddresses.TitleMatchBeginSlot, kCoopTitleMatchBeginPc);
     patched.PutU32(kEurV0CoopAddresses.TitleMatchExecSlot, kCoopTitleMatchExecPc);
+    patched.PutU32(kEurV0CoopAddresses.TitleModeExecSlot, kCoopTitleModeExecPc);
     patched.PutU32(kEurV0CoopAddresses.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
     patched.PutU32(kEurV0CoopAddresses.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
     patched.PutU32(kEurV0CoopAddresses.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
@@ -631,6 +632,127 @@ void TestEndToEndCoopHooks() {
     Require(coop.ExecuteHook(kCoopTitleMatchFinishPc, st, mem, &nextPc) &&
                 coop.Enabled() && coop.TitleCoopSelected(),
             "Re-selecting Co-op Play with 2 linked controllers re-arms 2P Co-op");
+
+    // 3b-solo. Solo Play 1P Controller Picker Applet when 2+ controllers are connected:
+    //   - 0 or 1 controller -> ShouldPromptSoloControllerPicker == false & instant passthrough!
+    //   - 2+ controllers + Solo Play (choice == 5, finished == 1) -> requests 1P picker!
+    //   - Cancel -> cleanly returns to State_TitleModeSelect (0x0061BB38).
+    //   - Confirm -> enters State_FileSelect (0x0061BB58) without arming 2P co-op.
+    {
+        Require(!ShouldPromptSoloControllerPicker(0U) && !ShouldPromptSoloControllerPicker(1U) &&
+                    ShouldPromptSoloControllerPicker(2U) && ShouldPromptSoloControllerPicker(3U) &&
+                    ShouldPromptSoloControllerPicker(8U),
+                "ShouldPromptSoloControllerPicker must return true iff >= 2 controllers connected");
+        Require(coop.GetStats().TitleModePatched &&
+                    mem.GetU32(kAddr.TitleModeExecSlot) == kCoopTitleModeExecPc,
+                "State_TitleModeSelect::exec slot must be patched on verified EUR v0");
+
+        uint32_t mockCtrlCount = 1U;
+        coop.SetConnectedControllerCountSource(
+            [](void* ctx) noexcept -> uint32_t { return *static_cast<const uint32_t*>(ctx); },
+            &mockCtrlCount);
+
+        constexpr uint32_t kModeCtrl       = 0x14002600U;
+        constexpr uint32_t kModeCtrlVtable = 0x14002700U;
+        constexpr uint32_t kModeCtrlTickFn = 0x00371CA0U;
+        mem.MapRange(kModeCtrl, 0x40U, 0U);
+        mem.MapRange(kModeCtrlVtable, 0x60U, 0U);
+        mem.PutU32(kTitleScene + 0x40U, kModeCtrl);
+        mem.PutU32(kModeCtrl, kModeCtrlVtable);
+        mem.PutU32(kModeCtrlVtable + 0x38U, kModeCtrlTickFn);
+
+        // 1 controller connected -> zero-friction direct passthrough to vanilla 0x0024A6C8!
+        regs[0] = kTitleScene;
+        regs[13] = 0x0FFFF000U;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kAddr.TitleModeExecOrigPc &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Idle,
+                "With 1 controller connected, Solo Play skips controller picker cleanly");
+
+        // 2 controllers connected, still animating out (finished == 0) -> stay in state!
+        mockCtrlCount = 2U;
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kModeCtrlTickFn && regs[0] == kModeCtrl &&
+                    regs[14] == kCoopTitleModeTickDonePc,
+                "With 2+ controllers, TitleModeExec calls ctrl->vtable[+0x38]");
+        regs[0] = 5U; // choice = Solo Play
+        Require(coop.ExecuteHook(kCoopTitleModeTickDonePc, st, mem, &nextPc) &&
+                    nextPc == kAddr.TitleModeIsFinishedPc && regs[0] == kModeCtrl &&
+                    regs[14] == kCoopTitleModeFinishPc,
+                "TitleModeTickDone calls isFinished(ctrl)");
+        regs[0] = 0U; // not finished yet
+        Require(coop.ExecuteHook(kCoopTitleModeFinishPc, st, mem, &nextPc) &&
+                    nextPc == 0x0024AB00U &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Idle,
+                "TitleModeFinish waits while ModeSelect animation is still running");
+
+        // 2 controllers connected, Options (choice == 8, finished == 1) -> straight to Options!
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc), "Options Exec");
+        regs[0] = 8U;
+        Require(coop.ExecuteHook(kCoopTitleModeTickDonePc, st, mem, &nextPc), "Options TickDone");
+        regs[0] = 1U;
+        Require(coop.ExecuteHook(kCoopTitleModeFinishPc, st, mem, &nextPc) &&
+                    nextPc == kChangeStateFn && regs[1] == kAddr.TitleOptionStateAddr &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Idle,
+                "Options choice with 2+ controllers transitions straight to State_Option without picker");
+
+        // 2 controllers connected, Solo Play (choice == 5, finished == 1) -> requests 1P picker!
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc), "Solo Exec");
+        regs[0] = 5U;
+        Require(coop.ExecuteHook(kCoopTitleModeTickDonePc, st, mem, &nextPc), "Solo TickDone");
+        regs[0] = 1U;
+        Require(coop.ExecuteHook(kCoopTitleModeFinishPc, st, mem, &nextPc) &&
+                    nextPc == 0x0024AB00U &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Requested &&
+                    coop.GetStats().TitleSoloPickerPrompts == 1U,
+                "Solo Play with 2+ controllers requests 1-player Controller Support Applet");
+
+        // While Requested, guest pauses cleanly on origLr.
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == 0x0024AB00U,
+                "While 1P picker is open, TitleModeExec holds cleanly");
+
+        // User cancels 1P picker -> cleanly returns to State_TitleModeSelect (0x0061BB38)!
+        coop.CompleteSoloPairing(false);
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kChangeStateFn && regs[0] == kTitleScene &&
+                    regs[1] == kAddr.TitleModeSelectStateAddr &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Idle &&
+                    coop.GetStats().TitleSoloPickerCancellations == 1U,
+                "Cancelling 1P picker cleanly returns to State_TitleModeSelect");
+
+        // User selects Solo Play again and confirms 1P picker -> enters State_FileSelect!
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc), "Solo2 Exec");
+        regs[0] = 5U;
+        Require(coop.ExecuteHook(kCoopTitleModeTickDonePc, st, mem, &nextPc), "Solo2 TickDone");
+        regs[0] = 1U;
+        Require(coop.ExecuteHook(kCoopTitleModeFinishPc, st, mem, &nextPc) &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Requested,
+                "Second Solo Play with 2+ controllers requests 1P picker");
+        coop.CompleteSoloPairing(true);
+        regs[0] = kTitleScene;
+        regs[14] = 0x0024AB00U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kChangeStateFn && regs[0] == kTitleScene &&
+                    regs[1] == kAddr.TitleFileSelectStateAddr &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Idle &&
+                    coop.GetStats().TitleSoloPickerConfirms == 1U,
+                "Confirming 1P picker enters State_FileSelect cleanly");
+        coop.SetConnectedControllerCountSource(nullptr, nullptr);
+    }
 
     // Next Update() patches RootTask::calc and WipeMgr::calc.
     Require(coop.Update(mem) && coop.HooksPatched(),

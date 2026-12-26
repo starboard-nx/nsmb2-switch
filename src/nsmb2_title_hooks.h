@@ -26,13 +26,14 @@ namespace StarboardTitle {
 //     Options, Pause, and Dialogs all render NSMB2's REAL 3DS layouts cleanly
 //     via AutoModal (zero custom floating pills, zero greyed-out Title Screen,
 //     zero black 4:3 rectangle over Peach's Castle opening cutscene).
-//   - World Map: crisp native CourseSelect_00 overview strip in bottom-right +
-//     full native 3DS CourseSelect_00 world graph on Minus (-).
+//   - World Map: crisp native CourseSelect_00 overview strip in bottom-center
+//     with docked (-) corner badge + full native 3DS CourseSelect_00 world graph
+//     on Minus (-).
 //   - In-Course HUD (1P & 2P Co-op compatible):
 //       Top-Left column:  (1) Lives, (2) 3 Bigger/Tighter Star Coins, (3) Coins
 //       Top-Right row:    Score immediately left of Timer
-//       Bottom-Right:     Silky-smooth SDF Reserve Item medallion + [-] badge
-//       Bottom-Left:      P-Meter
+//       Bottom-Left:      Silky-smooth SDF Reserve Item medallion + [-] badge
+//                         (matching SM3DL) with P-Meter cleanly to its right
 //   - NSMBUD Switch controls: B/A Jump, Y/X Run/Fire, ZL Ground Pound / Crouch,
 //     L/R/ZR Spin / World / 2P Bubble, Minus (-) Reserve Item / Full Map.
 
@@ -134,19 +135,22 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // =========================================================================
 
     // Region 0 (USER-013): In-Course Coins -> Top-Left Row 3 directly under
-    // the 3 Star Coin slots (PlaySceneTop1P_00: N_EffectPos [3..23, 3..33],
-    // T_CoinSuuji [4..74, 6..31], T_Coin4Suuji / T_Coin2P [4..104, 6..32],
-    // P_X2 [89.2..102.8, 11.2..25.3]). Scale 0.57 calibrates visible digit
-    // height (20.00 * 0.57 = 11.40u = 51.3px at 1080p, 4.75% H) to match Lives,
-    // Score, and Timer within 0.1px and NSMBUD reference proportions.
+    // the 3 Star Coin slots (PlaySceneTop1P_00: T_CoinSuuji [4..74, 6..31],
+    // T_Coin4Suuji / T_Coin2P [4..104, 6..31] using 32x32 RP_PictureFont
+    // fontSize=22.4x23.2; P_X2 [89.2..102.8, 11.2..25.3] using 32x32
+    // ft_CoinX2_00.bclim). Tight bounds [2..106, 3..33], MaxDrawHeight=25.0,
+    // and RequiredTexture 32x32 exclude rising flagpole score popups
+    // (PointGetTop_00 fontSize=28.0x29.0 -> height 27.5..29.0) cleanly!
     {
         CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = -24.0F;
-        r.SrcTop = -24.0F;
-        r.SrcRight = 116.0F;
-        r.SrcBottom = 64.0F;
-        r.MaxDrawWidth = 116.0F;
-        r.MaxDrawHeight = 72.0F;
+        r.SrcLeft = 2.0F;
+        r.SrcTop = 3.0F;
+        r.SrcRight = 106.0F;
+        r.SrcBottom = 33.0F;
+        r.MaxDrawWidth = 104.0F;
+        r.MaxDrawHeight = 25.0F;
+        r.RequiredTextureWidth = 32U;
+        r.RequiredTextureHeight = 32U;
         r.AnchorX = 3.0F;
         r.AnchorY = 6.0F;
         r.TargetX = 12.0F;
@@ -186,7 +190,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddUpperHudRegion(r);
     }
 
-    // Region 2: In-Course bottom-left P-Meter (PlayScenePMeterTop_00).
+    // Region 2: In-Course bottom-left P-Meter (PlayScenePMeterTop_00),
+    // placed cleanly to the right of the Bottom-Left Reserve Item medallion
+    // (Reserve right edge X=49.0u -> P-Meter X=[58.0..136.1], Y=[196.6..217.1],
+    // zero overlap with Reserve Item or Bottom-Left FPS pill at 720p & 1080p).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 4.0F;
@@ -197,8 +204,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 38.0F;
         r.AnchorX = 8.0F;
         r.AnchorY = 238.0F;
-        r.TargetX = 12.0F;
-        r.TargetY = 232.0F;
+        r.TargetX = 58.0F;
+        r.TargetY = 212.0F;
         r.Scale = 0.64F;
         r.WideSide = -1.0F;
         r.RequireLowerHudPresent = true;
@@ -210,6 +217,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 3 (USER-011): World Map top-left Course Name, Best Coin & 3 Star/Moon Coins
     // (MapSceneTop_00) - crisp proportional NSMBUD scale (0.76x).
+    // Gated by UpperDrawProbe 1 (MapSceneTop_00 bottom-left P_StCoinIcon_00) and
+    // 32x32 textures so rising in-course flagpole scores (PointGetTop_00) can
+    // NEVER fall through into World Map top-left relocation!
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 0.0F;
@@ -220,6 +230,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawWidth = 136.0F;
         r.MinDrawHeight = 18.0F;
         r.MaxDrawHeight = 38.0F;
+        r.RequiredTextureWidth = 32U;
+        r.RequiredTextureHeight = 32U;
         r.AnchorX = 6.0F;
         r.AnchorY = 4.0F;
         r.TargetX = 12.0F;
@@ -227,6 +239,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.76F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.RequireUpperProbeMask = (1U << 1U);
         r.ExcludeUpperProbeMask = (1U << 0U);
         p.AddUpperHudRegion(r);
     }
@@ -382,15 +395,33 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         pauseScrimProbe.RequiredTextureHeight = 8U;
         p.AddUpperDrawProbe(pauseScrimProbe);
     }
+    // UpperDrawProbe 1: MapSceneTop_00 P_StCoinIcon_00 ([3..35, 205..237], 32x32
+    // quad, 32x32 texture). Unique to World Map (ScCourseSelect); never present
+    // in ScCourse or Title Screen, gating Region 3 so rising flagpole scores
+    // (PointGetTop_00) can never be captured into World Map top-left HUD!
+    {
+        CtrTitleProfile::UpperDrawProbe worldMapProbe{};
+        worldMapProbe.SrcLeft = 0.0F;
+        worldMapProbe.SrcTop = 202.0F;
+        worldMapProbe.SrcRight = 38.0F;
+        worldMapProbe.SrcBottom = 240.0F;
+        worldMapProbe.MinDrawWidth = 26.0F;
+        worldMapProbe.MaxDrawWidth = 36.0F;
+        worldMapProbe.MinDrawHeight = 26.0F;
+        worldMapProbe.MaxDrawHeight = 36.0F;
+        worldMapProbe.RequiredTextureWidth = 32U;
+        worldMapProbe.RequiredTextureHeight = 32U;
+        p.AddUpperDrawProbe(worldMapProbe);
+    }
     // Region 10: Suppress Course Coins during PauseTop_00.
     {
         CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = -24.0F;
-        r.SrcTop = -24.0F;
-        r.SrcRight = 116.0F;
-        r.SrcBottom = 64.0F;
-        r.MaxDrawWidth = 116.0F;
-        r.MaxDrawHeight = 72.0F;
+        r.SrcLeft = 2.0F;
+        r.SrcTop = 3.0F;
+        r.SrcRight = 106.0F;
+        r.SrcBottom = 34.0F;
+        r.MaxDrawWidth = 104.0F;
+        r.MaxDrawHeight = 32.0F;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireUpperProbeMask = (1U << 0U);
         r.SuppressDuringWideOverlay = false;
@@ -445,6 +476,56 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
+    // Region 14: 2P Coin Counter golden underline (PlaySceneTop1P_00 P_Coin2PBase_00/01
+    // & shadows: [4..74, 26..32], 52x4 / 70x4 using 8x8 ft_CommonBase_00.bclim).
+    // Relocates with Course Coins during active gameplay (LowerHudPresent == true).
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 2.0F;
+        r.SrcTop = 24.0F;
+        r.SrcRight = 76.0F;
+        r.SrcBottom = 34.0F;
+        r.MinDrawWidth = 40.0F;
+        r.MaxDrawWidth = 76.0F;
+        r.MinDrawHeight = 2.0F;
+        r.MaxDrawHeight = 7.0F;
+        r.RequiredTextureWidth = 8U;
+        r.RequiredTextureHeight = 8U;
+        r.AnchorX = 3.0F;
+        r.AnchorY = 6.0F;
+        r.TargetX = 12.0F;
+        r.TargetY = 55.0F;
+        r.Scale = 0.57F;
+        r.WideSide = -1.0F;
+        r.RequireLowerHudPresent = true;
+        r.LowerHudGraceFrames = 4U;
+        r.ExcludeUpperProbeMask = (1U << 0U);
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
+        p.AddUpperHudRegion(r);
+    }
+    // Region 15: Suppress stranded 2P Coin Counter golden underline (P_Coin2PBase)
+    // whenever LowerHudPresent == false (Level Start iris open, Pipe Enter,
+    // Post-Clear Level Exit, and Pause) so the yellow line NEVER lingers at
+    // top-left before the HUD appears! (Verified unique across all 58 layouts.)
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 2.0F;
+        r.SrcTop = 24.0F;
+        r.SrcRight = 76.0F;
+        r.SrcBottom = 34.0F;
+        r.MinDrawWidth = 40.0F;
+        r.MaxDrawWidth = 76.0F;
+        r.MinDrawHeight = 2.0F;
+        r.MaxDrawHeight = 7.0F;
+        r.RequiredTextureWidth = 8U;
+        r.RequiredTextureHeight = 8U;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
+        r.RequireLowerHudPresent = false;
+        r.SuppressDuringWideOverlay = false;
+        r.HideWithHud = true;
+        p.AddUpperHudRegion(r);
+    }
 
     // =========================================================================
     // LOWER-SCREEN GAMEPLAY HUD REGIONS (native 320x240 -> Polished NSMBUD HUD)
@@ -454,9 +535,13 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     //     Row 3 (y=55.0): Coins (UpperHudRegion 0)
     //   Top-Right horizontal row:
     //     Score (1P Region 0 / 2P Region 1) + Timer (UpperHudRegion 1)
-    //   Bottom-Right:
+    //   Bottom-Left:
     //     Silky-smooth SDF Reserve Item medallion (sprite-only P_Item_00 via
     //     1P Region 3 / 2P Region 4, zero rough 32x32 box edges!) + [-] badge
+    //     (consistent with SM3DL), with P-Meter cleanly to its right.
+    //   Note: YieldToUpperUi is false on all Course LowerHudRegions so COURSE CLEAR!
+    //   celebration sparkles never strobe the HUD; wipes/pause hide HUD cleanly
+    //   via LowerHudSuppressOnFullscreenFade + CutsceneClean/Pause HideHud.
     // =========================================================================
     p.LowerHudMinLowerDraws = 4U;
     p.LowerHudRequiresUpper3dScene = true;
@@ -482,8 +567,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 7.0F;
         r.Scale = 0.66F;
         r.WideSide = 1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = true;
         p.AddLowerHudRegion(r);
     }
@@ -509,8 +594,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 7.0F;
         r.Scale = 0.66F;
         r.WideSide = 1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = true;
         p.AddLowerHudRegion(r);
     }
@@ -537,8 +622,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AbsentTargetX = 12.0F;
         r.Scale = 0.66F;
         r.WideSide = -1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         p.AddLowerHudRegion(r);
@@ -547,7 +632,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Region 3: 1P / Coin Rush Reserve Item SPRITE ONLY (StockIcon_00 P_Item_00 &
     // P_ItemS_00, 72x72 with 64x64 item texture; excludes rough 116x116 W_Item_00
     // and 111x111 W_SelectItemS_00!). Centered dead-on inside our silky-smooth
-    // Bottom-Right SDF medallion at (368.0, 207.0).
+    // Bottom-Left SDF medallion at (32.0, 202.0) above the FPS pill (SM3DL parity).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 204.0F;
@@ -562,12 +647,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequiredTextureHeight = 64U;
         r.AnchorX = 247.1F;
         r.AnchorY = 145.5F;
-        r.TargetX = 368.0F;
-        r.TargetY = 207.0F;
+        r.TargetX = 32.0F;
+        r.TargetY = 202.0F;
         r.Scale = 0.34F;
-        r.WideSide = 1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.WideSide = -1.0F;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         r.RequireMatchedRegionMask = (1U << 0U);
@@ -576,7 +661,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 4: 2P Reserve Item SPRITE ONLY (StockIcon_00 at 0.70x -> 50.4x50.4
     // with 64x64 item texture; excludes 81.2x81.2 W_Item_00 and 77.7x77.7 shadow!).
-    // Scale 0.486 (= 0.34 / 0.70) matches 1P Reserve Item size pixel-identically.
+    // Scale 0.486 (= 0.34 / 0.70) matches 1P Reserve Item size pixel-identically
+    // inside the Bottom-Left SDF medallion at (32.0, 202.0).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 242.0F;
@@ -591,12 +677,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequiredTextureHeight = 64U;
         r.AnchorX = 275.4F;
         r.AnchorY = 143.6F;
-        r.TargetX = 368.0F;
-        r.TargetY = 207.0F;
+        r.TargetX = 32.0F;
+        r.TargetY = 202.0F;
         r.Scale = 0.486F;
-        r.WideSide = 1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.WideSide = -1.0F;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         r.RequireMatchedRegionMask = (1U << 1U);
@@ -623,8 +709,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 40.5F;
         r.Scale = 0.56F;
         r.WideSide = -1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         r.RequireMatchedRegionMask = (1U << 0U);
@@ -646,8 +732,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 40.5F;
         r.Scale = 0.56F;
         r.WideSide = -1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         r.RequireMatchedRegionMask = (1U << 0U);
@@ -669,8 +755,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 40.5F;
         r.Scale = 0.56F;
         r.WideSide = -1.0F;
-        r.YieldToUpperUi = true;
-        r.YieldGroup = 1U;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = true;
         r.RequireMatchedRegionMask = (1U << 0U);
@@ -778,7 +864,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         commonDialog.RequiredTextureHeight = 16U;
         commonDialog.ModalLayout = kNsmb2CenteredDialogLayout;
         commonDialog.CardSpec = {17U, 17U, 303U, 217U, 0.0F, false, false, 0U, false};
-        commonDialog.EnterStreak = 3U;
+        commonDialog.EnterStreak = 2U;
         commonDialog.ExitStreak = 2U;
         p.AddLowerAutoModeRule(commonDialog);
     }
@@ -829,6 +915,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Rule 5: Other original 3DS interactive menus (FileSelect_00, Option_00,
     // MarioSelect_00, Shop, Coin Rush) -> bright undimmed lower card below logo.
+    // EnterStreak=4U > Rule 2 (2U) so CommonWindowA scale-in/scale-out frames on
+    // cold boot never flash uncropped 0.42H before Rule 2 takes over!
     {
         CtrTitleProfile::LowerScreenAutoModeRule modal{};
         modal.Action = LowerScreenAutoAction::AutoModal;
@@ -836,7 +924,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         modal.MaxTexturedDraws = 0xFFFFFFFFU;
         modal.RequireNoLowerHudMatch = true;
         modal.ModalLayout = kNsmb2InteractiveMenuLayout;
-        modal.EnterStreak = 2U;
+        modal.EnterStreak = 4U;
         modal.ExitStreak = 2U;
         p.AddLowerAutoModeRule(modal);
     }

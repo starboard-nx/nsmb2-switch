@@ -12,16 +12,16 @@
 //     boot, CourseIn, and iris/fade transitions.
 //   - CoursePauseHideHud: hides relocated gameplay HUD in 0-frame lockstep with
 //     NSMB2's real 3DS CommonWindowA Pause modal (without suppressing AutoModal).
-//   - WorldMapHud: native CourseSelect_00 P_MapBace overview strip + compact (-) hint.
+//   - WorldMapHud: native CourseSelect_00 P_MapBace overview strip centered
+//     at bottom-middle with a compact (-) badge docked on its top-right corner.
 //   - WorldMapFullView: full real 3DS CourseSelect_00 world graph via ScreenRegion
 //     with golden cursor ring + D-Pad/A/B controller travel & 1:1 touch mapping.
 //   - WorldMapPause: authentic NSMB2 3DS yellow-striped companion bar docked
 //     directly beneath CommonWindowA Pause for 1P Solo <-> 2P Co-op toggle on
 //     the same save file using NSMB2's real .bclim button & Mario/Luigi art.
-//   - CourseHud: bigger/tighter Star Coin empty rings (and 2P collected Star Coins),
-//     silky-smooth 256x256 supersampled SDF circular Reserve Item medallion in
-//     Bottom-Right with [-] Switch badge + Minus (-) player-driven pass-through
-//     touch drop, and compact 2P [Bubble] L+R hint.
+//   - CourseHud: bigger/tighter Star Coin empty rings (and 2P collected Star Coins)
+//     and silky-smooth 256x256 supersampled SDF circular Reserve Item medallion in
+//     Bottom-Left (SM3DL parity) with [-] Switch badge + Minus (-) drop.
 
 #include "nsmb2_ui_guest_state.h"
 #include "starboard_title_overlay.h"
@@ -64,6 +64,11 @@ struct Nsmb2StarCoinSlotRect {
 struct Nsmb2WorldMapCardLayout {
     StarboardCtr::TitleOverlayRect OuterCard{};
     StarboardCtr::TitleOverlayRect MapScreenRect{};
+};
+
+struct Nsmb2Point {
+    float X = 0.0F;
+    float Y = 0.0F;
 };
 
 struct Nsmb2LocalizedUiStrings {
@@ -132,10 +137,11 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kStarCoinTargetCenterY = 40.5F;
     static constexpr float kStarCoinScale = 0.56F;
 
-    // Silky-smooth Bottom-Right Reserve Item Medallion synced 1:1 with LowerHudRegions 3 & 4!
-    // WideSide = +1.0F, centered at (368.0, 207.0) in 400x240 logical coords.
-    static constexpr float kReserveTargetX = 368.0F;
-    static constexpr float kReserveTargetY = 207.0F;
+    // Silky-smooth Bottom-Left Reserve Item Medallion synced 1:1 with LowerHudRegions 3 & 4!
+    // WideSide = -1.0F, centered at (32.0, 202.0) in 400x240 logical coords (clear of
+    // bottom-left FPS pill at both 720p and 1080p, matching SM3DL HUD placement).
+    static constexpr float kReserveTargetX = 32.0F;
+    static constexpr float kReserveTargetY = 202.0F;
     static constexpr float kReserveRingDiameterUpper = 34.0F;
 
     // Exact StockIcon_00 lower-screen touch centers (player-driven Minus (-) hold).
@@ -146,11 +152,13 @@ class Nsmb2NsmbudOverlay {
 
     // World Map overview crop strictly inside CourseSelect_00 P_MapBace's bevel
     // crease [20.5..299.5, 9.5..80.5] so zero outer white canvas corners leak.
+    // Centered cleanly at bottom-middle (0.145H -> ~410x104 at 720p) so BOTH
+    // bottom-left Star Coins/FPS and bottom-right Total Coins stay unobstructed!
     static constexpr float kWorldMapSrcLeft = 20.5F;
     static constexpr float kWorldMapSrcTop = 9.5F;
     static constexpr float kWorldMapSrcRight = 299.5F;
     static constexpr float kWorldMapSrcBottom = 80.5F;
-    static constexpr float kWorldMapHeightFrac = 0.162F;
+    static constexpr float kWorldMapHeightFrac = 0.145F;
 
     // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00
     // ([16.02..303.98, 15.51..218.49]) so zero darkened PlaySceneInfoMeter or
@@ -181,8 +189,8 @@ class Nsmb2NsmbudOverlay {
         };
     }
 
-    // Bottom-right WideSide = +1.0F Reserve Item medallion bounding square matching
-    // CtrUpperScreenViewportFor's exact right-edge anchor formula.
+    // Bottom-left WideSide = -1.0F Reserve Item medallion bounding square matching
+    // CtrUpperScreenViewportFor's exact left-edge anchor formula.
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeReserveBoxRect(
         float canvasWidth, float canvasHeight) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
@@ -190,7 +198,7 @@ class Nsmb2NsmbudOverlay {
         }
         const float scale = canvasHeight / 240.0F;
         const float diam = kReserveRingDiameterUpper * scale;
-        const float cx = canvasWidth - (400.0F - kReserveTargetX) * scale;
+        const float cx = kReserveTargetX * scale;
         const float cy = kReserveTargetY * scale;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
@@ -206,13 +214,51 @@ class Nsmb2NsmbudOverlay {
         const float aspect = (kWorldMapSrcRight - kWorldMapSrcLeft) /
                              (kWorldMapSrcBottom - kWorldMapSrcTop);
         const float mapW = mapH * aspect;
-        const float marginX = 36.0F * s;
-        const float marginY = 30.0F * s;
-        const float mapX = canvasWidth - marginX - mapW;
+        const float marginY = 24.0F * s;
+        const float mapX = (canvasWidth - mapW) * 0.5F;
         const float mapY = canvasHeight - marginY - mapH;
         out.OuterCard = {mapX, mapY, mapW, mapH};
         out.MapScreenRect = {mapX, mapY, mapW, mapH};
         return out;
+    }
+
+    // Compact (-) Switch badge docked cleanly straddling the World Map strip's
+    // top-right corner frame (matching rim-docked badge polish, never floating).
+    [[nodiscard]] static constexpr Nsmb2Point ComputeWorldMapMinusBadgeCenter(
+        const StarboardCtr::TitleOverlayRect& mapRect, float canvasHeight) noexcept {
+        if (!mapRect.Valid() || canvasHeight <= 0.0F) {
+            return {};
+        }
+        const float s = canvasHeight / 720.0F;
+        return {mapRect.X + mapRect.W - 6.0F * s, mapRect.Y + 6.0F * s};
+    }
+
+    // Combines upper-screen GPU fade alpha with guest WipeMgr::sTop/sBottom
+    // normalized fader progress so TitleFade tracks fade-in and fade-out
+    // smoothly even when UpperFadeAlpha alone is unavailable or lagging.
+    [[nodiscard]] static constexpr float EffectiveTitleFadeAlpha(
+        const StarboardCtr::TitleOverlayInput& input,
+        const Nsmb2UiGuestSnapshot& snap) noexcept {
+        float a = input.UpperFadeAlpha;
+        if (snap.Valid) {
+            if (snap.TopWipeClosed || snap.BottomWipeClosed) {
+                a = 1.0F;
+            } else {
+                if (snap.TopWipeAlpha > a) {
+                    a = snap.TopWipeAlpha;
+                }
+                if (snap.BottomWipeAlpha > a) {
+                    a = snap.BottomWipeAlpha;
+                }
+            }
+        }
+        if (a < 0.0F) {
+            return 0.0F;
+        }
+        if (a > 1.0F) {
+            return 1.0F;
+        }
+        return a;
     }
 
     // Full real 3DS CourseSelect_00 (320x240) rect shown when pressing Minus (-) on World Map.
@@ -338,21 +384,43 @@ class Nsmb2NsmbudOverlay {
                 return Nsmb2OverlayMode::CutsceneClean;
             }
 
+            // Cold-boot StartUp (save-data / SpotPass CommonWindowA dialogs):
+            // Suppress AutoModal during Opening/Closing/Hidden/wipes so Rule 5
+            // can NEVER flash a 1-frame 0.42H bottom screen on boot entry or exit;
+            // allow AutoModal Rule 2 (0.56H centered dialog) once CommonWindowA is Active.
+            if (snap.Scene == Nsmb2SceneId::StartUp) {
+                const float fadeAlpha = EffectiveTitleFadeAlpha(input, snap);
+                const bool dialogSteady =
+                    snap.CommonWindowState == Nsmb2PanelLifecycle::Active ||
+                    snap.CommonWindowState == Nsmb2PanelLifecycle::SubState;
+                if (dialogSteady && !snap.TopWipeClosed && !snap.BottomWipeClosed &&
+                    fadeAlpha < 0.85F) {
+                    return Nsmb2OverlayMode::None;
+                }
+                return Nsmb2OverlayMode::CutsceneClean;
+            }
+
             // Title Screen:
-            //   - Peach's Castle attract cutscene (mTitleDemoState != 0): keep bottom
-            //     menu 100% hidden until player returns to the Title screen!
-            //   - Fully black fade (UpperFadeAlpha >= 0.95F or closed wipe) or initial
-            //     Title logo entrance (Opening): suppress AutoModal cleanly.
-            //   - Mid-fade (0.01F < UpperFadeAlpha < 0.95F): keep AutoModal alive and
-            //     smoothly fade in lockstep via TitleFade instead of abruptly vanishing!
+            //   - Attract cutscene states (OpeningDemoMgr + 0x6579):
+            //       0 = Normal Title Menu
+            //       1 = 45-frame fade-out from Title Menu into attract cutscene
+            //           (keep menu visible & fading smoothly via TitleFade until black!)
+            //       2..5 = Attract cutscene black / playing / fading back to Title
+            //              (keep bottom menu 100% hidden so it never pops back!)
+            //   - Smooth fade-in and fade-out use EffectiveTitleFadeAlpha (max of
+            //     UpperFadeAlpha and live WipeMgr fader alpha) without cutting early
+            //     on PlayerSelectState == Opening.
             if (snap.Scene == Nsmb2SceneId::TitleMenu) {
-                if (snap.TitleAttractDemoActive ||
+                const float fadeAlpha = EffectiveTitleFadeAlpha(input, snap);
+                const bool inAttractCutscene =
+                    (snap.TitleAttractDemoState >= 2U) ||
+                    (snap.TitleAttractDemoActive && snap.TitleAttractDemoState == 0U);
+                if (inAttractCutscene ||
                     snap.TopWipeClosed || snap.BottomWipeClosed ||
-                    input.UpperFadeAlpha >= 0.95F ||
-                    snap.PlayerSelectState == Nsmb2PanelLifecycle::Opening) {
+                    fadeAlpha >= 0.95F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
-                if (input.UpperFadeAlpha > 0.01F) {
+                if (fadeAlpha > 0.01F || snap.TitleAttractDemoState == 1U) {
                     return Nsmb2OverlayMode::TitleFade;
                 }
                 return Nsmb2OverlayMode::None;
@@ -417,6 +485,12 @@ class Nsmb2NsmbudOverlay {
                     (courseActiveSeen || snap.CourseStarCoinsValid)) {
                     return Nsmb2OverlayMode::CourseHud;
                 }
+                if (input.LowerScreenShown || input.DialogVisible) {
+                    return Nsmb2OverlayMode::None;
+                }
+                // Belt-and-suspenders: default to CutsceneClean during in-course
+                // transitions so SuppressAutoModal + HideHud stay armed!
+                return Nsmb2OverlayMode::CutsceneClean;
             }
             return Nsmb2OverlayMode::None;
         }
@@ -471,6 +545,8 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] const std::array<bool, 3>& LiveStarCoins() const noexcept { return mLiveCollected; }
     [[nodiscard]] const std::array<bool, 3>& SavedStarCoins() const noexcept { return mSavedCollected; }
     [[nodiscard]] float TitleFadeAlpha() const noexcept { return mTitleFadeAlpha; }
+    [[nodiscard]] bool TitleInputSwallowLatched() const noexcept { return mTitleInputSwallowLatch; }
+    [[nodiscard]] bool HasActiveReserveItemForTest() const noexcept { return HasActiveReserveItem(); }
     [[nodiscard]] uint8_t FullWorldMapCursor() const noexcept { return mWorldMapCursor; }
     void SetLanguageOverrideForTest(std::string_view lang) noexcept { mLangOverride = lang; }
     void DisableAssetLoadForTest(bool disable) noexcept { mSkipAssetLoadForTest = disable; }
@@ -530,8 +606,9 @@ class Nsmb2NsmbudOverlay {
         if (!mSnap.Valid || !mSnap.ReserveItemValid) {
             return true; // Assume occupied when unreadable so we never dim a live PICA sprite.
         }
-        const uint8_t item = mIs2PCourse ? mSnap.ReserveItemP2 : mSnap.ReserveItemP1;
-        return item != Nsmb2UiOffsets::kReserveItemNone;
+        // Host 3DS lower screen StockIcon_00 always renders P1's reserve item slot
+        // (even in 2P co-op), so check ReserveItemP1 unconditionally.
+        return mSnap.ReserveItemP1 != Nsmb2UiOffsets::kReserveItemNone;
     }
 
     Nsmb2OverlayMode mMode = Nsmb2OverlayMode::None;
@@ -549,6 +626,9 @@ class Nsmb2NsmbudOverlay {
     std::array<bool, 3> mSavedCollected = {false, false, false};
     std::array<bool, 3> mProbeStarCoinSeen = {false, false, false};
     float mTitleFadeAlpha = 0.0F;
+    bool mTitleInputSwallowLatch = false;
+    bool mPrevTitleAttractActive = false;
+    Nsmb2SceneId mPrevSnapScene = Nsmb2SceneId::Unknown;
     bool mFullWorldMapOpen = false;
     uint8_t mWorldMapCursor = 0U;
     bool mCoopActiveForDisplay = false;
