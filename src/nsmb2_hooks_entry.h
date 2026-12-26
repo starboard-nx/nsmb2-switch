@@ -102,19 +102,21 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
-// Neutral mild CAS + Tegra X1 hardware MSAA (4x docked / 2x handheld via
-// DefaultDeko3dMsaa = 1, which auto-disables FXAA on MSAA targets while keeping
-// fxaa=1 as a fallback if MSAA is disabled) + 8x anisotropy matches 4K
-// silhouette clarity with zero 2D HUD blur, zero tile blur, and authentic
-// NSMB2 palette (no bloom haze, no depth crease AO).
-inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.20\n";
+// Neutral zero-CAS + Chroma-Aware Edge-Only Silhouette AA (edgeaa=1.0,
+// subpix=0.0) paired with Tegra X1 hardware MSAA (4x docked / 2x handheld via
+// DefaultDeko3dMsaa = 1, which auto-disables full FXAA on MSAA targets while
+// keeping fxaa=1 as a fallback if MSAA is disabled) + 8x anisotropy delivers
+// razor-clean silhouettes without CAS edge ringing, 2D HUD blur, or tile blur,
+// while preserving the authentic NSMB2 palette (no bloom haze, no depth AO).
+inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 edgeaa=1.0\n";
 
-// One-time safe migration of Switch SD graphics defaults (.nsmb2_v3_1080p):
-// upgrades v2 default fxaa=0 to edge-gated 3D-only fxaa=1, seeds missing
-// post_tune ("look=neutral cas=0.20") / deko3d_aniso (8) / post_grade (1) /
-// post_ao (0) / post_bloom (0) while preserving explicit user edits, and on
-// pre-v2 SD cards removes stale gl_texture_budget_mb <= 256 MiB caps so HD
-// texture packs inherit Starboard's full residency budget.
+// One-time safe migration of Switch SD graphics defaults (.nsmb2_v4_msaa_edgeaa):
+// upgrades v3 default post_tune ("look=neutral cas=0.20") to zero-CAS edge-only
+// silhouette AA ("look=neutral cas=0.0 edgeaa=1.0"), upgrades pre-v3 default
+// fxaa=0 to edge-gated 3D-only fallback fxaa=1, seeds missing deko3d_aniso (8)
+// / post_grade (1) / post_ao (0) / post_bloom (0) while preserving explicit
+// user edits, and on pre-v2 SD cards removes stale gl_texture_budget_mb <= 256
+// MiB caps so HD texture packs inherit Starboard's full residency budget.
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 

@@ -46,7 +46,7 @@
     "post_ao": "0\n",
     "post_bloom": "0\n",
     "post_grade": "1\n",
-    "post_tune": "look=neutral cas=0.20\n",
+    "post_tune": "look=neutral cas=0.0 edgeaa=1.0\n",
     "renderer": "deko3d\n",
     "resolution_scale": "3\n",
     "resolution_scale_docked": "4.5\n",

@@ -1254,8 +1254,9 @@ inline void RegisterTitleHooks() noexcept {
     h.UpscaleUnmipmappedWorldTextures = true;
     h.GpuScaleForceWorldTextures = true;
     // Enable Tegra X1 GM20B hardware MSAA (auto: 4x docked / 2x handheld) on
-    // primary top-screen 3D render targets. Automatically skips FXAA blur on
-    // MSAA targets while keeping neutral CAS sharpening and 1x post-resolve HUD.
+    // primary top-screen 3D render targets. Automatically skips full FXAA blur
+    // on MSAA targets while activating zero-CAS Edge-Only Silhouette AA
+    // (edgeaa=1.0, subpix=0.0) and crisp 1x post-resolve HUD.
     h.DefaultDeko3dMsaa = 1U;
     h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;
     h.DefaultTriggersAsShoulders = false;

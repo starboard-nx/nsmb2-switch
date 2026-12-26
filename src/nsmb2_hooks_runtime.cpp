@@ -812,15 +812,18 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
     if (configDir == nullptr || configDir[0] == '\0') {
         return false;
     }
-    // One-time safe migration for existing Switch SD cards upgrading from v1/v2
-    // defaults to v3 4K-parity defaults (edge-gated 3D-only FXAA + mild neutral
-    // CAS sharpening + 8x aniso + crisp grade without bloom or depth AO).
-    // Preserves explicit user customizations (non-empty post_tune, deko3d_aniso,
-    // post_grade, post_ao, post_bloom, any post-v2 gl_texture_budget_mb, and any
-    // pre-v2 >256 MiB budget) and writes .nsmb2_v3_1080p so subsequent user
-    // changes in Settings are always respected.
+    // One-time safe migration for existing Switch SD cards upgrading from
+    // v1/v2/v3 defaults to v4 MSAA + Edge-Only AA defaults (hardware MSAA +
+    // zero-CAS edge-only silhouette AA edgeaa=1.0 + 3D-only FXAA fallback +
+    // 8x aniso + crisp grade without bloom or depth AO).
+    // Upgrades the exact v3 default post_tune ("look=neutral cas=0.20") while
+    // preserving explicit user customizations (custom post_tune, post-v3 fxaa,
+    // deko3d_aniso, post_grade, post_ao, post_bloom, any post-v2
+    // gl_texture_budget_mb, and any pre-v2 >256 MiB budget) and writes
+    // .nsmb2_v4_msaa_edgeaa so subsequent user changes in Settings are always
+    // respected.
     const std::string dir(configDir);
-    const std::string markerPath = dir + "/.nsmb2_v3_1080p";
+    const std::string markerPath = dir + "/.nsmb2_v4_msaa_edgeaa";
     struct stat markerSt {};
     if (stat(markerPath.c_str(), &markerSt) == 0) {
         return false;
@@ -828,6 +831,9 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
     const std::string v2MarkerPath = dir + "/.nsmb2_v2_1080p";
     struct stat v2MarkerSt {};
     const bool hasV2Marker = (stat(v2MarkerPath.c_str(), &v2MarkerSt) == 0);
+    const std::string v3MarkerPath = dir + "/.nsmb2_v3_1080p";
+    struct stat v3MarkerSt {};
+    const bool hasV3Marker = (stat(v3MarkerPath.c_str(), &v3MarkerSt) == 0);
     const auto readTrimmed = [](const std::string& path, std::string& out) noexcept -> bool {
         std::ifstream f(path, std::ios::in | std::ios::binary);
         if (!f.good()) {
@@ -858,12 +864,12 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
 
     std::string cur;
     const std::string fxaaPath = dir + "/fxaa";
-    if (!readTrimmed(fxaaPath, cur) || cur.empty() || cur == "0") {
+    if (!readTrimmed(fxaaPath, cur) || cur.empty() || (!hasV3Marker && cur == "0")) {
         writeAtomic(fxaaPath, "1\n");
     }
 
     const std::string postTunePath = dir + "/post_tune";
-    if (!readTrimmed(postTunePath, cur) || cur.empty()) {
+    if (!readTrimmed(postTunePath, cur) || cur.empty() || cur == "look=neutral cas=0.20") {
         writeAtomic(postTunePath, kNsmb2DefaultPostTune);
     }
 
@@ -887,7 +893,7 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         writeAtomic(postBloomPath, "0\n");
     }
 
-    if (!hasV2Marker) {
+    if (!hasV2Marker && !hasV3Marker) {
         const std::string budgetPath = dir + "/gl_texture_budget_mb";
         if (readTrimmed(budgetPath, cur)) {
             uint64_t megabytes = 0U;
