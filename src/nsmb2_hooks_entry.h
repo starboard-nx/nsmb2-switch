@@ -102,9 +102,17 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
-// One-time safe migration of stale Switch SD graphics defaults (.nsmb2_v2_1080p):
-// disables legacy FXAA blur (fxaa=1 -> 0) and removes stale gl_texture_budget_mb
-// files <= 256 MiB so HD texture packs inherit Starboard's full residency budget.
+// Neutral mild CAS + edge-gated 3D-only FXAA + 8x anisotropy matches 4K
+// silhouette clarity with zero 2D HUD blur, zero tile blur, and authentic
+// NSMB2 palette (no bloom haze, no depth crease AO).
+inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.20\n";
+
+// One-time safe migration of Switch SD graphics defaults (.nsmb2_v3_1080p):
+// upgrades v2 default fxaa=0 to edge-gated 3D-only fxaa=1, seeds missing
+// post_tune ("look=neutral cas=0.20") / deko3d_aniso (8) / post_grade (1) /
+// post_ao (0) / post_bloom (0) while preserving explicit user edits, and on
+// pre-v2 SD cards removes stale gl_texture_budget_mb <= 256 MiB caps so HD
+// texture packs inherit Starboard's full residency budget.
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 

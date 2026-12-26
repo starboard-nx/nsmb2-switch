@@ -785,16 +785,22 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
     if (configDir == nullptr || configDir[0] == '\0') {
         return false;
     }
-    // One-time safe migration for existing Switch SD cards upgrading from prior
-    // defaults (fxaa=1 blur over 2D sprites/tiles and stale <=256 MiB texture
-    // budget caps). Preserves custom >256 MiB budgets and writes a marker so
-    // subsequent user changes in Settings are always respected.
+    // One-time safe migration for existing Switch SD cards upgrading from v1/v2
+    // defaults to v3 4K-parity defaults (edge-gated 3D-only FXAA + mild neutral
+    // CAS sharpening + 8x aniso + crisp grade without bloom or depth AO).
+    // Preserves explicit user customizations (non-empty post_tune, deko3d_aniso,
+    // post_grade, post_ao, post_bloom, any post-v2 gl_texture_budget_mb, and any
+    // pre-v2 >256 MiB budget) and writes .nsmb2_v3_1080p so subsequent user
+    // changes in Settings are always respected.
     const std::string dir(configDir);
-    const std::string markerPath = dir + "/.nsmb2_v2_1080p";
+    const std::string markerPath = dir + "/.nsmb2_v3_1080p";
     struct stat markerSt {};
     if (stat(markerPath.c_str(), &markerSt) == 0) {
         return false;
     }
+    const std::string v2MarkerPath = dir + "/.nsmb2_v2_1080p";
+    struct stat v2MarkerSt {};
+    const bool hasV2Marker = (stat(v2MarkerPath.c_str(), &v2MarkerSt) == 0);
     const auto readTrimmed = [](const std::string& path, std::string& out) noexcept -> bool {
         std::ifstream f(path, std::ios::in | std::ios::binary);
         if (!f.good()) {
@@ -825,21 +831,48 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
 
     std::string cur;
     const std::string fxaaPath = dir + "/fxaa";
-    if (!readTrimmed(fxaaPath, cur) || cur.empty() || cur == "1") {
-        writeAtomic(fxaaPath, "0\n");
+    if (!readTrimmed(fxaaPath, cur) || cur.empty() || cur == "0") {
+        writeAtomic(fxaaPath, "1\n");
     }
 
-    const std::string budgetPath = dir + "/gl_texture_budget_mb";
-    if (readTrimmed(budgetPath, cur)) {
-        uint64_t megabytes = 0U;
-        size_t digits = 0U;
-        while (digits < cur.size() && cur[digits] >= '0' && cur[digits] <= '9' &&
-               digits < 5U) {
-            megabytes = megabytes * 10U + static_cast<uint64_t>(cur[digits] - '0');
-            ++digits;
-        }
-        if (digits > 0U && megabytes <= 256U) {
-            (void)std::remove(budgetPath.c_str());
+    const std::string postTunePath = dir + "/post_tune";
+    if (!readTrimmed(postTunePath, cur) || cur.empty()) {
+        writeAtomic(postTunePath, kNsmb2DefaultPostTune);
+    }
+
+    const std::string anisoPath = dir + "/deko3d_aniso";
+    if (!readTrimmed(anisoPath, cur) || cur.empty()) {
+        writeAtomic(anisoPath, "8\n");
+    }
+
+    const std::string postGradePath = dir + "/post_grade";
+    if (!readTrimmed(postGradePath, cur) || cur.empty()) {
+        writeAtomic(postGradePath, "1\n");
+    }
+
+    const std::string postAoPath = dir + "/post_ao";
+    if (!readTrimmed(postAoPath, cur) || cur.empty()) {
+        writeAtomic(postAoPath, "0\n");
+    }
+
+    const std::string postBloomPath = dir + "/post_bloom";
+    if (!readTrimmed(postBloomPath, cur) || cur.empty()) {
+        writeAtomic(postBloomPath, "0\n");
+    }
+
+    if (!hasV2Marker) {
+        const std::string budgetPath = dir + "/gl_texture_budget_mb";
+        if (readTrimmed(budgetPath, cur)) {
+            uint64_t megabytes = 0U;
+            size_t digits = 0U;
+            while (digits < cur.size() && cur[digits] >= '0' && cur[digits] <= '9' &&
+                   digits < 5U) {
+                megabytes = megabytes * 10U + static_cast<uint64_t>(cur[digits] - '0');
+                ++digits;
+            }
+            if (digits > 0U && digits == cur.size() && megabytes <= 256U) {
+                (void)std::remove(budgetPath.c_str());
+            }
         }
     }
 

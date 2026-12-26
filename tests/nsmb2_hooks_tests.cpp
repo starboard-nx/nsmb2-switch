@@ -1,3 +1,4 @@
+#include "fast/backends/gfx_deko3d_pica_pipeline.h"
 #include "nsmb2_build_signatures.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_runtime_hooks.h"
@@ -7,6 +8,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -237,10 +239,33 @@ void TestIdentityAndHooks() {
             "NSMB2 must opt in to Maxwell GPU 2x ScaleForce world & dynamic-atlas upscaling");
     Require(hooks.InstallGraphicsDefaults != nullptr,
             "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
-    Require(hooks.DefaultConfigFiles.size() == 1U &&
-                hooks.DefaultConfigFiles[0].Filename == "fxaa" &&
-                hooks.DefaultConfigFiles[0].Contents == "0\n",
-            "NSMB2 DefaultConfigFiles must seed fxaa=0 and must NOT hardcode gl_texture_budget_mb");
+    Require(hooks.DefaultConfigFiles.size() == 6U,
+            "NSMB2 DefaultConfigFiles must seed all 6 v3 graphics defaults");
+    const auto findDefaultConfig = [&](std::string_view name) -> std::optional<std::string_view> {
+        for (const auto& entry : hooks.DefaultConfigFiles) {
+            if (entry.Filename == name) {
+                return entry.Contents;
+            }
+        }
+        return std::nullopt;
+    };
+    Require(findDefaultConfig("post_tune") == std::optional<std::string_view>("look=neutral cas=0.20\n") &&
+                findDefaultConfig("fxaa") == std::optional<std::string_view>("1\n") &&
+                findDefaultConfig("deko3d_aniso") == std::optional<std::string_view>("8\n") &&
+                findDefaultConfig("post_grade") == std::optional<std::string_view>("1\n") &&
+                findDefaultConfig("post_ao") == std::optional<std::string_view>("0\n") &&
+                findDefaultConfig("post_bloom") == std::optional<std::string_view>("0\n") &&
+                !findDefaultConfig("gl_texture_budget_mb").has_value(),
+            "NSMB2 DefaultConfigFiles must seed v3 fxaa=1, neutral cas=0.20 post_tune, aniso=8, crisp grade, and must NOT hardcode gl_texture_budget_mb");
+    const Fast::Deko3d::PicaPostTuning parsedTune =
+        Fast::Deko3d::ParsePicaPostTuning(kNsmb2DefaultPostTune);
+    Require(std::fabs(parsedTune.Exposure - 1.0F) < 1e-5F &&
+                std::fabs(parsedTune.Gamma - 1.0F) < 1e-5F &&
+                std::fabs(parsedTune.Saturation - 0.0F) < 1e-5F &&
+                std::fabs(parsedTune.LightroomStrength - 0.0F) < 1e-5F &&
+                std::fabs(parsedTune.Lift - 1.0F) < 1e-5F &&
+                std::fabs(parsedTune.SharpenStrength - 0.20F) < 1e-5F,
+            "kNsmb2DefaultPostTune must parse to neutral look with cas=0.20 sharpening");
     Require(hooks.DspHaptics.size() == 97U,
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
     Require(hooks.DspMusicWaveHashes.size() == 2U,
@@ -1184,9 +1209,9 @@ void TestTitleLogoScaleHook() {
 }
 
 void TestGraphicsDefaultsAndMigration() {
-    char tmpl[] = "/tmp/nsmb2_v2_mig_XXXXXX";
+    char tmpl[] = "/tmp/nsmb2_v3_mig_XXXXXX";
     const char* root = mkdtemp(tmpl);
-    Require(root != nullptr, "mkdtemp for NSMB2 v2 migration test");
+    Require(root != nullptr, "mkdtemp for NSMB2 v3 migration test");
     if (root == nullptr) {
         return;
     }
@@ -1199,62 +1224,140 @@ void TestGraphicsDefaultsAndMigration() {
         std::ifstream f(p, std::ios::binary);
         return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     };
+    const auto clearDir = [&](const std::filesystem::path& p) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(p, ec)) {
+            std::filesystem::remove_all(entry.path(), ec);
+        }
+    };
 
-    // 1. Legacy Switch SD config (fxaa=1 + stale gl_texture_budget_mb=256):
-    //    migration upgrades fxaa -> 0, removes stale budget cap, writes .nsmb2_v2_1080p.
+    // 1. Existing v2 Switch SD config (.nsmb2_v2_1080p + fxaa=0, no post_tune/aniso):
+    //    migration upgrades fxaa 0->1, seeds post_tune="look=neutral cas=0.20\n"
+    //    and deko3d_aniso="8\n", preserves v2 grade flags and marker, writes .nsmb2_v3_1080p.
+    writeFile(dir / ".nsmb2_v2_1080p", "1\n");
+    writeFile(dir / "fxaa", "0\n");
+    writeFile(dir / "post_grade", "1\n");
+    writeFile(dir / "post_ao", "0\n");
+    writeFile(dir / "post_bloom", "0\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "v2->v3 migration must run when .nsmb2_v3_1080p marker is absent");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
+                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "post_grade") == "1\n" &&
+                readFile(dir / "post_ao") == "0\n" &&
+                readFile(dir / "post_bloom") == "0\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v2_1080p") &&
+                std::filesystem::exists(dir / ".nsmb2_v3_1080p"),
+            "v3 migration must upgrade v2 fxaa=0->1, seed neutral cas=0.20 post_tune and 8x aniso, and write v3 marker");
+
+    // 2. Idempotency: user disabling fxaa=0 or editing post_tune/aniso/budget AFTER v3
+    //    migration must survive subsequent boots untouched.
+    writeFile(dir / "fxaa", "0\n");
+    writeFile(dir / "post_tune", "look=neutral cas=0.0\n");
+    writeFile(dir / "deko3d_aniso", "0\n");
+    writeFile(dir / "gl_texture_budget_mb", "192\n");
+    Require(!Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "subsequent boot with .nsmb2_v3_1080p marker must be a no-op");
+    Require(readFile(dir / "fxaa") == "0\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.0\n" &&
+                readFile(dir / "deko3d_aniso") == "0\n" &&
+                readFile(dir / "gl_texture_budget_mb") == "192\n",
+            "v3 marker must prevent re-migrating explicit user edits after migration");
+
+    // 3. Existing v2 SD config WITH explicit user customizations away from v2 defaults:
+    //    must preserve custom post_tune, deko3d_aniso, post_grade, post_ao, post_bloom,
+    //    and post-v2 gl_texture_budget_mb while upgrading v2-default fxaa=0->1.
+    clearDir(dir);
+    writeFile(dir / ".nsmb2_v2_1080p", "1\n");
+    writeFile(dir / "fxaa", "0\n");
+    writeFile(dir / "post_tune", "look=cinematic cas=0.45\n");
+    writeFile(dir / "deko3d_aniso", "4\n");
+    writeFile(dir / "post_grade", "0\n");
+    writeFile(dir / "post_ao", "1\n");
+    writeFile(dir / "post_bloom", "1\n");
+    writeFile(dir / "gl_texture_budget_mb", "192\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "v2 dir with custom user overrides must still run one-time v3 migration");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "post_grade") == "0\n" &&
+                readFile(dir / "post_ao") == "1\n" &&
+                readFile(dir / "post_bloom") == "1\n" &&
+                readFile(dir / "gl_texture_budget_mb") == "192\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v3_1080p"),
+            "v3 migration must preserve all explicit user overrides away from v2 defaults");
+
+    // 4. Direct pre-v2 (v1) SD upgrade (no .nsmb2_v2_1080p, fxaa=1, stale budget=256):
+    //    must keep fxaa=1, remove stale <=256 MiB budget, seed v3 defaults, write marker.
+    clearDir(dir);
     writeFile(dir / "fxaa", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "256\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "first v2 migration must run when .nsmb2_v2_1080p marker is absent");
-    Require(readFile(dir / "fxaa") == "0\n" &&
-                !std::filesystem::exists(dir / "gl_texture_budget_mb") &&
-                std::filesystem::exists(dir / ".nsmb2_v2_1080p"),
-            "v2 migration must upgrade fxaa=1->0, remove stale gl_texture_budget_mb=256, and write marker");
-
-    // 2. Idempotency: user re-enabling fxaa=1 or setting custom budget AFTER migration
-    //    must survive subsequent boots untouched.
-    writeFile(dir / "fxaa", "1\n");
-    writeFile(dir / "gl_texture_budget_mb", "192\n");
-    Require(!Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "subsequent boot with .nsmb2_v2_1080p marker must be a no-op");
+            "pre-v2 dir without markers must run v3 migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "gl_texture_budget_mb") == "192\n",
-            "v2 marker must prevent re-migrating user edits after migration");
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
+                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "post_grade") == "1\n" &&
+                readFile(dir / "post_ao") == "0\n" &&
+                readFile(dir / "post_bloom") == "0\n" &&
+                !std::filesystem::exists(dir / "gl_texture_budget_mb") &&
+                std::filesystem::exists(dir / ".nsmb2_v3_1080p"),
+            "v1->v3 migration must clear stale gl_texture_budget_mb=256 and seed v3 defaults");
 
-    // 3. Pre-migration SD with custom higher budget (512 MiB) & missing fxaa:
-    //    must seed fxaa=0 while preserving gl_texture_budget_mb=512.
-    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
-    std::filesystem::remove(dir / "fxaa");
+    // 5. Direct pre-v2 SD with custom higher budget (512 MiB & 1024 MiB) & missing fxaa:
+    //    must seed fxaa=1 and v3 defaults while preserving custom >256 MiB budget.
+    clearDir(dir);
     writeFile(dir / "gl_texture_budget_mb", "512\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "pre-migration dir without marker must run migration");
-    Require(readFile(dir / "fxaa") == "0\n" &&
+            "pre-v2 dir with custom 512 MiB budget must run migration");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "512\n",
-            "v2 migration must seed missing fxaa=0 and preserve custom 512 MiB budget");
+            "v3 migration must seed missing fxaa=1/post_tune and preserve custom 512 MiB budget");
 
-    // 4. Pre-migration SD with custom higher budget (1024 MiB) & fxaa=1:
-    //    must upgrade fxaa=1->0 while preserving gl_texture_budget_mb=1024.
-    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
-    writeFile(dir / "fxaa", "1\n");
+    clearDir(dir);
+    writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "gl_texture_budget_mb", "1024\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "pre-migration dir with custom 1024 MiB budget must run migration");
-    Require(readFile(dir / "fxaa") == "0\n" &&
+            "pre-v2 dir with custom 1024 MiB budget must run migration");
+    Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "1024\n",
-            "v2 migration must preserve custom 1024 MiB budget");
+            "v3 migration must preserve custom 1024 MiB budget");
 
-    // 5. Pre-migration SD with stale lower budget (128 MiB) & empty fxaa file:
-    //    must remove stale <=256 MiB budget and set fxaa=0.
-    std::filesystem::remove(dir / ".nsmb2_v2_1080p");
+    // 6. Direct pre-v2 SD with stale lower budget (128 MiB) & empty fxaa / whitespace post_tune:
+    //    must remove stale <=256 MiB budget and normalize empty/whitespace files.
+    clearDir(dir);
     writeFile(dir / "fxaa", "");
+    writeFile(dir / "post_tune", "  \n");
     writeFile(dir / "gl_texture_budget_mb", " 128 \n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "pre-migration dir with stale 128 MiB budget must run migration");
-    Require(readFile(dir / "fxaa") == "0\n" &&
+            "pre-v2 dir with stale 128 MiB budget must run migration");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
                 !std::filesystem::exists(dir / "gl_texture_budget_mb"),
-            "v2 migration must clear stale <=256 MiB budget and normalize empty fxaa to 0");
+            "v3 migration must clear stale <=256 MiB budget and normalize empty fxaa/post_tune");
 
-    // 6. Null / empty dir path safety.
+    // 7. Full Switch boot order (SeedMissingConfigFiles followed by migration) on a v2 card:
+    //    SeedMissingConfigFiles seeds missing post_tune/aniso, then migration upgrades fxaa 0->1.
+    clearDir(dir);
+    writeFile(dir / ".nsmb2_v2_1080p", "1\n");
+    writeFile(dir / "fxaa", "0\n");
+    writeFile(dir / "post_grade", "1\n");
+    writeFile(dir / "post_ao", "0\n");
+    writeFile(dir / "post_bloom", "0\n");
+    const auto seedRes = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
+    Require(seedRes.Written == 2U && readFile(dir / "fxaa") == "0\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
+                readFile(dir / "deko3d_aniso") == "8\n",
+            "SeedMissingConfigFiles must only seed missing post_tune and deko3d_aniso on a v2 SD card");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root) && readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v3_1080p"),
+            "full Switch boot order must leave a v2 SD card cleanly upgraded to v3 defaults");
+
+    // 8. Null / empty dir path safety.
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(nullptr) &&
                 !Nsmb2MigrateGraphicsDefaultsInDir(""),
             "null or empty configDir must safely return false");
