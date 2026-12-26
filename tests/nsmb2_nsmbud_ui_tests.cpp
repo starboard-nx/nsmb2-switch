@@ -627,12 +627,13 @@ void TestOverlayModesAndRendering() {
                                   Nsmb2PanelLifecycle::Closing}) {
                 suSnap.CommonWindowState = st;
                 const auto suRes = ov.HandleInput(in, suSnap);
-                Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && suRes.SuppressAutoModal,
-                        "StartUp Hidden/Opening/Closing must suppress AutoModal to prevent 1-frame 0.42H flash");
+                Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && suRes.SuppressAutoModal &&
+                            ov.Visible(),
+                        "StartUp Hidden/Opening/Closing must suppress AutoModal and paint solid black backdrop");
             }
             suSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
             const auto suActRes = ov.HandleInput(in, suSnap);
-            Require(ov.Mode() == Nsmb2OverlayMode::None && !suActRes.SuppressAutoModal,
+            Require(ov.Mode() == Nsmb2OverlayMode::None && !suActRes.SuppressAutoModal && !ov.Visible(),
                     "StartUp Active CommonWindowA dialog must render cleanly via AutoModal Rule 2 (0.56H)");
         }
 
@@ -687,8 +688,19 @@ void TestOverlayModesAndRendering() {
             const auto attractRes = ov.HandleInput(skipIn, attractSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && attractRes.SuppressAutoModal &&
                         !ov.Visible() &&
-                        (attractRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) == 0U,
-                    "Attract cutscene playback (state 3) must hide menu AND allow skip button A through");
+                        (attractRes.SwallowButtons & StarboardCtr::TitleOverlayButton::A) != 0U &&
+                        attractRes.SwallowSticks && attractRes.SwallowPointer &&
+                        ov.ConsumeTitleAttractSkipRequested() && ov.TitleInputSwallowLatched(),
+                    "Attract cutscene playback (state 3) must swallow A (preventing Solo Play bleed) and request direct guest skip");
+            Require(TryTriggerNsmb2TitleAttractSkip(attractMem, a),
+                    "TryTriggerNsmb2TitleAttractSkip must transition OpeningDemoMgr from state 3 -> state 4 with timer < 0");
+            uint8_t skippedState = 0U;
+            uint32_t skippedTimer = 0U;
+            Require(attractMem.Read8(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, &skippedState) &&
+                        skippedState == 4U &&
+                        attractMem.Read32(kDemoMgr + Nsmb2UiOffsets::kOpeningDemoTitleTimerOff, &skippedTimer) &&
+                        skippedTimer == 0xFFFFFFFFU,
+                    "TryTriggerNsmb2TitleAttractSkip must write titleState=4 and titleTimer=0xFFFFFFFF");
 
             // Cutscene-skip input bleed latch: when state transitions 3 -> 5 -> 0 while A is
             // still held (or during fade-in), ALL menu confirm/cancel/nav buttons are swallowed

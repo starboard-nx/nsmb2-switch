@@ -241,11 +241,13 @@ inline constexpr uint32_t kSaveSlotExistsOff = 0x0421U;
 //   +0x6578: u8 endPhase (0 = playing, 1 = countdown to fadeout, 2 = fading out)
 //   +0x6579: u8 titleDemoState (0 = normal Title menu, 1..5 = Peach's Castle attract cutscene)
 //   +0x6590: u32 endDelay countdown before fadeout begins
+//   +0x6594: s32 titleTimer countdown (900 idle frames in state 0; 120 end-hold frames in state 4)
 inline constexpr uint32_t kOpeningDemoModeOff = 0x0010U;
 inline constexpr uint32_t kOpeningDemoFrameOff = 0x3158U;
 inline constexpr uint32_t kOpeningDemoEndPhaseOff = 0x6578U;
 inline constexpr uint32_t kOpeningDemoTitleStateOff = 0x6579U;
 inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
+inline constexpr uint32_t kOpeningDemoTitleTimerOff = 0x6594U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 
 // WipeMgr / FaderBase offsets (verified 0x00255504 & 0x0043759C..0x00437724,
@@ -993,6 +995,39 @@ template <typename Memory>
         return false;
     }
     return memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, 1U);
+}
+
+// Safely transitions ScTitleMenu's Peach's Castle attract cutscene (state 3)
+// into NSMB2's native end-of-attract fadeout (state 4 with timer < 0 at
+// OpeningDemoMgr 0x003A2A84) so pressing A/B/X/Y/+/-/touch during attract
+// playback returns cleanly to Solo/Co-op/Options without A bleeding into
+// TitleModeSelect's hidden Solo Play button on the same frame!
+template <typename Memory>
+[[nodiscard]] inline bool TryTriggerNsmb2TitleAttractSkip(
+    const Memory& memory, const Nsmb2UiAddressTable& addrs) noexcept {
+    if (!addrs.Supported || addrs.OpeningDemoMgrInstance == 0U) {
+        return false;
+    }
+    uint16_t curScene = 0xFFFFU;
+    if (!memory.Read16(addrs.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId, &curScene) ||
+        static_cast<Nsmb2SceneId>(curScene) != Nsmb2SceneId::TitleMenu) {
+        return false;
+    }
+    uint32_t demoPtr = 0U;
+    uint8_t mode = 0xFFU;
+    uint8_t titleState = 0xFFU;
+    if (!memory.Read32(addrs.OpeningDemoMgrInstance, &demoPtr) ||
+        !ui_detail::IsValidGuestPtr(demoPtr) ||
+        !memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoModeOff, &mode) ||
+        mode != 1U ||
+        !memory.Read8(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, &titleState) ||
+        titleState != 3U) {
+        return false;
+    }
+    if (!memory.Write32(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleTimerOff, 0xFFFFFFFFU)) {
+        return false;
+    }
+    return memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleStateOff, 4U);
 }
 
 // Lock-free tear-free double-buffered snapshot channel (game thread writer -> host thread reader).

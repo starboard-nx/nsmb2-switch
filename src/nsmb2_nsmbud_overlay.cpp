@@ -698,11 +698,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
 
     // Pure state-driven button-release swallow latch on TitleMenu:
-    // Prevents attract-cutscene skip presses (or OpeningDemo -> TitleMenu /
-    // active Title wipe inputs) from bleeding into Solo Play / Co-op Play and
-    // triggering a glitched FileSelect transition. Never swallows during live
-    // attract playback (TitleAttractDemoState == 3) so the skip press itself
-    // reaches OpeningDemoMgr cleanly.
+    // During live attract playback (TitleAttractDemoState == 3), NSMB2 keeps
+    // TitleModeSelect (Solo/Co-op/Options) active on the hidden lower screen,
+    // so passing A through would simultaneously click Solo Play and bleed
+    // straight into FileSelect. Swallow all buttons/touch during state 3 and
+    // trigger OpeningDemoMgr's native fadeout directly via guest state instead,
+    // holding the release latch until the Title fade-in finishes and buttons
+    // are released.
     {
         constexpr uint32_t kTitleActionMask =
             B::A | B::B | B::X | B::Y | B::Plus | B::Minus;
@@ -723,7 +725,17 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                 (snap.TopWipeActive || snap.BottomWipeActive || mTitleFadeAlpha > 0.01F);
 
             if (attractPlaying) {
-                mTitleInputSwallowLatch = false;
+                res.SwallowButtons |= kTitleSwallowMask;
+                res.SwallowSticks = true;
+                res.SwallowPointer = true;
+                const bool skipPressed =
+                    !input.Blocked && !input.SettingsMenuOpen &&
+                    (((pressedButtons & kTitleActionMask) != 0U) ||
+                     (input.PointerDown && !prevPointerDown));
+                if (skipPressed) {
+                    mTitleAttractSkipRequested = true;
+                    mTitleInputSwallowLatch = true;
+                }
             } else {
                 if (attractFlippedOff || fromOpeningDemo || attractExiting || titleWipeOrFade) {
                     mTitleInputSwallowLatch = true;
@@ -748,6 +760,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             }
         } else {
             mTitleInputSwallowLatch = false;
+            mTitleAttractSkipRequested = false;
         }
         if (snap.Valid) {
             mPrevSnapScene = snap.Scene;
@@ -987,6 +1000,11 @@ bool Nsmb2NsmbudOverlay::Visible() const noexcept {
     case Nsmb2OverlayMode::CoursePauseHideHud:
         return mSnap.CommonWindowState == Nsmb2PanelLifecycle::Active;
     case Nsmb2OverlayMode::CutsceneClean:
+        // ScBoot / ScStartUp upper screen is always pure black on 3DS hardware;
+        // cover any 1-frame shared-VRAM lower-screen leak while CommonWindowA
+        // is opening or closing (active StartUp dialogs run in Mode::None).
+        return mSnap.Valid &&
+               (mSnap.Scene == Nsmb2SceneId::Boot || mSnap.Scene == Nsmb2SceneId::StartUp);
     case Nsmb2OverlayMode::None:
     default:
         return false;
@@ -1141,6 +1159,13 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
     }
     mLastCanvasW = w;
     mLastCanvasH = h;
+    if (mMode == Nsmb2OverlayMode::CutsceneClean) {
+        if (mSnap.Valid &&
+            (mSnap.Scene == Nsmb2SceneId::Boot || mSnap.Scene == Nsmb2SceneId::StartUp)) {
+            canvas.FillRect({0.0F, 0.0F, w, h}, Rgba(0, 0, 0, 255));
+        }
+        return;
+    }
     EnsureAssetsLoaded();
 
     switch (mMode) {
@@ -1610,6 +1635,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mIsMoonCoinCourse = false;
     mTitleFadeAlpha = 0.0F;
     mTitleInputSwallowLatch = false;
+    mTitleAttractSkipRequested = false;
     mPrevTitleAttractActive = false;
     mPrevSnapScene = Nsmb2SceneId::Unknown;
     mCollected = {false, false, false};

@@ -536,6 +536,11 @@ class Nsmb2NsmbudOverlay {
         mCoopToggleRequested = false;
         return requested;
     }
+    [[nodiscard]] bool ConsumeTitleAttractSkipRequested() noexcept {
+        const bool requested = mTitleAttractSkipRequested;
+        mTitleAttractSkipRequested = false;
+        return requested;
+    }
     void NotifyCoopToggleFlash(double seconds) noexcept { mCoopToggleFlashAt = seconds; }
 
     // Inspection accessors for host unit tests.
@@ -627,6 +632,7 @@ class Nsmb2NsmbudOverlay {
     std::array<bool, 3> mProbeStarCoinSeen = {false, false, false};
     float mTitleFadeAlpha = 0.0F;
     bool mTitleInputSwallowLatch = false;
+    bool mTitleAttractSkipRequested = false;
     bool mPrevTitleAttractActive = false;
     Nsmb2SceneId mPrevSnapScene = Nsmb2SceneId::Unknown;
     bool mFullWorldMapOpen = false;

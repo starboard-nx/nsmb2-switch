@@ -388,6 +388,11 @@ std::atomic<bool>& OpeningSkipPending() noexcept {
     return pending;
 }
 
+std::atomic<bool>& TitleAttractSkipPending() noexcept {
+    static std::atomic<bool> pending{false};
+    return pending;
+}
+
 StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     StarboardCtr::CutsceneSkipStatus status{};
     status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
@@ -458,6 +463,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     NsmbudOverlay().SetCoopActiveForDisplay(
         CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive));
     auto res = NsmbudOverlay().HandleInput(input, snap);
+    if (NsmbudOverlay().ConsumeTitleAttractSkipRequested()) {
+        TitleAttractSkipPending().store(true, std::memory_order_release);
+    }
     if (NsmbudOverlay().ConsumeCoopToggleRequested()) {
         const auto toggle = CoopHooks().ToggleWorldMapCoop(
             snap.Valid && snap.NetCoopActive,
@@ -514,6 +522,7 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
 void Nsmb2OverlayShutdown() noexcept {
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
+    TitleAttractSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -571,9 +580,18 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
                 OpeningSkipPending().store(false, std::memory_order_release);
             }
         }
+        if (TitleAttractSkipPending().load(std::memory_order_acquire)) {
+            const bool triggered = TryTriggerNsmb2TitleAttractSkip(memory, kNsmb2UiAddrsEurV0);
+            if (triggered) {
+                TitleAttractSkipPending().store(false, std::memory_order_release);
+            }
+        }
         const auto snap = ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0);
         if (!snap.Valid || snap.Scene != Nsmb2SceneId::OpeningDemo || !snap.OpeningDemoReadyToSkip) {
             OpeningSkipPending().store(false, std::memory_order_release);
+        }
+        if (!snap.Valid || snap.Scene != Nsmb2SceneId::TitleMenu || snap.TitleAttractDemoState != 3U) {
+            TitleAttractSkipPending().store(false, std::memory_order_release);
         }
         // Returning to Title Mode Select (Solo / Co-op / Options) clears any
         // prior Title Co-op selection so choosing Solo Play stays cleanly 1P.
@@ -596,6 +614,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
+    TitleAttractSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -605,6 +624,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    TitleAttractSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
@@ -620,6 +640,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    TitleAttractSkipPending().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
