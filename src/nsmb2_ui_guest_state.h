@@ -20,8 +20,9 @@
 
 namespace StarboardTitle {
 
-// Verified NSMB2 ActorProfileId scene identifiers (identical across all 5 regional
-// builds: EUR/USA/JPN profile table 0x005EF06C, KOR/TWN profile table 0x005EF0A4).
+// Verified NSMB2 ActorProfileId scene identifiers (identical across all 10
+// worldwide builds: Standard EUR/USA/JPN 0x005EF06C, Standard KOR/TWN 0x005EF0A4,
+// Gold/Special Edition EUR/USA/JPN/KOR/TWN 0x005F014C).
 enum class Nsmb2SceneId : uint16_t {
     Unknown = 0xFFFFU,
     Boot = 1U,
@@ -57,7 +58,7 @@ enum class Nsmb2PanelLifecycle : uint8_t {
     return state != Nsmb2PanelLifecycle::Hidden;
 }
 
-// Verified per-region (EUR / USA / JPN / KOR / TWN) UI state addresses.
+// Verified per-build (5 Standard + 5 Gold/Special Edition) UI state addresses.
 struct Nsmb2UiAddressTable {
     bool Supported = false;
 
@@ -195,17 +196,67 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsKorV0{
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsTwnV0 = kNsmb2UiAddrsKorV0;
 
+// Verified across all 5 Gold / Special Edition code.bin builds:
+//   - EUR Special Edition (CTR-P-BMAP, 0004000000137F00)
+//   - USA Gold Edition    (CTR-P-BMAE, 0004000000137E00)
+//   - JPN Gold Edition    (CTR-P-BMAJ, 0004000000137D00)
+//   - KOR Gold Edition    (CTR-P-BMAK, 0004000000143300)
+//   - TWN Gold Edition    (CTR-P-BMAW, 0004000000143400)
+// (Identical .data 0x005DB000..0x00604020 and .bss 0x00605000..0x006C4DD4
+// singleton / StateID addresses across all 5 Gold / Special builds.)
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsGoldEdition{
+    true,
+    0x005EF998U, // SceneMgr::sState (+0x1070 vs EUR Std)
+    0x005ED2A8U, // sead::StateID::cNull (+0x1070 vs EUR Std)
+    0x00629F8CU, // LayoutWindow::State_Hidden / Wait (+0x13D8 vs EUR Std)
+    0x00629FB0U, // LayoutWindow::State_Opening (+0x13D8 vs EUR Std)
+    0x00629FD4U, // LayoutWindow::State_Active (+0x13D8 vs EUR Std)
+    0x00629FF8U, // LayoutWindow::State_Closing (+0x13D8 vs EUR Std)
+    0x0062A01CU, // LayoutWindow::State_End (+0x13D8 vs EUR Std)
+    0x0062A040U, // LayoutWindow::State_Init (+0x13D8 vs EUR Std)
+    0x005EF078U, // TitleModeSelect::sInstance (+0x1070 vs EUR Std)
+    0x005EF370U, // PlayerSelect::sInstance (+0x1070 vs EUR Std)
+    0x005EF008U, // MarioSelect::sInstance (+0x1070 vs EUR Std)
+    0x005EEEC8U, // FileSelect::sInstance (+0x1070 vs EUR Std)
+    0x005EF0A8U, // Option::sInstance (+0x1070 vs EUR Std)
+    0x005ED878U, // CommonWindowA::sInstance (+0x1070 vs EUR Std)
+    0x005EDB10U, // CourseSelect::sInstance (+0x1070 vs EUR Std)
+    0x005E7210U, // ScCourse::sInstance (+0x1028 vs EUR Std)
+    0x005E72B0U, // CourseInfo::sInstance (+0x1028 vs EUR Std)
+    0x005F0030U, // dNetGameMgr::sInstance (+0x10E0 vs EUR Std)
+    0x005ED308U, // GameData::sInstance (+0x1070 vs EUR Std)
+    0x005ED3ACU, // SaveMgr::sInstance (+0x1070 vs EUR Std)
+    0x005ED390U, // SaveBufferPtr (+0x1070 vs EUR Std)
+    0x005E6080U, // OpeningDemoMgr::sInstance (+0x1000 vs EUR Std)
+    0x005ED2C0U, // Scene-transition WipeMgr (+0x1070 vs EUR Std)
+    0x005ED2C4U, // In-course Area/Pipe/Door WipeMgr (+0x1070 vs EUR Std)
+    0x005E7048U, // CoursePauseActor::sInstance (+0x1000 vs EUR Std)
+    0x005E57D8U, // MapPauseMgr::sInstance (+0x1000 vs EUR Std)
+    0x005E7158U, // GameInfo::sInstance (+0x1028 vs EUR Std)
+};
+
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurSpecial = kNsmb2UiAddrsGoldEdition;
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsUsaGold = kNsmb2UiAddrsGoldEdition;
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsJpnGold = kNsmb2UiAddrsGoldEdition;
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsKorGold = kNsmb2UiAddrsGoldEdition;
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsTwnGold = kNsmb2UiAddrsGoldEdition;
+
 struct Nsmb2UiRegionEntry {
     Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
     Nsmb2UiAddressTable Addrs{};
 };
 
-inline constexpr std::array<Nsmb2UiRegionEntry, 5U> kNsmb2UiAddressTables{{
-    {Nsmb2BuildRegion::Europe,       kNsmb2UiAddrsEurV0},
-    {Nsmb2BuildRegion::NorthAmerica, kNsmb2UiAddrsUsaV0},
-    {Nsmb2BuildRegion::Japan,        kNsmb2UiAddrsJpnV0},
-    {Nsmb2BuildRegion::Korea,        kNsmb2UiAddrsKorV0},
-    {Nsmb2BuildRegion::Taiwan,       kNsmb2UiAddrsTwnV0},
+inline constexpr std::array<Nsmb2UiRegionEntry, 10U> kNsmb2UiAddressTables{{
+    {Nsmb2BuildRegion::Europe,           kNsmb2UiAddrsEurV0},
+    {Nsmb2BuildRegion::NorthAmerica,     kNsmb2UiAddrsUsaV0},
+    {Nsmb2BuildRegion::Japan,            kNsmb2UiAddrsJpnV0},
+    {Nsmb2BuildRegion::Korea,            kNsmb2UiAddrsKorV0},
+    {Nsmb2BuildRegion::Taiwan,           kNsmb2UiAddrsTwnV0},
+    {Nsmb2BuildRegion::EuropeSpecial,    kNsmb2UiAddrsEurSpecial},
+    {Nsmb2BuildRegion::NorthAmericaGold, kNsmb2UiAddrsUsaGold},
+    {Nsmb2BuildRegion::JapanGold,        kNsmb2UiAddrsJpnGold},
+    {Nsmb2BuildRegion::KoreaGold,        kNsmb2UiAddrsKorGold},
+    {Nsmb2BuildRegion::TaiwanGold,       kNsmb2UiAddrsTwnGold},
 }};
 
 // Fail-closed regional UI address lookup (returns nullptr for Unknown or unverified builds).
@@ -249,8 +300,9 @@ static_assert([]() constexpr {
             a->StateIdHidden, a->StateIdOpening, a->StateIdActive,
             a->StateIdClosing, a->StateIdEnd, a->StateIdInit,
         }};
+        const uint32_t bssLower = build.Segments.DataAddress + build.Segments.DataSize;
         for (const uint32_t ptr : bssStates) {
-            if ((ptr & 3U) != 0U || ptr < 0x00603000U || ptr >= 0x006C2000U) {
+            if ((ptr & 3U) != 0U || ptr < bssLower || ptr >= 0x006C5000U) {
                 return false;
             }
         }
@@ -259,7 +311,7 @@ static_assert([]() constexpr {
         }
     }
     return true;
-}(), "All 5 regional Nsmb2UiAddressTable entries must have valid .data/.bss addresses");
+}(), "All 10 worldwide Nsmb2UiAddressTable entries must have valid .data/.bss addresses");
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
 namespace Nsmb2UiOffsets {

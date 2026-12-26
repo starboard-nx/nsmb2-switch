@@ -323,30 +323,42 @@ void TestIdentityAndHooks() {
 }
 
 void TestBuildSignaturesAllRegions() {
-    constexpr std::array<Nsmb2BuildRegion, 5> kExpectedRegions{{
+    constexpr std::array<Nsmb2BuildRegion, 10> kExpectedRegions{{
         Nsmb2BuildRegion::Europe,
         Nsmb2BuildRegion::NorthAmerica,
         Nsmb2BuildRegion::Japan,
         Nsmb2BuildRegion::Korea,
         Nsmb2BuildRegion::Taiwan,
+        Nsmb2BuildRegion::EuropeSpecial,
+        Nsmb2BuildRegion::NorthAmericaGold,
+        Nsmb2BuildRegion::JapanGold,
+        Nsmb2BuildRegion::KoreaGold,
+        Nsmb2BuildRegion::TaiwanGold,
     }};
-    constexpr std::array<uint64_t, 5> kExpectedTitleIds{{
+    constexpr std::array<uint64_t, 10> kExpectedTitleIds{{
         0x000400000007AF00ULL,
         0x000400000007AE00ULL,
         0x000400000007AD00ULL,
         0x00040000000B8900ULL,
         0x00040000000B8A00ULL,
+        0x0004000000137F00ULL,
+        0x0004000000137E00ULL,
+        0x0004000000137D00ULL,
+        0x0004000000143300ULL,
+        0x0004000000143400ULL,
     }};
 
-    Require(kNsmb2KnownBuilds.size() == 5U, "all 5 regional NSMB2 builds should be listed");
+    Require(kNsmb2KnownBuilds.size() == 10U,
+            "all 10 worldwide NSMB2 builds (5 Standard + 5 Gold/Special) should be listed");
     Require(!IsNsmb2TitleId(0x00040000001BFB00ULL), "non-NSMB2 title ID must not match");
     Require(Nsmb2BuildRegionName(Nsmb2BuildRegion::Unknown) == "Unknown",
             "unknown build region name should be Unknown");
 
     for (size_t i = 0U; i < kNsmb2KnownBuilds.size(); ++i) {
         const auto& build = kNsmb2KnownBuilds[i];
-        Require(build.Region == kExpectedRegions[i], "build order should be EU/US/JP/KR/TW");
-        Require(build.TitleId == kExpectedTitleIds[i], "build title ID should match region");
+        Require(build.Region == kExpectedRegions[i],
+                "build order should be 5 Standard (EU/US/JP/KR/TW) + 5 Gold/Special (EU/US/JP/KR/TW)");
+        Require(build.TitleId == kExpectedTitleIds[i], "build title ID should match region/edition");
         Require(IsNsmb2TitleId(build.TitleId), "regional title ID should be recognized");
         Require(FindNsmb2BuildByTitleId(build.TitleId) == &build,
                 "FindNsmb2BuildByTitleId should resolve exact build entry");
@@ -860,7 +872,7 @@ void TestRuntimeTileCullHook() {
                 !hooks.Cheats.HandlesPc(0x00100000U),
             "HandlesPc must match only the pre/post tile-cull hook PCs");
 
-    // 2. Test all 5 regional builds: signature detection, vtable patch, pre/post widen+restore.
+    // 2. Test all 10 worldwide builds: signature detection, vtable patch, pre/post widen+restore.
     constexpr uint32_t kCamObjAddr = 0x14001000U;
     for (const auto& build : StarboardTitle::kNsmb2KnownBuilds) {
         FakeHookMemory mem;
@@ -1196,7 +1208,7 @@ void TestTitleLogoScaleHook() {
         Require(build.TitleMenuDrawVtableSlot != 0U &&
                     build.TitleMenuDrawOrigPc != 0U &&
                     build.OpeningDemoMgrPtr != 0U,
-                "All 5 regional builds must expose verified ScTitleMenu::execute title logo hook targets");
+                "All 10 worldwide builds must expose verified ScTitleMenu::execute title logo hook targets");
 
         FakeHookMemory mem;
         for (const auto& [addr, word] : build.Words) {
@@ -1254,7 +1266,7 @@ void TestTitleLogoScaleHook() {
 }
 
 void TestUiGuestStateAndRealCodeBinsAllRegions() {
-    // 1. Fail-closed Unknown lookup + all 5 regions resolve cleanly and stay
+    // 1. Fail-closed Unknown lookup + all 10 builds resolve cleanly and stay
     //    100% consistent with kNsmb2KnownBuilds & kNsmb2CoopBuilds.
     Require(FindNsmb2UiAddresses(Nsmb2BuildRegion::Unknown) == nullptr,
             "FindNsmb2UiAddresses(Unknown) must fail closed with nullptr");
@@ -1265,10 +1277,25 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
         const Nsmb2UiAddressTable* ui = FindNsmb2UiAddresses(build.Region);
         const nsmb2_coop::Nsmb2CoopBuild* coop = nsmb2_coop::FindNsmb2CoopBuild(build.Region);
         Require(ui != nullptr && ui->Supported && coop != nullptr,
-                "All 5 regions must resolve non-null UI and Co-op address tables");
+                "All 10 worldwide builds must resolve non-null UI and Co-op address tables");
         if (ui == nullptr || coop == nullptr) {
             continue;
         }
+        Require(ui->SceneMgrStateAddr != 0U && ui->StateIdNull != 0U &&
+                    ui->StateIdHidden != 0U && ui->StateIdOpening != 0U &&
+                    ui->StateIdActive != 0U && ui->StateIdClosing != 0U &&
+                    ui->StateIdEnd != 0U && ui->StateIdInit != 0U &&
+                    ui->TitleModeSelectInstance != 0U && ui->PlayerSelectInstance != 0U &&
+                    ui->MarioSelectInstance != 0U && ui->FileSelectInstance != 0U &&
+                    ui->OptionInstance != 0U && ui->CommonWindowAInstance != 0U &&
+                    ui->CourseSelectInstance != 0U && ui->ScCourseInstance != 0U &&
+                    ui->CourseInfoInstance != 0U && ui->NetGameMgrInstance != 0U &&
+                    ui->GameDataInstance != 0U && ui->SaveMgrInstance != 0U &&
+                    ui->SaveBufferPtr != 0U && ui->OpeningDemoMgrInstance != 0U &&
+                    ui->WipeMgrTopInstance != 0U && ui->WipeMgrBottomInstance != 0U &&
+                    ui->CoursePauseMgrInstance != 0U && ui->MapPauseMgrInstance != 0U &&
+                    ui->GameInfoInstance != 0U,
+                "All 27 UI guest-state addresses must be non-zero across all 10 builds");
         Require(ui->SceneMgrStateAddr == coop->Addresses.SceneMgrStateAddr &&
                     ui->StateIdHidden == coop->Addresses.TitleLayoutClosedStateId &&
                     ui->TitleModeSelectInstance == coop->Addresses.TitleModeLayoutPtr &&
@@ -1281,16 +1308,26 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
                 "Shared singletons across UI, Co-op, and Build tables must agree bit-for-bit");
     }
 
-    // Verify KOR/TWN carry their verified shifted .data/.bss addresses vs EUR/USA/JPN.
+    // Verify KOR/TWN Standard and all 5 Gold/Special builds carry their verified
+    // shifted .data/.bss addresses vs EUR Standard.
     const auto* eurUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Europe);
     const auto* usaUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::NorthAmerica);
     const auto* jpnUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Japan);
     const auto* korUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Korea);
     const auto* twnUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Taiwan);
+    const auto* eurSeUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::EuropeSpecial);
+    const auto* usaGeUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::NorthAmericaGold);
+    const auto* jpnGeUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::JapanGold);
+    const auto* korGeUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::KoreaGold);
+    const auto* twnGeUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::TaiwanGold);
     Require(eurUi != nullptr && usaUi != nullptr && jpnUi != nullptr &&
-                korUi != nullptr && twnUi != nullptr,
-            "All 5 regional UI address pointers must be non-null");
-    if (eurUi != nullptr && korUi != nullptr && twnUi != nullptr) {
+                korUi != nullptr && twnUi != nullptr &&
+                eurSeUi != nullptr && usaGeUi != nullptr && jpnGeUi != nullptr &&
+                korGeUi != nullptr && twnGeUi != nullptr,
+            "All 10 worldwide UI address pointers must be non-null");
+    if (eurUi != nullptr && korUi != nullptr && twnUi != nullptr &&
+        eurSeUi != nullptr && usaGeUi != nullptr && jpnGeUi != nullptr &&
+        korGeUi != nullptr && twnGeUi != nullptr) {
         Require(korUi->SceneMgrStateAddr == eurUi->SceneMgrStateAddr + 0x40U &&
                     korUi->StateIdHidden == eurUi->StateIdHidden + 0x78U &&
                     korUi->NetGameMgrInstance == eurUi->NetGameMgrInstance + 0x38U &&
@@ -1301,10 +1338,23 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
                     twnUi->StateIdHidden == korUi->StateIdHidden &&
                     twnUi->NetGameMgrInstance == korUi->NetGameMgrInstance,
                 "KOR/TWN shifted .data (+0x40/+0x38) and .bss (+0x78) UI addresses must match verified dumps");
+        Require(eurSeUi->SceneMgrStateAddr == eurUi->SceneMgrStateAddr + 0x1070U &&
+                    eurSeUi->StateIdHidden == eurUi->StateIdHidden + 0x13D8U &&
+                    eurSeUi->NetGameMgrInstance == eurUi->NetGameMgrInstance + 0x10E0U &&
+                    eurSeUi->WipeMgrTopInstance == eurUi->WipeMgrTopInstance + 0x1070U &&
+                    eurSeUi->ScCourseInstance == eurUi->ScCourseInstance + 0x1028U &&
+                    eurSeUi->OpeningDemoMgrInstance == eurUi->OpeningDemoMgrInstance + 0x1000U &&
+                    usaGeUi->SceneMgrStateAddr == eurSeUi->SceneMgrStateAddr &&
+                    jpnGeUi->SceneMgrStateAddr == eurSeUi->SceneMgrStateAddr &&
+                    korGeUi->SceneMgrStateAddr == eurSeUi->SceneMgrStateAddr &&
+                    twnGeUi->SceneMgrStateAddr == eurSeUi->SceneMgrStateAddr &&
+                    korGeUi->StateIdHidden == eurSeUi->StateIdHidden &&
+                    twnGeUi->NetGameMgrInstance == eurSeUi->NetGameMgrInstance,
+                "All 5 Gold/Special Edition builds must match verified unified .data/.bss UI addresses");
     }
 
-    // 2. End-to-end Nsmb2CheatsUpdate() across ALL 5 regions (including KOR/TWN
-    //    shifted UI & Pause banner addresses) + Unknown fail-closed!
+    // 2. End-to-end Nsmb2CheatsUpdate() across ALL 10 builds (Standard + Gold/Special)
+    //    + Unknown fail-closed!
     struct ByteCheatMemory {
         std::unordered_map<uint32_t, uint8_t> Bytes;
 
@@ -1431,10 +1481,10 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
                     snap.CourseStarCoinsValid && snap.CourseStarCoinsLiveMask == 0x05U &&
                     snap.ReserveItemValid && snap.ReserveItemP1 == 1U && snap.ReserveItemP2 == 6U &&
                     snap.CoursePauseTopState == Nsmb2PanelLifecycle::Active,
-                "Nsmb2CheatsUpdate must publish valid live UI snapshot on all 5 regions");
+                "Nsmb2CheatsUpdate must publish valid live UI snapshot on all 10 worldwide builds");
         Require(mem.GetU32(kPausePaneObj + Nsmb2UiOffsets::kLytPaneTranslateYOff) ==
                     Nsmb2UiOffsets::kCoursePauseBannerLiftYBits,
-                "Nsmb2CheatsUpdate must lift PauseTop_00 N_Pause_00 on all 5 regions");
+                "Nsmb2CheatsUpdate must lift PauseTop_00 N_Pause_00 on all 10 worldwide builds");
     }
 
     // Fail-closed on Unknown build: snapshot stays invalid and Pause banner is untouched!
@@ -1450,20 +1500,26 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
     }
     cheats.NoteStateRestored();
 
-    // 3. Optional real-binary bit-for-bit verification against all 5 regional code.bin dumps
+    // 3. Optional real-binary bit-for-bit verification against all 10 worldwide code.bin dumps
     //    when NSMB2_TEST_CODE_DIR is set (never hardcodes local host paths).
     const char* codeDirEnv = std::getenv("NSMB2_TEST_CODE_DIR");
     if (codeDirEnv != nullptr && codeDirEnv[0] != '\0') {
         struct RegionalBinSpec {
             Nsmb2BuildRegion Region;
             const char* Filename;
+            size_t ExpectedSize;
         };
-        constexpr std::array<RegionalBinSpec, 5U> kBinSpecs{{
-            {Nsmb2BuildRegion::Europe,       "EUR_code.bin"},
-            {Nsmb2BuildRegion::NorthAmerica, "USA_code.bin"},
-            {Nsmb2BuildRegion::Japan,        "JPN_code.bin"},
-            {Nsmb2BuildRegion::Korea,        "KOR_code.bin"},
-            {Nsmb2BuildRegion::Taiwan,       "TWN_code.bin"},
+        constexpr std::array<RegionalBinSpec, 10U> kBinSpecs{{
+            {Nsmb2BuildRegion::Europe,           "EUR_code.bin",      5255168U},
+            {Nsmb2BuildRegion::NorthAmerica,     "USA_code.bin",      5255168U},
+            {Nsmb2BuildRegion::Japan,            "JPN_code.bin",      5255168U},
+            {Nsmb2BuildRegion::Korea,            "KOR_code.bin",      5255168U},
+            {Nsmb2BuildRegion::Taiwan,           "TWN_code.bin",      5255168U},
+            {Nsmb2BuildRegion::EuropeSpecial,    "EUR_GOLD_code.bin", 5263360U},
+            {Nsmb2BuildRegion::NorthAmericaGold, "USA_GOLD_code.bin", 5263360U},
+            {Nsmb2BuildRegion::JapanGold,        "JPN_GOLD_code.bin", 5263360U},
+            {Nsmb2BuildRegion::KoreaGold,        "KOR_GOLD_code.bin", 5263360U},
+            {Nsmb2BuildRegion::TaiwanGold,       "TWN_GOLD_code.bin", 5263360U},
         }};
 
         struct CodeBinView {
@@ -1485,12 +1541,13 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
             const auto& build = kNsmb2KnownBuilds[i];
             const std::filesystem::path binPath = dir / spec.Filename;
             std::ifstream in(binPath, std::ios::binary);
-            Require(in.good(), "NSMB2_TEST_CODE_DIR must contain all 5 regional code.bin files");
+            Require(in.good(), "NSMB2_TEST_CODE_DIR must contain all 10 worldwide code.bin files");
             if (!in.good()) continue;
 
             CodeBinView view;
             view.Data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-            Require(view.Data.size() == 5255168U, "Regional code.bin size must match 5,255,168 bytes");
+            Require(view.Data.size() == spec.ExpectedSize,
+                    "Worldwide code.bin size must match exact Standard (5,255,168) or Gold/Special (5,263,360) size");
 
             const auto outcome = ProbeNsmb2Build(view);
             Require(outcome.Status == StarboardCtr::SignatureProbeStatus::Match &&
@@ -1515,7 +1572,7 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
                         (titlePrologue & 0xFFFF0000U) == 0xE92D0000U,
                     "Real code.bin ScTitleMenu::execute must start with valid ARM32 push prologue");
 
-            // Confirm zero cross-region signature matches on real binaries.
+            // Confirm zero cross-build signature matches on real binaries.
             for (size_t j = 0U; j < kNsmb2KnownBuilds.size(); ++j) {
                 if (i == j) continue;
                 size_t matchedWords = 0U;
@@ -1526,10 +1583,10 @@ void TestUiGuestStateAndRealCodeBinsAllRegions() {
                     }
                 }
                 Require(matchedWords == 0U,
-                        "Real code.bin must have 0/10 cross-region signature collisions");
+                        "Real code.bin must have 0/10 cross-build signature collisions");
             }
         }
-        std::printf("nsmb2_hooks_tests: verified 5/5 real regional code.bin binaries via NSMB2_TEST_CODE_DIR\n");
+        std::printf("nsmb2_hooks_tests: verified 10/10 real worldwide code.bin binaries via NSMB2_TEST_CODE_DIR\n");
     }
 }
 

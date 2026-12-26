@@ -13,13 +13,20 @@
 namespace StarboardTitle {
 
 // New Super Mario Bros. 2 (BIGRED, Nintendo EAD: sead + NW4C).
-// Regional title IDs (verified 10-word code.bin signatures in
-// nsmb2_build_signatures.h with zero cross-region collisions):
-//   EU: 0x000400000007AF00 (CTR-P-ABEP)
-//   US: 0x000400000007AE00 (CTR-P-ABEE)
-//   JP: 0x000400000007AD00 (CTR-P-ABEJ)
-//   KR: 0x00040000000B8900 (CTR-P-ABEK)
-//   TW: 0x00040000000B8A00 (CTR-P-ABEW)
+// Worldwide title IDs (verified 10-word code.bin signatures in
+// nsmb2_build_signatures.h with zero cross-build collisions across all 10):
+//   Standard Edition:
+//     EU:    0x000400000007AF00 (CTR-P-ABEP)
+//     US:    0x000400000007AE00 (CTR-P-ABEE)
+//     JP:    0x000400000007AD00 (CTR-P-ABEJ)
+//     KR:    0x00040000000B8900 (CTR-P-ABEK)
+//     TW:    0x00040000000B8A00 (CTR-P-ABEW)
+//   Gold / Special Edition:
+//     EU SE: 0x0004000000137F00 (CTR-P-BMAP)
+//     US GE: 0x0004000000137E00 (CTR-P-BMAE)
+//     JP GE: 0x0004000000137D00 (CTR-P-BMAJ)
+//     KR GE: 0x0004000000143300 (CTR-P-BMAK)
+//     TW GE: 0x0004000000143400 (CTR-P-BMAW)
 //
 // Single-screen UI architecture (original 3DS menus + clean NSMBUD Course HUD):
 //   - Title Mode Select (Solo / Co-op / Options), Mode Select, File Select,

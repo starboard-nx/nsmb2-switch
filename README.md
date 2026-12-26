@@ -4,11 +4,11 @@ An unofficial native Nintendo Switch port of *New Super Mario Bros. 2*, built wi
 
 > [!IMPORTANT]
 > **No game files are included.** You must supply a decrypted copy of your own legally dumped game:
-> - **Europe** v0 (`CTR-P-ABEP`, `000400000007AF00`)
-> - **North America** v0 (`CTR-P-ABEE`, `000400000007AE00`)
-> - **Japan** v0 (`CTR-P-ABEJ`, `000400000007AD00`)
-> - **Korea** v0 (`CTR-P-ABEK`, `00040000000B8900`)
-> - **Taiwan** v0 (`CTR-P-ABEW`, `00040000000B8A00`)
+> - **Europe** v0 (`CTR-P-ABEP`, `000400000007AF00`) / **Special Edition** v0.1.0 (`CTR-P-BMAP`, `0004000000137F00`)
+> - **North America** v0 (`CTR-P-ABEE`, `000400000007AE00`) / **Gold Edition** v0 (`CTR-P-BMAE`, `0004000000137E00`)
+> - **Japan** v0 (`CTR-P-ABEJ`, `000400000007AD00`) / **Gold Edition** v0 (`CTR-P-BMAJ`, `0004000000137D00`)
+> - **Korea** v0 (`CTR-P-ABEK`, `00040000000B8900`) / **Gold Edition** v0 (`CTR-P-BMAK`, `0004000000143300`)
+> - **Taiwan** v0 (`CTR-P-ABEW`, `00040000000B8A00`) / **Gold Edition** v0 (`CTR-P-BMAW`, `0004000000143400`)
 >
 > Accepted formats: `.3ds`, `.cci`, `.cia`, `.cxi`, or an extracted folder. Encrypted dumps are rejected.
 

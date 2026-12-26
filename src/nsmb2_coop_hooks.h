@@ -1,8 +1,9 @@
 #pragma once
 
 // Native NSMBUD-style 2-player Mario + Luigi couch co-op hook engine for
-// New Super Mario Bros. 2 (BIGRED, Nintendo EAD; verified across all 5 regional
-// builds: EUR, USA, JPN, KOR, TWN).
+// New Super Mario Bros. 2 (BIGRED, Nintendo EAD; verified across all 10
+// worldwide builds: Standard EUR/USA/JPN/KOR/TWN + Gold/Special Edition
+// EUR SE/USA GE/JPN GE/KOR GE/TWN GE).
 //
 // Uses verified .rodata vtable / state-table / ActivePhysics callback hooks
 // (zero .text patches, zero nwm::UDS / nn::pia calls, zero timed synthetic

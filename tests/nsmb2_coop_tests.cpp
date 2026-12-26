@@ -1,7 +1,7 @@
 // Comprehensive host unit tests for New Super Mario Bros. 2 native 2P couch co-op:
-//   - All 45 per-region 4-word ARM32 opcode & .rodata vtable signatures across
-//     all 5 regions (EUR, USA, JPN, KOR, TWN)
-//   - Three-way multi-region signature probing (Unreadable, Mismatch, Matched,
+//   - All 45 per-build 4-word ARM32 opcode & .rodata vtable signatures across
+//     all 10 worldwide builds (5 Standard + 5 Gold/Special Edition)
+//   - Three-way multi-build signature probing (Unreadable, Mismatch, Matched,
 //     savestate-patched, ambiguous fail-closed)
 //   - HID -> sead::Controller bit translation, circle pad calibration, Hold/Trig/Release
 //   - UDS-bypass state machine transitions (Join, Scene Exit/Enter, Disconnect)
@@ -9,9 +9,9 @@
 //     packLocalPacket), independent P1/P2 Reserve Item & Bubble triggers, P2 Pause
 //     forwarding, mid-course disconnect auto-bubble, Title Menu "Co-op Play"
 //     redirect, Solo 2-controller picker, and Wonder-style Player collision toggle
-//     verified across ALL 5 regions (EUR, USA, JPN, KOR, TWN)
+//     verified across ALL 10 worldwide builds (Standard + Gold/Special Edition)
 //   - Optional NSMB2_TEST_CODE_DIR real-binary bit-for-bit verification against
-//     all 5 regional code.bin dumps
+//     all 10 worldwide code.bin dumps
 //   - 2P HUD layout parity (Lives, Coins, Star Coins, Score, Reserve Item, Bubble)
 //   - 2P Star Coin slot overlay alignment and CLIM RGBA8 (format 9) decoding
 
@@ -52,6 +52,7 @@ void Require(bool cond, const char* msg) {
 // Byte-addressable guest memory mock respecting .text/.rodata write protection.
 struct FakeGuestMemory {
     std::unordered_map<uint32_t, uint8_t> Bytes;
+    uint32_t WritableDataStart = kEurDataStart;
     mutable uint64_t ReadOps = 0U;
 
     void ResetReadOps() const noexcept { ReadOps = 0U; }
@@ -131,7 +132,7 @@ struct FakeGuestMemory {
     }
 
     [[nodiscard]] bool Write8(uint32_t addr, uint8_t val) noexcept {
-        if (addr < kEurDataStart || Bytes.find(addr) == Bytes.end()) {
+        if (addr < WritableDataStart || Bytes.find(addr) == Bytes.end()) {
             return false;
         }
         Bytes[addr] = val;
@@ -144,7 +145,7 @@ struct FakeGuestMemory {
     }
 
     [[nodiscard]] bool Write32(uint32_t addr, uint32_t val) noexcept {
-        if (addr < kEurDataStart || !IsMapped(addr, 4U)) {
+        if (addr < WritableDataStart || !IsMapped(addr, 4U)) {
             return false;
         }
         PutU32(addr, val);
@@ -192,10 +193,10 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
 }
 
 void TestSignaturesAndProbing() {
-    Require(kNsmb2CoopBuilds.size() == 5U,
-            "kNsmb2CoopBuilds must cover all 5 regional NSMB2 builds (EUR/USA/JPN/KOR/TWN)");
+    Require(kNsmb2CoopBuilds.size() == 10U,
+            "kNsmb2CoopBuilds must cover all 10 worldwide NSMB2 builds (5 Standard + 5 Gold/Special)");
     Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 45U,
-            "Co-op signature table should hold 45 verified 4-word signatures per region");
+            "Co-op signature table should hold 45 verified 4-word signatures per build");
     Require(FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) == nullptr,
             "FindNsmb2CoopBuild(Unknown) must fail closed with nullptr");
     Require(FindNsmb2CoopBuildByTitleId(0x00040000001BFB00ULL) == nullptr,
@@ -223,15 +224,16 @@ void TestSignaturesAndProbing() {
                 ProbeNsmb2CoopBuild(zeroMem).Build == nullptr,
             "all-zero signature pages must report Unreadable");
 
-    // Verify ALL 5 regions: exact match, single-bit fail-closed, partial retry, savestate-patched!
+    // Verify ALL 10 builds: exact match, single-bit fail-closed, partial retry, savestate-patched!
     for (const auto& build : kNsmb2CoopBuilds) {
         Require(FindNsmb2CoopBuild(build.Region) == &build &&
                     FindNsmb2CoopBuildByTitleId(build.TitleId) == &build,
                 "Region and TitleId lookups must resolve exact Nsmb2CoopBuild");
         Require(FindNsmb2UiAddresses(build.Region) != nullptr,
-                "Every co-op region must also have a verified UI address table");
+                "Every co-op build must also have a verified UI address table");
 
         FakeGuestMemory regMem;
+        regMem.WritableDataStart = build.Segments.DataAddress;
         PopulateCoopBuildSignatures(regMem, build);
         Require(VerifyAllCoopSignaturesForBuild(regMem, build),
                 "VerifyAllCoopSignaturesForBuild must match complete 45-sig table");
@@ -240,7 +242,7 @@ void TestSignaturesAndProbing() {
 
         const auto multi = ProbeNsmb2CoopBuild(regMem);
         Require(multi.Status == CoopSigProbe::Matched && multi.Build == &build,
-                "ProbeNsmb2CoopBuild must identify exact region among all 5 builds");
+                "ProbeNsmb2CoopBuild must identify exact build among all 10 worldwide builds");
 
         // Partially mapped memory (first 20 sigs only) -> Unreadable (retry).
         FakeGuestMemory partialMem;
@@ -251,7 +253,7 @@ void TestSignaturesAndProbing() {
             }
         }
         Require(ProbeNsmb2CoopBuild(partialMem).Status == CoopSigProbe::Unreadable,
-                "Partially mapped regional code.bin must report Unreadable and retry");
+                "Partially mapped code.bin must report Unreadable and retry");
 
         // Single-bit mutation on any signature must report Mismatch (fail closed).
         FakeGuestMemory mutated = regMem;
@@ -260,7 +262,7 @@ void TestSignaturesAndProbing() {
         Require(ProbeCoopSignaturesForBuild(mutated, build) == CoopSigProbe::Mismatch &&
                     ProbeNsmb2CoopBuild(mutated).Status == CoopSigProbe::Mismatch &&
                     ProbeNsmb2CoopBuild(mutated).Build == nullptr,
-                "1-bit signature mutation must fail closed with Mismatch on every region");
+                "1-bit signature mutation must fail closed with Mismatch on every build");
 
         // Patched hook slots (e.g. after savestate load) must still probe Matched!
         FakeGuestMemory patched = regMem;
@@ -281,11 +283,11 @@ void TestSignaturesAndProbing() {
     // Ambiguous dual-populated memory (impossible on real hardware) must fail closed!
     {
         FakeGuestMemory ambigMem;
-        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[0]); // EUR
-        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[4]); // TWN (disjoint addresses)
+        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[0]); // EUR Std
+        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[5]); // EUR Special (disjoint addresses)
         const auto outcome = ProbeNsmb2CoopBuild(ambigMem);
         Require(outcome.Status == CoopSigProbe::Mismatch && outcome.Build == nullptr,
-                "Ambiguous dual-region signature memory must fail closed with Mismatch");
+                "Ambiguous dual-build signature memory must fail closed with Mismatch");
     }
 }
 
@@ -1434,12 +1436,13 @@ void Test2pOverlayAndRgba8Decoder() {
     overlay.Shutdown();
 }
 
-void TestAllFiveRegionsCoopHooksEndToEnd() {
+void TestAllTenBuildsCoopHooksEndToEnd() {
     using Off = Nsmb2CoopOffsets;
 
     for (const auto& build : kNsmb2CoopBuilds) {
         const auto& a = build.Addresses;
         FakeGuestMemory mem;
+        mem.WritableDataStart = build.Segments.DataAddress;
         PopulateCoopBuildSignatures(mem, build);
 
         constexpr uint32_t kNetMgrAddr      = 0x14001000U;
@@ -1519,7 +1522,7 @@ void TestAllFiveRegionsCoopHooksEndToEnd() {
                     coop.HooksPatched() && coop.GetStats().TitleMatchPatched &&
                     coop.GetStats().TitleModePatched &&
                     coop.GetStats().PlayerCollisionHookPatched,
-                "All 5 regions must patch RootTask, WipeMgr, TitleMatch, TitleMode, and Collision slots");
+                "All 10 worldwide builds must patch RootTask, WipeMgr, TitleMatch, TitleMode, and Collision slots");
         Require(mem.GetU32(a.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
                     mem.GetU32(a.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
                     mem.GetU32(a.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc &&
@@ -1602,13 +1605,19 @@ void TestRealRegionalCodeBinsIfConfigured() {
     struct RegionalBinSpec {
         Nsmb2BuildRegion Region;
         const char* Filename;
+        size_t ExpectedSize;
     };
-    constexpr std::array<RegionalBinSpec, 5U> kBinSpecs{{
-        {Nsmb2BuildRegion::Europe,       "EUR_code.bin"},
-        {Nsmb2BuildRegion::NorthAmerica, "USA_code.bin"},
-        {Nsmb2BuildRegion::Japan,        "JPN_code.bin"},
-        {Nsmb2BuildRegion::Korea,        "KOR_code.bin"},
-        {Nsmb2BuildRegion::Taiwan,       "TWN_code.bin"},
+    constexpr std::array<RegionalBinSpec, 10U> kBinSpecs{{
+        {Nsmb2BuildRegion::Europe,           "EUR_code.bin",      5255168U},
+        {Nsmb2BuildRegion::NorthAmerica,     "USA_code.bin",      5255168U},
+        {Nsmb2BuildRegion::Japan,            "JPN_code.bin",      5255168U},
+        {Nsmb2BuildRegion::Korea,            "KOR_code.bin",      5255168U},
+        {Nsmb2BuildRegion::Taiwan,           "TWN_code.bin",      5255168U},
+        {Nsmb2BuildRegion::EuropeSpecial,    "EUR_GOLD_code.bin", 5263360U},
+        {Nsmb2BuildRegion::NorthAmericaGold, "USA_GOLD_code.bin", 5263360U},
+        {Nsmb2BuildRegion::JapanGold,        "JPN_GOLD_code.bin", 5263360U},
+        {Nsmb2BuildRegion::KoreaGold,        "KOR_GOLD_code.bin", 5263360U},
+        {Nsmb2BuildRegion::TaiwanGold,       "TWN_GOLD_code.bin", 5263360U},
     }};
 
     struct WritableCodeBin {
@@ -1647,26 +1656,27 @@ void TestRealRegionalCodeBinsIfConfigured() {
         const auto& build = kNsmb2CoopBuilds[i];
         const std::filesystem::path binPath = dir / spec.Filename;
         std::ifstream in(binPath, std::ios::binary);
-        Require(in.good(), "NSMB2_TEST_CODE_DIR must provide all 5 regional code.bin files");
+        Require(in.good(), "NSMB2_TEST_CODE_DIR must provide all 10 worldwide code.bin files");
         if (!in.good()) continue;
 
         WritableCodeBin bin;
         bin.Data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        Require(bin.Data.size() == 5255168U, "Real regional code.bin must be 5,255,168 bytes");
+        Require(bin.Data.size() == spec.ExpectedSize,
+                "Real code.bin must match exact Standard (5,255,168) or Gold/Special (5,263,360) size");
 
-        // 100% of 45 signatures (180 words) must match bit-for-bit on the exact region!
+        // 100% of 45 signatures (180 words) must match bit-for-bit on the exact build!
         Require(VerifyAllCoopSignaturesForBuild(bin, build),
                 "Real code.bin must match 45/45 co-op signatures (180/180 words) bit-for-bit");
         const auto probe = ProbeNsmb2CoopBuild(bin);
         Require(probe.Status == CoopSigProbe::Matched && probe.Build == &build &&
                     probe.Build->Region == spec.Region,
-                "ProbeNsmb2CoopBuild must identify exact region on real code.bin");
+                "ProbeNsmb2CoopBuild must identify exact build on real code.bin");
 
-        // Zero cross-region matches against any other regional build!
+        // Zero cross-build matches against any of the other 9 builds!
         for (size_t j = 0U; j < kNsmb2CoopBuilds.size(); ++j) {
             if (i == j) continue;
             Require(ProbeCoopSignaturesForBuild(bin, kNsmb2CoopBuilds[j]) == CoopSigProbe::Mismatch,
-                    "Real code.bin must mismatch all 4 other regional co-op signature tables");
+                    "Real code.bin must mismatch all 9 other worldwide co-op signature tables");
         }
 
         // Verify all 8 .rodata hook slots match their exact OrigPc bit-for-bit!
@@ -1703,7 +1713,7 @@ void TestRealRegionalCodeBinsIfConfigured() {
                     bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
                 "Disabling co-op and collision bypass must restore original real code.bin bytes");
     }
-    std::printf("nsmb2_coop_tests: verified 5/5 real regional code.bin binaries (45/45 sigs each) via NSMB2_TEST_CODE_DIR\n");
+    std::printf("nsmb2_coop_tests: verified 10/10 real worldwide code.bin binaries (45/45 sigs each) via NSMB2_TEST_CODE_DIR\n");
 }
 
 } // namespace
@@ -1725,7 +1735,7 @@ int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
     TestEndToEndCoopHooks();
-    TestAllFiveRegionsCoopHooksEndToEnd();
+    TestAllTenBuildsCoopHooksEndToEnd();
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
 

@@ -166,9 +166,11 @@ inline constexpr std::array<std::string_view, 32U> kNsmb2HotLayoutRomFsPaths{{
 // tilesets, and W1 + pipe sub-area Distant_View backdrops (directly targets
 // real-Switch f=161, f=5505/f=7487, f=15627, f=18312 dv_Sora, and f=26686
 // dv_Chika stalls even on Lean/Medium RAM tiers).
-inline constexpr std::array<std::string_view, 40U> kNsmb2HotGameplayRomFsPaths{{
-    // Title & opening backdrop/logo objects.
+inline constexpr std::array<std::string_view, 42U> kNsmb2HotGameplayRomFsPaths{{
+    // Title & opening backdrop/logo objects (Standard + Gold/Special Edition).
     "Model/Map_obj/title_logo.bcres",
+    "Model/Demo/title_logo_ge.bcres",
+    "Model/Demo/title_logo_se.bcres",
     "Model/Map_obj/coin_tower.bcres",
     "Model/Map_obj/Demo_obj_castle_terrace.bcres",
     "Model/Map_obj/Demo_obj_nohara_jimen.bcres",

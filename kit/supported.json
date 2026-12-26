@@ -25,6 +25,31 @@
       "name": "Taiwan, v0 (CTR-P-ABEW, title 00040000000B8A00)",
       "code_sha256": "f0169427f2eed2a45b8a91016d9f72ec7eccc1a382d33c8f4053b8957d9df49c",
       "exheader_sha256": "bbb59e0f449c21b031531f57b71593ab904eff8acbc1c5c6015dd361c93ad592"
+    },
+    {
+      "name": "Europe Special Edition, v0.1.0 (CTR-P-BMAP, title 0004000000137F00)",
+      "code_sha256": "47862d5a1680dd2c3ee50275aad24d9b5c4128e9ddbf06e1cd43e1c97741c0cc",
+      "exheader_sha256": "1656c685ef8871b97dc7c513a7a8a29f160b3645ec5c5c36426207bd9f48ae4e"
+    },
+    {
+      "name": "North America Gold Edition, v0 (CTR-P-BMAE, title 0004000000137E00)",
+      "code_sha256": "91747853caebc232daa6187e273b51b896de5961e73d935089f3343f826256f9",
+      "exheader_sha256": "c0112fe5dc8f9ae1b416862d5646065e0af289f5b6948a3013ca078661772358"
+    },
+    {
+      "name": "Japan Gold Edition, v0 (CTR-P-BMAJ, title 0004000000137D00)",
+      "code_sha256": "6fdd01606d663132bafc6581edce3cdcd5bb1becde475408ea6976d320194bc5",
+      "exheader_sha256": "77133536119db7c17348e21746bef93f9b114ed212462316d1311e8937e026c4"
+    },
+    {
+      "name": "Korea Gold Edition, v0 (CTR-P-BMAK, title 0004000000143300)",
+      "code_sha256": "2e0bc9d7b3a423df8544ce78593b1d122ea1a5ea753db6d9d9f694ef80b78041",
+      "exheader_sha256": "0bcfec1e18826090fc3f3f93a6b2b308d2bf30e026da66a83f719effbb1a3a17"
+    },
+    {
+      "name": "Taiwan Gold Edition, v0 (CTR-P-BMAW, title 0004000000143400)",
+      "code_sha256": "92d42fd844ca4feab642f4ff2c238869e008bd87017c32aa750cdc5c1cf32bdd",
+      "exheader_sha256": "15b79f2eb7474dc982282d3c07b6ecda0280909b1c929cb6329b12e720d65d55"
     }
   ]
 }
