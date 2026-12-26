@@ -432,6 +432,13 @@ void TestProfileAndLayoutBounds() {
             "profile should register 2 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon)");
     Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
             "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
+    Require(profile.UpperHudRegions[3].HideWithHud &&
+                profile.UpperHudRegions[4].HideWithHud &&
+                profile.UpperHudRegions[5].HideWithHud &&
+                profile.UpperHudRegions[6].HideWithHud &&
+                profile.UpperHudRegions[7].HideWithHud &&
+                profile.UpperHudRegions[8].HideWithHud,
+            "All World Map UpperHudRegions (3..8) must set HideWithHud=true for 0-frame World Map Pause hide");
     Require(profile.UpperHudRegions[6].ExcludeUpperProbeMask == (1U << 0U) &&
                 profile.UpperHudRegions[10].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[11].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -105,13 +106,15 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     float Width() const noexcept override { return mW; }
     float Height() const noexcept override { return mH; }
 
-    void FillRect(const StarboardCtr::TitleOverlayRect& r, uint32_t, float) override {
+    void FillRect(const StarboardCtr::TitleOverlayRect& r, uint32_t col, float) override {
         CheckRect(r);
         ++FillRects;
+        FillRectColors.push_back(col);
     }
-    void FillRectCorners(const StarboardCtr::TitleOverlayRect& r, uint32_t, float, uint32_t) override {
+    void FillRectCorners(const StarboardCtr::TitleOverlayRect& r, uint32_t col, float, uint32_t) override {
         CheckRect(r);
         ++FillRects;
+        FillRectColors.push_back(col);
     }
     void StrokeRect(const StarboardCtr::TitleOverlayRect& r, uint32_t, float, float) override {
         CheckRect(r);
@@ -135,10 +138,11 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
                                                std::string_view text) override {
         return {static_cast<float>(text.size()) * size * 0.52F, size};
     }
-    void Text(StarboardCtr::TitleOverlayFont, float size, float x, float y, uint32_t,
+    void Text(StarboardCtr::TitleOverlayFont, float size, float x, float y, uint32_t col,
               std::string_view text, float) override {
         Require(std::isfinite(x) && std::isfinite(y) && size > 0.0F, "Text finite");
         Texts.emplace_back(text);
+        TextColors.push_back(col);
     }
     void Image(uint32_t, const StarboardCtr::TitleOverlayRect& r, float, float, float, float, uint32_t) override {
         CheckRect(r);
@@ -159,6 +163,8 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     int Triangles = 0;
     int Images = 0;
     int Glyphs = 0;
+    std::vector<uint32_t> FillRectColors;
+    std::vector<uint32_t> TextColors;
     std::vector<std::string> Texts;
     std::vector<StarboardCtr::TitleOverlayScreenRegion> Regions;
 
@@ -609,11 +615,27 @@ void TestOverlayModesAndRendering() {
         Require(titleFadeCanvas.FillRects == 1,
                 "TitleFade must draw smooth black fade scrim aligned with Title bottom menu");
 
+        // Bug D: at fadeAlpha >= 0.95 while LowerScreenShown is STILL true (AutoModal
+        // tearing down), hold opaque black TitleFade scrim (alpha == 1.0, SuppressAutoModal=true)
+        // so Choose a file / Title Mode Select can NEVER flash bright for 1 frame!
         in.UpperFadeAlpha = 0.96F;
+        const auto fullFadeHoldRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && fullFadeHoldRes.SuppressAutoModal &&
+                    fullFadeHoldRes.SuppressLowerHud && ov.Visible() &&
+                    std::fabs(ov.TitleFadeAlpha() - 1.0F) < 0.001F,
+                "Title full black (>= 0.95) with LowerScreenShown==true must hold opaque black TitleFade scrim while arming SuppressAutoModal");
+        RecordingCanvas fullHoldCanvas(1920.0F, 1080.0F);
+        ov.Draw(fullHoldCanvas, 1.92);
+        Require(fullHoldCanvas.FillRects == 1 && !fullHoldCanvas.FillRectColors.empty() &&
+                    fullHoldCanvas.FillRectColors[0] == StarboardCtr::PackRgba32(0, 0, 0, 255),
+                "Title full black hold must paint 100% opaque black scrim (alpha=255)");
+
+        // Once AutoModal finishes tearing down (LowerScreenShown == false), enter CutsceneClean!
+        in.LowerScreenShown = false;
         const auto fullFadeRes = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && fullFadeRes.SuppressAutoModal &&
                     fullFadeRes.SuppressLowerHud && !ov.Visible(),
-                "Title full black (>= 0.95) must suppress AutoModal cleanly");
+                "Title full black (>= 0.95) after LowerScreenShown clears must enter CutsceneClean");
 
         in.Seconds = 1.95;
         in.UpperFadeAlpha = 0.0F;
@@ -822,14 +844,22 @@ void TestOverlayModesAndRendering() {
         Require(ov.Mode() == Nsmb2OverlayMode::None && !fsRes.SuppressAutoModal && !ov.Visible(),
                 "Active File Select must use REAL 3DS UI via AutoModal (zero custom cards!)");
 
-        // WipeMgr::sTop Closed (faderState == 1, full black) suppresses AutoModal cleanly.
+        // WipeMgr Top Closed (faderState == 1, full black) arms SuppressAutoModal while
+        // holding opaque black TitleFade scrim until LowerScreenShown clears!
         snap.TopWipeActive = true;
         snap.TopWipeClosed = true;
         snap.TopWipeState = Nsmb2UiOffsets::kFaderStateClosed;
+        in.LowerScreenShown = true;
+        const auto wipeFileHoldRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && wipeFileHoldRes.SuppressAutoModal &&
+                    ov.Visible() && std::fabs(ov.TitleFadeAlpha() - 1.0F) < 0.001F,
+                "TitleMenu WipeMgr Closed with LowerScreenShown==true must hold opaque black TitleFade scrim");
+        in.LowerScreenShown = false;
         const auto wipeFileRes = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && wipeFileRes.SuppressAutoModal &&
                     !ov.Visible(),
-                "TitleMenu WipeMgr::sTop Closed (black) must suppress AutoModal");
+                "TitleMenu WipeMgr Closed after LowerScreenShown clears must enter CutsceneClean");
+        in.LowerScreenShown = true;
         snap.TopWipeActive = false;
         snap.TopWipeClosed = false;
         snap.TopWipeState = Nsmb2UiOffsets::kFaderStateOpen;
@@ -987,7 +1017,7 @@ void TestOverlayModesAndRendering() {
                     "Course Pause under PauseTop_00 dim scrim (UpperFadeAlpha=0.45) must stay CoursePauseHideHud");
             snap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
         }
-        // Tiny initial pop-in scale (< 0.25) skips ScreenRegion (zero PlaySceneInfoMeter bleed!):
+        // Tiny initial pop-in scale (< 0.25) skips drawing completely (zero bleed!):
         snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
         snap.CommonWindowAnimValid = true;
         snap.CommonWindowScale = 0.15F;
@@ -995,21 +1025,20 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseTinyCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseTinyCanvas, 5.02);
-        Require(pauseTinyCanvas.Regions.empty(),
-                "Initial Opening pop-in scale (< 0.25) must skip ScreenRegion to prevent gameplay bleed");
+        Require(pauseTinyCanvas.Regions.empty() && pauseTinyCanvas.Texts.empty(),
+                "Initial Opening pop-in scale (< 0.25) must draw nothing");
 
-        // Dynamic bleed-free crop during Opening (N_CommonW_00 scale = 0.80, alpha = 0.50):
-        snap.CommonWindowScale = 0.80F;
+        // Bug C2: Main Course Pause (LayoutType 2 = Menu2: Continue / Return to Map)
+        // renders 100% natively across Opening & Active with ZERO ScreenRegion bleed!
+        snap.CommonWindowScale = 0.85F;
         snap.CommonWindowAlpha = 0.50F;
         (void)ov.HandleInput(in, snap);
+        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Native Course Pause Menu2 must keep LowerPictureMode == AsShown (no Fresh flip)");
         RecordingCanvas pauseOpenCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseOpenCanvas, 5.05);
-        Require(pauseOpenCanvas.Regions.size() == 1U &&
-                    pauseOpenCanvas.Regions[0].SourceLeft > 40.0F &&
-                    pauseOpenCanvas.Regions[0].SourceRight < 280.0F &&
-                    pauseOpenCanvas.Regions[0].SourceTop > 32.0F &&
-                    pauseOpenCanvas.Regions[0].SourceBottom < 205.0F,
-                "Opening Pause card must dynamically tighten ScreenRegion crop to follow N_CommonW_00 scale=0.80 (zero bleed!)");
+        Require(pauseOpenCanvas.Regions.empty() && !pauseOpenCanvas.Texts.empty(),
+                "Opening native Course Pause must draw native card/pills with ZERO ScreenRegion white bleed");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
         snap.CommonWindowScale = 1.00F;
@@ -1017,12 +1046,36 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseCardCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseCardCanvas, 5.1);
-        Require(pauseCardCanvas.Regions.size() == 1U &&
-                    pauseCardCanvas.Regions[0].SourceLeft >= 17.0F &&
-                    pauseCardCanvas.Regions[0].SourceRight <= 303.0F &&
-                    pauseCardCanvas.Regions[0].SourceTop >= 16.5F &&
-                    pauseCardCanvas.Regions[0].SourceBottom <= 217.5F,
-                "Clean Pause card must crop strictly inside CommonWindowA P_YellowBase_00");
+        Require(pauseCardCanvas.Regions.empty() && !pauseCardCanvas.Texts.empty(),
+                "Active native Course Pause Menu2 must emit ZERO ScreenRegion and draw Continue / Return to Map");
+
+        // Confirm sub-dialog (LayoutType 3 = Msg2Btn) uses native yellow fade while
+        // alpha < 0.96 (zero white PlaySceneInfoMeter bleed!) and cropped ScreenRegion once opaque!
+        snap.CommonWindowLayoutType = 3U;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        snap.CommonWindowScale = 0.85F;
+        snap.CommonWindowAlpha = 0.50F;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                "Confirm sub-dialog (Msg2Btn) keeps LowerPictureMode == Fresh");
+        RecordingCanvas confirmFadeCanvas(1920.0F, 1080.0F);
+        ov.Draw(confirmFadeCanvas, 5.12);
+        Require(confirmFadeCanvas.Regions.empty() && confirmFadeCanvas.FillRects > 0,
+                "Confirm sub-dialog fade-in (alpha < 0.96) must draw native yellow card bg with ZERO ScreenRegion bleed");
+
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowScale = 1.00F;
+        snap.CommonWindowAlpha = 1.00F;
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas confirmOpaqueCanvas(1920.0F, 1080.0F);
+        ov.Draw(confirmOpaqueCanvas, 5.15);
+        Require(confirmOpaqueCanvas.Regions.size() == 1U &&
+                    confirmOpaqueCanvas.Regions[0].SourceLeft >= 17.0F &&
+                    confirmOpaqueCanvas.Regions[0].SourceRight <= 303.0F &&
+                    confirmOpaqueCanvas.Regions[0].SourceTop >= 16.5F &&
+                    confirmOpaqueCanvas.Regions[0].SourceBottom <= 217.5F,
+                "Opaque confirm sub-dialog must crop strictly inside CommonWindowA P_YellowBase_00");
+        snap.CommonWindowLayoutType = 2U;
     }
 
     // 5. Course HUD: Bigger/Tighter Star Coins, Bottom-Right Reserve Medallion,
@@ -1262,9 +1315,9 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseActiveCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseActiveCanvas, 7.02);
-        Require(ov.Visible() && pauseActiveCanvas.Regions.size() == 1U &&
-                    pauseActiveCanvas.Glyphs == 0 && pauseActiveCanvas.Texts.empty(),
-                "Active CoursePauseHideHud draws ONLY the clean cropped Pause card (zero CourseHud chrome)");
+        Require(ov.Visible() && pauseActiveCanvas.Regions.empty() &&
+                    pauseActiveCanvas.Glyphs == 0 && !pauseActiveCanvas.Texts.empty(),
+                "Active native CoursePauseHideHud Menu2 draws native Pause card (zero ScreenRegion, zero CourseHud chrome)");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
         (void)ov.HandleInput(in, snap); // frame 0 back in CourseHud
@@ -1687,8 +1740,9 @@ void TestOverlayModesAndRendering() {
             const std::array<std::string_view, 11> kLangs = {
                 "de", "fr", "es", "it", "nl", "pt", "ru", "ja", "ko", "zh-Hans", "zh-Hant",
             };
-            const std::array<std::string_view, 6> kPauseKeys = {
-                "Switch to Co-op", "Switch to Solo", "Continue", "Quick Save", "Save", "Quit",
+            const std::array<std::string_view, 8> kPauseKeys = {
+                "Switch to Co-op", "Switch to Solo", "Continue", "Quick Save",
+                "Save", "Return to Map", "Retry From Start", "Quit",
             };
             for (const std::string_view lang : kLangs) {
                 for (const std::string_view key : kPauseKeys) {
@@ -1931,6 +1985,392 @@ void TestOpeningCutsceneSkip() {
     SharedNsmb2UiGuestBridge().Reset();
 }
 
+void TestAuditStep1Fixes() {
+    using namespace StarboardTitle;
+    const auto& a = kNsmb2UiAddrsEurV0;
+    auto hasText = [](const RecordingCanvas& c, std::string_view needle) {
+        for (const auto& t : c.Texts) {
+            if (t == needle) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // =========================================================================
+    // BUG A: Dual-screen WipeMgr (0x005EC250 Scene + 0x005EC254 Course/Area)
+    //   - Both managers hold Top fader at +0x04 and Bottom fader at +0x08.
+    //   - Pipe entry/exit activates [0x005EC254] + 0x04 (WipeWave_00 Top) while
+    //     [0x005EC250] stays Open (3) -> MUST set TopWipeActive == true!
+    //   - Course Clear activates +0x08 (Bottom) ~0.4s before +0x04 (Top) ->
+    //     MUST set BottomWipeActive == true while keeping TopWipeActive == false!
+    // =========================================================================
+    {
+        MockMemory mem;
+        constexpr uint32_t kSceneWipeMgr = 0x08A00000U;
+        constexpr uint32_t kCourseWipeMgr = 0x08A10000U;
+        constexpr uint32_t kSceneTopFader = 0x08A00100U;
+        constexpr uint32_t kSceneBotFader = 0x08A00200U;
+        constexpr uint32_t kCourseTopFader = 0x08A10100U;
+        constexpr uint32_t kCourseBotFader = 0x08A10200U;
+        constexpr uint32_t kWaveLayout = 0x08A10400U;
+
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(a.WipeMgrTopInstance, kSceneWipeMgr);
+        mem.Write32(a.WipeMgrBottomInstance, kCourseWipeMgr);
+        mem.Write32(kSceneWipeMgr + Nsmb2UiOffsets::kWipeMgrTopFaderOff, kSceneTopFader);
+        mem.Write32(kSceneWipeMgr + Nsmb2UiOffsets::kWipeMgrBottomFaderOff, kSceneBotFader);
+        mem.Write32(kCourseWipeMgr + Nsmb2UiOffsets::kWipeMgrTopFaderOff, kCourseTopFader);
+        mem.Write32(kCourseWipeMgr + Nsmb2UiOffsets::kWipeMgrBottomFaderOff, kCourseBotFader);
+
+        // Start all 4 faders Open (3).
+        mem.Write8(kSceneTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        mem.Write8(kSceneBotFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        mem.Write8(kCourseTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        mem.Write8(kCourseBotFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        {
+            const auto openSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(!openSnap.TopWipeActive && !openSnap.BottomWipeActive &&
+                        !openSnap.TopWipeClosed && !openSnap.BottomWipeClosed,
+                    "Bug A: all 4 WipeMgr faders Open must report TopWipeActive=false, BottomWipeActive=false");
+        }
+
+        // Pipe entry: [0x005EC254] + 0x04 (WipeWave_00 Top) enters FadingOut (0) while 0x005EC250 stays Open!
+        mem.Write8(kCourseTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateFadingOut);
+        mem.Write32(kCourseTopFader + Nsmb2UiOffsets::kFaderLayoutPtrOff, kWaveLayout);
+        const float waveLen = 30.0F;
+        const float waveHalf = 15.0F;
+        mem.Write32(kWaveLayout + Nsmb2UiOffsets::kFaderLayoutFadeOutLenOff, std::bit_cast<uint32_t>(waveLen));
+        mem.Write32(kWaveLayout + Nsmb2UiOffsets::kFaderLayoutFadeOutFrameOff, std::bit_cast<uint32_t>(waveHalf));
+        {
+            const auto pipeOutSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(pipeOutSnap.TopWipeActive && !pipeOutSnap.BottomWipeActive &&
+                        pipeOutSnap.TopWipeState == Nsmb2UiOffsets::kFaderStateFadingOut &&
+                        pipeOutSnap.TopWipeAlpha > 0.45F && pipeOutSnap.TopWipeAlpha < 0.58F,
+                    "Bug A: 0x005EC254 + 0x04 WipeWave_00 FadingOut must activate TopWipeActive with live alpha");
+            Nsmb2NsmbudOverlay ov;
+            ov.DisableAssetLoadForTest(true);
+            StarboardCtr::TitleOverlayInput in{};
+            in.LowerHudPresent = true;
+            const auto res = ov.HandleInput(in, pipeOutSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean &&
+                        res.HideHud && res.SuppressLowerHud && res.SuppressAutoModal && !ov.Visible(),
+                    "Bug A: active pipe WipeWave_00 on 0x005EC254 + 0x04 must hide all HUD via CutsceneClean");
+        }
+
+        // Pipe black hold: [0x005EC254] + 0x04 Closed (1).
+        mem.Write8(kCourseTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateClosed);
+        {
+            const auto pipeClosedSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(pipeClosedSnap.TopWipeActive && pipeClosedSnap.TopWipeClosed &&
+                        !pipeClosedSnap.BottomWipeActive && pipeClosedSnap.TopWipeAlpha == 1.0F,
+                    "Bug A: 0x005EC254 + 0x04 Closed must set TopWipeClosed=true, Alpha=1.0");
+        }
+
+        // Pipe exit: [0x005EC254] + 0x04 FadingIn (2).
+        mem.Write8(kCourseTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateFadingIn);
+        mem.Write32(kWaveLayout + Nsmb2UiOffsets::kFaderLayoutFadeInLenOff, std::bit_cast<uint32_t>(waveLen));
+        mem.Write32(kWaveLayout + Nsmb2UiOffsets::kFaderLayoutFadeInFrameOff, std::bit_cast<uint32_t>(waveHalf));
+        {
+            const auto pipeInSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(pipeInSnap.TopWipeActive && !pipeInSnap.TopWipeClosed &&
+                        pipeInSnap.TopWipeState == Nsmb2UiOffsets::kFaderStateFadingIn &&
+                        !pipeInSnap.BottomWipeActive,
+                    "Bug A: 0x005EC254 + 0x04 FadingIn must hold TopWipeActive until pipe wipe completes");
+        }
+
+        // Course Clear: BOTH +0x04 Top slots Open (3), while Scene/Course +0x08 Bottom slots FadingOut/Closed!
+        mem.Write8(kCourseTopFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateOpen);
+        mem.Write8(kSceneBotFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateFadingOut);
+        mem.Write8(kCourseBotFader + Nsmb2UiOffsets::kFaderStateOff, Nsmb2UiOffsets::kFaderStateClosed);
+        {
+            const auto clearBotSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+            Require(!clearBotSnap.TopWipeActive && !clearBotSnap.TopWipeClosed &&
+                        clearBotSnap.BottomWipeActive && clearBotSnap.BottomWipeClosed &&
+                        clearBotSnap.BottomWipeAlpha == 1.0F,
+                    "Bug A: +0x08 Bottom wipe alone on either WipeMgr must NOT trip TopWipeActive (Course Clear safe!)");
+            Nsmb2NsmbudOverlay ov;
+            ov.DisableAssetLoadForTest(true);
+            StarboardCtr::TitleOverlayInput in{};
+            in.LowerHudPresent = true;
+            const auto res = ov.HandleInput(in, clearBotSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !res.HideHud && !res.SuppressLowerHud,
+                    "Bug A: Course Clear early +0x08 bottom wipe alone keeps CourseHud visible without premature cut");
+        }
+    }
+
+    // =========================================================================
+    // BUG B: COURSE CLEAR! sparkle trips input.DialogVisible == true
+    //   - ScCourse must ignore generic DialogVisible so empty Star Coin rings
+    //     and Reserve Medallion never vanish or 1-frame flash at f439!
+    //   - Genuine ScCourse dialogs/pause (CommonWindowState != Hidden) still
+    //     transition cleanly to CoursePauseHideHud!
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 12.0;
+        in.LowerHudPresent = true;
+        in.LowerScreenShown = false;
+        in.DialogVisible = true; // Sparkle quad (313.9x64.8) during COURSE CLEAR!
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseStarCoinsMask = 0x00U; // 3 empty Star Coin rings!
+        snap.ReserveItemValid = true;
+        snap.ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
+
+        for (int f = 0; f < 4; ++f) {
+            in.Seconds += 0.016;
+            in.DialogVisible = (f != 2); // Toggle true -> true -> false -> true (simulates f439 sparkle shrink!)
+            const auto res = ov.HandleInput(in, snap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                        !res.HideHud && !res.SuppressLowerHud,
+                    "Bug B: ScCourse with DialogVisible toggling during COURSE CLEAR! must stay steadily in CourseHud");
+            RecordingCanvas c(1920.0F, 1080.0F);
+            ov.Draw(c, in.Seconds);
+            Require(c.Glyphs == 1 && c.Circles >= 4,
+                    "Bug B: CourseHud must keep drawing all 3 empty Star Coin rings + Reserve Medallion during COURSE CLEAR!");
+        }
+
+        // Genuine ScCourse modal (CommonWindowA Active) still switches cleanly to CoursePauseHideHud!
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowLayoutType = 3U;
+        const auto dlgRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud &&
+                    dlgRes.HideHud && dlgRes.SuppressAutoModal && dlgRes.SuppressLowerHud,
+                "Bug B: genuine ScCourse CommonWindowA dialog still switches to CoursePauseHideHud");
+    }
+
+    // =========================================================================
+    // BUG C2: Native Course Pause (Menu2 / Menu3) + Confirm Sub-Dialogs +
+    //         Disabled "Return to Map" + World Map Pause f43 Opening Polish
+    // =========================================================================
+    {
+        // 1. Read CommonWindowA mButtons[2..5] enabled flags (+0x1C8 bit 0) from guest RAM.
+        MockMemory mem;
+        constexpr uint32_t kCw = 0x08B00000U;
+        constexpr uint32_t kCwState = 0x08B04000U;
+        constexpr uint32_t kCwNull = 0x08B05000U;
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(a.CommonWindowAInstance, kCw);
+        mem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
+        mem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowLayoutType, 2U); // Menu2
+        mem.Write32(kCw + Nsmb2UiOffsets::kCommonWindowNullPane, kCwNull);
+        const float sc1 = 1.0F;
+        mem.Write32(kCwNull + Nsmb2UiOffsets::kLytPaneScaleXOff, std::bit_cast<uint32_t>(sc1));
+        mem.Write8(kCwNull + Nsmb2UiOffsets::kLytPaneAlphaOff, 255U);
+
+        // Uncleared course: btn[2] (Continue) enabled, btn[3] (Return to Map) disabled!
+        for (uint32_t slot = 0U; slot < 4U; ++slot) {
+            const uint32_t btnAddr = kCw + Nsmb2UiOffsets::kCommonWindowBtnArray +
+                (Nsmb2UiOffsets::kCommonWindowMenuBtnStart + slot) * Nsmb2UiOffsets::kCommonWindowBtnStride;
+            mem.Write32(btnAddr + Nsmb2UiOffsets::kButtonFlagsOffset, (slot == 0U) ? 1U : 0U);
+        }
+        const auto unclearedSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(unclearedSnap.CommonWindowBtnEnabledValid &&
+                    unclearedSnap.CommonWindowMenuBtnEnabledMask == 0x01U,
+                "Bug C2: uncleared Course Pause must decode btn[2]=enabled, btn[3]=disabled (mask 0x01)");
+
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 20.0;
+
+        // Render uncleared Menu2 Course Pause: Continue (gold) + Return to Map (gray 160,160,160), ZERO ScreenRegion!
+        const auto uncRes = ov.HandleInput(in, unclearedSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && uncRes.HideHud &&
+                    uncRes.SuppressAutoModal && uncRes.SuppressLowerHud &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Bug C2: native Course Pause Menu2 keeps LowerPictureMode == AsShown and hides HUD");
+        RecordingCanvas uncCanvas(1920.0F, 1080.0F);
+        ov.Draw(uncCanvas, 20.0);
+        Require(uncCanvas.Regions.empty() && hasText(uncCanvas, "Continue") &&
+                    hasText(uncCanvas, "Return to Map"),
+                "Bug C2: native Menu2 Course Pause draws Continue & Return to Map with ZERO ScreenRegion");
+        bool sawMutedGray = false;
+        for (size_t i = 0U; i < uncCanvas.Texts.size(); ++i) {
+            if (uncCanvas.Texts[i] == "Return to Map" &&
+                uncCanvas.TextColors[i] == StarboardCtr::PackRgba32(160, 160, 160, 255)) {
+                sawMutedGray = true;
+            }
+        }
+        Require(sawMutedGray,
+                "Bug C2: disabled Return to Map on uncleared course must render in muted gray (160,160,160)");
+
+        // Touch on disabled Return to Map swallows pointer without sending GuestTouch;
+        // touch on enabled Continue emits GuestTouch(160, 91)!
+        const auto lay1080 = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(1920.0F, 1080.0F);
+        const auto btn0 = Nsmb2NsmbudOverlay::ComputeCoursePauseButtonRect(lay1080.PauseCardRect, 2U, 0U);
+        const auto btn1 = Nsmb2NsmbudOverlay::ComputeCoursePauseButtonRect(lay1080.PauseCardRect, 2U, 1U);
+        in.PointerDown = true;
+        in.PointerX = (btn1.X + btn1.W * 0.5F) / 1920.0F;
+        in.PointerY = (btn1.Y + btn1.H * 0.5F) / 1080.0F;
+        const auto disTouch = ov.HandleInput(in, unclearedSnap);
+        Require(disTouch.SwallowPointer && !disTouch.GuestTouch,
+                "Bug C2: touch on disabled Return to Map swallows pointer without GuestTouch");
+        in.PointerX = (btn0.X + btn0.W * 0.5F) / 1920.0F;
+        in.PointerY = (btn0.Y + btn0.H * 0.5F) / 1080.0F;
+        const auto enTouch = ov.HandleInput(in, unclearedSnap);
+        Require(enTouch.SwallowPointer && enTouch.GuestTouch &&
+                    enTouch.GuestTouchX == 160U && enTouch.GuestTouchY == 91U,
+                "Bug C2: touch on Continue emits exact Menu2 N_BtnAll_02 GuestTouch(160, 91)");
+        in.PointerDown = false;
+
+        // 2. Full Opening -> Active (cursor 0 -> 1) -> Closing alpha sweep (0.0 -> 0.5 -> 1.0 -> 0.5 -> 0.0):
+        //    ZERO ScreenRegion across every single animation frame!
+        auto clearedSnap = unclearedSnap;
+        clearedSnap.CommonWindowMenuBtnEnabledMask = 0x03U; // Both Continue & Return to Map enabled!
+        const std::array<std::tuple<Nsmb2PanelLifecycle, float, float, int32_t, bool>, 5> sweep = {{
+            {Nsmb2PanelLifecycle::Opening, 0.80F, 0.00F, 0, false},
+            {Nsmb2PanelLifecycle::Opening, 0.90F, 0.50F, 0, true},
+            {Nsmb2PanelLifecycle::Active,  1.00F, 1.00F, 1, true},
+            {Nsmb2PanelLifecycle::Closing, 0.95F, 0.50F, 0, true},  // Guest clears selected ptr on Closing; holds cursor 1!
+            {Nsmb2PanelLifecycle::Closing, 0.90F, 0.00F, 0, false},
+        }};
+        for (const auto& [st, sc, al, guestCur, expectDraw] : sweep) {
+            clearedSnap.CommonWindowState = st;
+            clearedSnap.CommonWindowScale = sc;
+            clearedSnap.CommonWindowAlpha = al;
+            clearedSnap.CommonWindowCursor = guestCur;
+            in.Seconds += 0.016;
+            (void)ov.HandleInput(in, clearedSnap);
+            if (st == Nsmb2PanelLifecycle::Active || st == Nsmb2PanelLifecycle::Closing) {
+                Require(ov.CoursePauseCursor() == 1U,
+                        "Bug C2: CoursePauseCursor must follow slot 1 while Active and hold slot 1 during Closing");
+            }
+            RecordingCanvas c(1920.0F, 1080.0F);
+            ov.Draw(c, in.Seconds);
+            Require(c.Regions.empty(),
+                    "Bug C2: native Course Pause must NEVER emit ScreenRegion across Opening/Active/Closing");
+            Require((!c.Texts.empty()) == expectDraw,
+                    "Bug C2: native Course Pause draws when alpha > 0.02 and skips cleanly at alpha == 0.0");
+        }
+
+        // 3. Coin Rush Course Pause (LayoutType == 1, Menu3: Continue / Retry From Start / Quit):
+        auto crSnap = clearedSnap;
+        crSnap.CommonWindowLayoutType = 1U;
+        crSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        crSnap.CommonWindowScale = 1.0F;
+        crSnap.CommonWindowAlpha = 1.0F;
+        crSnap.CommonWindowCursor = 2;
+        crSnap.CommonWindowMenuBtnEnabledMask = 0x07U;
+        (void)ov.HandleInput(in, crSnap);
+        Require(ov.CoursePauseCursor() == 2U &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Bug C2: Coin Rush Menu3 Course Pause selects slot 2 with LowerPictureMode == AsShown");
+        RecordingCanvas crCanvas(1920.0F, 1080.0F);
+        ov.Draw(crCanvas, 20.5);
+        Require(crCanvas.Regions.empty() && hasText(crCanvas, "Continue") &&
+                    hasText(crCanvas, "Retry From Start") && hasText(crCanvas, "Quit"),
+                "Bug C2: Coin Rush Menu3 renders Continue / Retry From Start / Quit natively with zero ScreenRegion");
+
+        // 4. Confirm sub-dialog (LayoutType == 3, Msg2Btn): zero ScreenRegion bleed on fade-in/out!
+        auto cfgSnap = clearedSnap;
+        cfgSnap.CommonWindowLayoutType = 3U;
+        cfgSnap.CommonWindowState = Nsmb2PanelLifecycle::Closing;
+        cfgSnap.CommonWindowScale = 0.95F;
+        cfgSnap.CommonWindowAlpha = 0.50F;
+        (void)ov.HandleInput(in, cfgSnap);
+        RecordingCanvas cfgCloseCan(1920.0F, 1080.0F);
+        ov.Draw(cfgCloseCan, 20.6);
+        Require(cfgCloseCan.Regions.empty() && cfgCloseCan.FillRects > 0,
+                "Bug C2: confirm sub-dialog Closing (alpha=0.50 < 0.96) must NOT blit ScreenRegion (zero white bleed!)");
+
+        // 5. World Map Pause f43 polish: Opening alpha == 0.0 hides HUD immediately while waiting
+        //    for CommonWindowAlpha > 0.02F to fade in, and keeps LowerPictureMode == AsShown!
+        Nsmb2UiGuestSnapshot wmPause{};
+        wmPause.Valid = true;
+        wmPause.Scene = Nsmb2SceneId::CourseSelect;
+        wmPause.CoursePauseTopState = Nsmb2PanelLifecycle::Opening;
+        wmPause.CommonWindowState = Nsmb2PanelLifecycle::Opening;
+        wmPause.CommonWindowLayoutType = 1U;
+        wmPause.CommonWindowAnimValid = true;
+        wmPause.CommonWindowScale = 0.80F;
+        wmPause.CommonWindowAlpha = 0.00F;
+        const auto wmOpen0 = ov.HandleInput(in, wmPause);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapPause &&
+                    wmOpen0.HideHud && wmOpen0.SuppressLowerHud && wmOpen0.SuppressAutoModal &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Bug C2: WorldMapPause Frame 0 sets HideHud immediately and keeps LowerPictureMode == AsShown");
+        RecordingCanvas wmF0Can(1920.0F, 1080.0F);
+        ov.Draw(wmF0Can, 20.7);
+        Require(wmF0Can.FillRects == 0 && wmF0Can.Texts.empty(),
+                "Bug C2: WorldMapPause Frame 0 (alpha=0.0) waits 1f for HideHud to clear World Map HUD cleanly");
+        wmPause.CommonWindowScale = 0.88F;
+        wmPause.CommonWindowAlpha = 0.45F;
+        (void)ov.HandleInput(in, wmPause);
+        RecordingCanvas wmF1Can(1920.0F, 1080.0F);
+        ov.Draw(wmF1Can, 20.72);
+        Require(wmF1Can.Regions.empty() && hasText(wmF1Can, "Continue"),
+                "Bug C2: WorldMapPause fades in cleanly once CommonWindowAlpha > 0.02");
+    }
+
+    // =========================================================================
+    // BUG D: Title File Select fade-out opaque black scrim hold until !LowerScreenShown
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 30.0;
+        in.LowerScreenShown = true;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::TitleMenu;
+        snap.FileSelectState = Nsmb2PanelLifecycle::Active;
+
+        // Mid fade-out (0.60): TitleFade, AutoModal stays alive, partial black scrim.
+        in.UpperFadeAlpha = 0.60F;
+        const auto rMid = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && !rMid.SuppressAutoModal && ov.Visible(),
+                "Bug D: File Select mid-fade (0.60) keeps AutoModal alive under TitleFade scrim");
+
+        // Full black (1.00) while LowerScreenShown STILL true (AutoModal tearing down):
+        // MUST stay TitleFade with SuppressAutoModal=true AND opaque black scrim (alpha == 255)!
+        in.UpperFadeAlpha = 1.00F;
+        const auto rHold = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && rHold.SuppressAutoModal &&
+                    ov.Visible() && ov.TitleFadeAlpha() == 1.0F,
+                "Bug D: File Select at fadeAlpha=1.0 with LowerScreenShown=true must hold TitleFade + SuppressAutoModal");
+        RecordingCanvas holdCan(1920.0F, 1080.0F);
+        ov.Draw(holdCan, 30.02);
+        Require(holdCan.FillRects == 1 && holdCan.FillRectColors.size() == 1U &&
+                    holdCan.FillRectColors[0] == StarboardCtr::PackRgba32(0, 0, 0, 255),
+                "Bug D: opaque black scrim (alpha=255) covers Choose a file until AutoModal tears down");
+
+        // Next frame: AutoModal finished tearing down (LowerScreenShown == false) -> CutsceneClean!
+        in.LowerScreenShown = false;
+        const auto rDone = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && rDone.SuppressAutoModal && !ov.Visible(),
+                "Bug D: once LowerScreenShown clears, TitleMenu enters CutsceneClean with 0 scrim rects");
+
+        // BottomWipeClosed with LowerScreenShown=true also holds opaque black scrim!
+        in.UpperFadeAlpha = 0.0F;
+        in.LowerScreenShown = true;
+        snap.BottomWipeClosed = true;
+        const auto rBotHold = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::TitleFade && rBotHold.SuppressAutoModal &&
+                    ov.TitleFadeAlpha() == 1.0F,
+                "Bug D: BottomWipeClosed with LowerScreenShown=true also holds opaque TitleFade scrim");
+        snap.BottomWipeClosed = false;
+
+        // Attract cutscene (TitleAttractDemoState == 3) still returns CutsceneClean (never black box on grass!).
+        snap.TitleAttractDemoActive = true;
+        snap.TitleAttractDemoState = 3U;
+        in.LowerScreenShown = true;
+        const auto rAttract = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && rAttract.SuppressAutoModal && !ov.Visible(),
+                "Bug D: Title attract cutscene stays CutsceneClean (!Visible) even if LowerScreenShown lingers");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1939,6 +2379,7 @@ int main() {
     TestGuestSnapshotReader();
     TestOverlayModesAndRendering();
     TestOpeningCutsceneSkip();
+    TestAuditStep1Fixes();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

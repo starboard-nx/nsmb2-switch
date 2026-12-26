@@ -317,6 +317,44 @@ class Nsmb2NsmbudOverlay {
         return out;
     }
 
+    // Exact button rects for NSMB2 CommonWindowA Menu2 (2 buttons: Continue /
+    // Return to Map) and Menu3 (3 buttons: Continue / Retry From Start / Quit),
+    // matching CommonWindowA_00_Menu2.bclan (y=+29,-17) and Menu3.bclan
+    // (y=+50,+4,-42) relative to P_YellowBase_00 center (0,+3), height 203.
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeCoursePauseButtonRect(
+        const StarboardCtr::TitleOverlayRect& cardRect,
+        uint8_t buttonCount, uint8_t slotIndex) noexcept {
+        if (!cardRect.Valid() || slotIndex >= buttonCount ||
+            (buttonCount != 2U && buttonCount != 3U)) {
+            return {};
+        }
+        constexpr std::array<float, 2> kMenu2CenterYFrac = {0.3719F, 0.5985F};
+        constexpr std::array<float, 3> kMenu3CenterYFrac = {0.2685F, 0.4951F, 0.7217F};
+        constexpr float kBtnWidthFrac = 0.915F;
+        constexpr float kBtnHeightFrac = 0.218F;
+        const float yFrac = (buttonCount == 3U)
+            ? kMenu3CenterYFrac[slotIndex]
+            : kMenu2CenterYFrac[slotIndex];
+        const float pillW = cardRect.W * kBtnWidthFrac;
+        const float pillH = cardRect.H * kBtnHeightFrac;
+        const float pillX = cardRect.X + (cardRect.W - pillW) * 0.5F;
+        const float cy = cardRect.Y + cardRect.H * yFrac;
+        return {pillX, cy - pillH * 0.5F, pillW, pillH};
+    }
+
+    // True when ScCourse is showing NSMB2's main Course Pause menu (Menu2 = Normal
+    // Continue/Return to Map, or Menu3 = Coin Rush Continue/Retry From Start/Quit)
+    // so it renders 100% natively (zero ScreenRegion white PlaySceneInfoMeter bleed
+    // during Opening/Closing and zero LowerPictureMode::Fresh flip!).
+    [[nodiscard]] static constexpr bool IsNativeCoursePauseMenu(
+        const Nsmb2UiGuestSnapshot& snap) noexcept {
+        return snap.Valid &&
+               snap.Scene == Nsmb2SceneId::Course &&
+               IsPanelVisible(snap.CommonWindowState) &&
+               (snap.CommonWindowLayoutType == 1U || snap.CommonWindowLayoutType == 2U) &&
+               !snap.CommonWindowWaitSpinner;
+    }
+
     // Exact inner ScreenRegion rect inside PauseCardRect tucked cleanly beneath
     // mTexPauseCardFrame's rounded golden border so all 4 square ScreenRegion
     // corners stay strictly inside the opaque rounded border rim!
@@ -414,10 +452,16 @@ class Nsmb2NsmbudOverlay {
                 const bool inAttractCutscene =
                     (snap.TitleAttractDemoState >= 2U) ||
                     (snap.TitleAttractDemoActive && snap.TitleAttractDemoState == 0U);
-                if (inAttractCutscene ||
-                    snap.TopWipeClosed || snap.BottomWipeClosed ||
-                    fadeAlpha >= 0.95F) {
+                if (inAttractCutscene) {
                     return Nsmb2OverlayMode::CutsceneClean;
+                }
+                if (snap.TopWipeClosed || snap.BottomWipeClosed ||
+                    fadeAlpha >= 0.95F) {
+                    // Hold opaque TitleFade black scrim until AutoModal finishes
+                    // tearing down (!input.LowerScreenShown) so Choose a file /
+                    // Title Mode Select can never flash bright for 1 frame!
+                    return input.LowerScreenShown ? Nsmb2OverlayMode::TitleFade
+                                                  : Nsmb2OverlayMode::CutsceneClean;
                 }
                 if (fadeAlpha > 0.01F || snap.TitleAttractDemoState == 1U) {
                     return input.LowerScreenShown ? Nsmb2OverlayMode::TitleFade
@@ -470,7 +514,10 @@ class Nsmb2NsmbudOverlay {
             //   2. Upper-screen wipes/fades (TopWipeActive || UpperFadeAlpha >= 0.05F) ->
             //      CutsceneClean. NEVER cut on BottomWipeActive alone (at level end
             //      BottomWipeActive starts ~0.4s before TopWipeActive!).
-            //   3. Manual LowerScreenShown / DialogVisible -> None.
+            //   3. Manual LowerScreenShown -> None. Do NOT cut on generic DialogVisible
+            //      here: COURSE CLEAR! sparkles trip DialogVisible while genuine
+            //      ScCourse dialogs/pause panels are authoritatively caught by
+            //      IsPanelVisible(snap.CommonWindowState) in step 1!
             //   4. Active gameplay (!input.HideHud) -> CourseHud WITHOUT depending on
             //      input.LowerHudPresent (prevents permanent SuppressLowerHud feedback
             //      deadlock after Frame-1 TopWipeActive!).
@@ -482,7 +529,7 @@ class Nsmb2NsmbudOverlay {
                 if (snap.TopWipeActive || input.UpperFadeAlpha >= 0.05F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
-                if (input.LowerScreenShown || input.DialogVisible) {
+                if (input.LowerScreenShown) {
                     return Nsmb2OverlayMode::None;
                 }
                 if (!input.HideHud) {
@@ -516,12 +563,16 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] bool Visible() const noexcept;
 
     [[nodiscard]] StarboardCtr::TitleOverlayLowerPicture LowerPictureMode() const noexcept {
-        return (mMode == Nsmb2OverlayMode::WorldMapHud ||
-                mMode == Nsmb2OverlayMode::WorldMapFullView ||
-                mMode == Nsmb2OverlayMode::CoursePauseHideHud ||
-                mMode == Nsmb2OverlayMode::WorldMapPause)
-            ? StarboardCtr::TitleOverlayLowerPicture::Fresh
-            : StarboardCtr::TitleOverlayLowerPicture::AsShown;
+        if (mMode == Nsmb2OverlayMode::WorldMapHud ||
+            mMode == Nsmb2OverlayMode::WorldMapFullView) {
+            return StarboardCtr::TitleOverlayLowerPicture::Fresh;
+        }
+        if (mMode == Nsmb2OverlayMode::CoursePauseHideHud &&
+            IsPanelVisible(mSnap.CommonWindowState) &&
+            !IsNativeCoursePauseMenu(mSnap)) {
+            return StarboardCtr::TitleOverlayLowerPicture::Fresh;
+        }
+        return StarboardCtr::TitleOverlayLowerPicture::AsShown;
     }
 
     void Draw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
@@ -557,6 +608,7 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] bool HasActiveReserveItemForTest() const noexcept { return HasActiveReserveItem(); }
     [[nodiscard]] uint8_t FullWorldMapCursor() const noexcept { return mWorldMapCursor; }
     [[nodiscard]] uint8_t WorldMapPauseCursor() const noexcept { return mWorldMapPauseCursor; }
+    [[nodiscard]] uint8_t CoursePauseCursor() const noexcept { return mCoursePauseCursor; }
     void SetLanguageOverrideForTest(std::string_view lang) noexcept { mLangOverride = lang; }
     void DisableAssetLoadForTest(bool disable) noexcept { mSkipAssetLoadForTest = disable; }
 
@@ -589,6 +641,16 @@ class Nsmb2NsmbudOverlay {
     void DrawCourseHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapHud(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapFullView(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
+    void DrawPauseCardBackground(StarboardCtr::TitleOverlayCanvas& canvas,
+                                 const StarboardCtr::TitleOverlayRect& card,
+                                 float s, float animAlpha) const noexcept;
+    void DrawPausePillButton(StarboardCtr::TitleOverlayCanvas& canvas,
+                             const StarboardCtr::TitleOverlayRect& pill,
+                             float cardH, float s, float animAlpha,
+                             std::string_view label, std::string_view lang,
+                             bool selected, bool disabled,
+                             float cursorPulse, float slotFlash) const noexcept;
+    void DrawNativeCoursePause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawTitleFade(StarboardCtr::TitleOverlayCanvas& canvas) noexcept;
@@ -642,6 +704,7 @@ class Nsmb2NsmbudOverlay {
     bool mFullWorldMapOpen = false;
     uint8_t mWorldMapCursor = 0U;
     uint8_t mWorldMapPauseCursor = 0U;
+    uint8_t mCoursePauseCursor = 0U;
     int32_t mPendingPauseButtonId = -1;
     uint8_t mPauseConfirmSlot = 0xFFU;
     double mPauseConfirmFlashAt = -10.0;

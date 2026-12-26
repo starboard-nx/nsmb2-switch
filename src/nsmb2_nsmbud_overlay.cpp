@@ -814,6 +814,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             mWorldMapPauseCursor = 0U;
             mPendingPauseButtonId = -1;
             mPauseConfirmSlot = 0xFFU;
+        } else if (mMode == Nsmb2OverlayMode::CoursePauseHideHud) {
+            mCoursePauseCursor = 0U;
         }
     } else if (mModeFrames < 0xFFFFFFFFU) {
         ++mModeFrames;
@@ -842,12 +844,31 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     case Nsmb2OverlayMode::CoursePauseHideHud:
         // Suppress AutoModal (eliminates dark-rim rectangular chrome AND enables
-        // SetHideHud(true) to drop upper Coins/Timer/TotalCoins cleanly!), while
-        // DrawPauseCard presents NSMB2's REAL CommonWindowA buttons inside our
-        // transparent-corner rounded yellow frame!
+        // SetHideHud(true) to drop upper Coins/Timer/TotalCoins cleanly!).
+        // Main Course Pause (Menu2/Menu3) renders 100% natively via DrawNativeCoursePause
+        // with zero ScreenRegion bleed; confirm/wait sub-dialogs use DrawPauseCard!
         res.SuppressAutoModal = true;
         res.HideHud = true;
         res.SuppressLowerHud = true;
+        if (IsNativeCoursePauseMenu(snap)) {
+            const uint8_t btnCount = (snap.CommonWindowLayoutType == 1U) ? 3U : 2U;
+            if (snap.CommonWindowState == Nsmb2PanelLifecycle::Opening) {
+                mCoursePauseCursor = 0U;
+            } else if (snap.CommonWindowState == Nsmb2PanelLifecycle::Active ||
+                       snap.CommonWindowState == Nsmb2PanelLifecycle::SubState) {
+                if (snap.CommonWindowCursor >= 0 &&
+                    snap.CommonWindowCursor < static_cast<int32_t>(btnCount)) {
+                    mCoursePauseCursor = static_cast<uint8_t>(snap.CommonWindowCursor);
+                }
+            }
+            if (mCoursePauseCursor >= btnCount) {
+                mCoursePauseCursor = 0U;
+            }
+            if (snap.CommonWindowBtnEnabledValid &&
+                (snap.CommonWindowMenuBtnEnabledMask & static_cast<uint8_t>(1U << mCoursePauseCursor)) == 0U) {
+                mCoursePauseCursor = 0U;
+            }
+        }
         RoutePauseCardTouch(input, res);
         break;
 
@@ -1017,10 +1038,17 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     case Nsmb2OverlayMode::TitleFade:
         // Keep AutoModal alive while smoothly fading the Title bottom menu or
-        // StartUp SD card dialog to black; once StartUp Closing hits full black,
-        // arm SuppressAutoModal so Rule 2 exiting never flashes stale VRAM.
+        // StartUp SD card dialog to black; once StartUp Closing hits full black
+        // OR TitleMenu reaches full black (>= 0.95F / Closed wipe), arm
+        // SuppressAutoModal and hold an opaque black scrim (alpha = 1.0F) until
+        // AutoModal finishes tearing down (!LowerScreenShown) so Choose a file /
+        // Title Mode Select can never pop bright for 1 frame!
         if (snap.Valid && snap.Scene == Nsmb2SceneId::StartUp &&
             mTitleFadeAlpha >= 0.99F) {
+            res.SuppressAutoModal = true;
+        } else if (snap.Valid && snap.Scene == Nsmb2SceneId::TitleMenu &&
+                   (snap.TopWipeClosed || snap.BottomWipeClosed || mTitleFadeAlpha >= 0.95F)) {
+            mTitleFadeAlpha = 1.0F;
             res.SuppressAutoModal = true;
         }
         break;
@@ -1065,12 +1093,43 @@ void Nsmb2NsmbudOverlay::RoutePauseCardTouch(
         return;
     }
     const auto layout = ComputePauseMenuLayout(mLastCanvasW, mLastCanvasH);
+    const float px = input.PointerX * mLastCanvasW;
+    const float py = input.PointerY * mLastCanvasH;
+    if (IsNativeCoursePauseMenu(mSnap)) {
+        const uint8_t btnCount = (mSnap.CommonWindowLayoutType == 1U) ? 3U : 2U;
+        // Exact 3DS CommonWindowA N_BtnAll_02..04 touch Y centers (120 - y_bclan):
+        //   Menu2: y=+29 -> 91, y=-17 -> 137
+        //   Menu3: y=+50 -> 70, y=+4 -> 116, y=-42 -> 162
+        constexpr std::array<uint16_t, 2> kMenu2TouchY = {91U, 137U};
+        constexpr std::array<uint16_t, 3> kMenu3TouchY = {70U, 116U, 162U};
+        for (uint8_t i = 0U; i < btnCount; ++i) {
+            const Rect btn = ComputeCoursePauseButtonRect(layout.PauseCardRect, btnCount, i);
+            if (btn.Valid() && px >= btn.X && px <= btn.X + btn.W &&
+                py >= btn.Y && py <= btn.Y + btn.H) {
+                res.SwallowPointer = true;
+                const bool enabled = !mSnap.CommonWindowBtnEnabledValid ||
+                    (mSnap.CommonWindowMenuBtnEnabledMask & static_cast<uint8_t>(1U << i)) != 0U;
+                if (enabled) {
+                    res.GuestTouch = true;
+                    res.GuestTouchX = 160U;
+                    res.GuestTouchY = (btnCount == 3U) ? kMenu3TouchY[i] : kMenu2TouchY[i];
+                }
+                return;
+            }
+        }
+        if (layout.PauseCardRect.Valid() &&
+            px >= layout.PauseCardRect.X &&
+            px <= layout.PauseCardRect.X + layout.PauseCardRect.W &&
+            py >= layout.PauseCardRect.Y &&
+            py <= layout.PauseCardRect.Y + layout.PauseCardRect.H) {
+            res.SwallowPointer = true;
+        }
+        return;
+    }
     const Rect inner = ComputePauseCardInnerRect(layout.PauseCardRect);
     if (!inner.Valid()) {
         return;
     }
-    const float px = input.PointerX * mLastCanvasW;
-    const float py = input.PointerY * mLastCanvasH;
     if (px >= inner.X && px <= inner.X + inner.W &&
         py >= inner.Y && py <= inner.Y + inner.H) {
         res.SwallowPointer = true;
@@ -1441,11 +1500,188 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
     (void)DrawSwitchHintPair(canvas, B::B, str.CloseHint, fx, fcy, gSz, fSz, kColWhite, s, t);
 }
 
-void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double /*seconds*/) noexcept {
-    // Render cleanly across Opening / Active / SubState / Closing (zero 0.27s delay!)
-    // by tracking N_CommonW_00's live scale & alpha from guest RAM so our ScreenRegion
-    // crop stays strictly inside P_YellowBase_00 on every single animation frame.
+void Nsmb2NsmbudOverlay::DrawPauseCardBackground(
+    Canvas& canvas, const Rect& card, float s, float animAlpha) const noexcept {
+    if (mTexPauseCardBg != 0U) {
+        const float padX = card.W * (6.0F / 500.0F);
+        const float padTop = card.H * (4.0F / 352.0F);
+        const float padBot = card.H * (8.0F / 352.0F);
+        canvas.Image(mTexPauseCardBg,
+                     {card.X - padX, card.Y - padTop, card.W + 2.0F * padX, card.H + padTop + padBot},
+                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
+    } else {
+        const float rad = std::max(8.0F, 12.0F * s);
+        canvas.FillRect({card.X, card.Y + 3.0F * s, card.W, card.H},
+                        ScaleAlpha(Rgba(12, 10, 8, 128), animAlpha), rad);
+        canvas.FillRect(card, ScaleAlpha(Rgba(255, 236, 44, 255), animAlpha), rad);
+        canvas.StrokeRect(card, ScaleAlpha(Rgba(56, 50, 42, 255), animAlpha),
+                          rad, std::max(3.0F, 4.5F * s));
+    }
+}
+
+void Nsmb2NsmbudOverlay::DrawPausePillButton(
+    Canvas& canvas, const Rect& pill, float cardH, float s, float animAlpha,
+    std::string_view label, std::string_view lang,
+    bool selected, bool disabled, float cursorPulse, float slotFlash) const noexcept {
+    // Real NSMB2 3DS white cushioned pill button (tt_WhiteButtonB_L/C_00.bclim),
+    // tinted (200,200,200) when disabled to match CommonWindowA_00_Ng.bclan.
+    const float capW = std::min(pill.H * 0.5F, pill.W * 0.25F);
+    const uint32_t pillBaseCol = disabled ? Rgba(200, 200, 200, 255) : kColWhite;
+    if (mTexPauseBtnLeft != 0U && mTexPauseBtnCenter != 0U) {
+        const uint32_t tint = ScaleAlpha(pillBaseCol, animAlpha);
+        canvas.Image(mTexPauseBtnLeft, {pill.X, pill.Y, capW, pill.H},
+                     0.0F, 0.0F, 0.98F, 1.0F, tint);
+        canvas.Image(mTexPauseBtnCenter, {pill.X + capW, pill.Y, pill.W - 2.0F * capW, pill.H},
+                     0.25F, 0.0F, 0.75F, 1.0F, tint);
+        canvas.Image(mTexPauseBtnLeft, {pill.X + pill.W - capW, pill.Y, capW, pill.H},
+                     0.98F, 0.0F, 0.0F, 1.0F, tint);
+    } else {
+        const float pRad = pill.H * 0.48F;
+        canvas.FillRect({pill.X, pill.Y + 2.5F * s, pill.W, pill.H},
+                        ScaleAlpha(Rgba(114, 61, 10, 110), animAlpha), pRad);
+        canvas.FillRect(pill,
+                        ScaleAlpha(disabled ? Rgba(208, 206, 200, 255) : Rgba(255, 255, 254, 255), animAlpha),
+                        pRad);
+        canvas.StrokeRect(pill, ScaleAlpha(Rgba(148, 128, 108, 215), animAlpha),
+                          pRad, std::max(1.5F, 1.8F * s));
+    }
+
+    // Centered NSMB2 MarioFont32 gold text (or muted gray 160,160,160 matching
+    // CommonWindowA_00_Ng.bclan when disabled) with authentic T_MenuS drop shadow.
+    const float contentCy = pill.Y + pill.H * 0.425F;
+    const float sidePad = capW * 0.72F;
+    const float availTextW = std::max(40.0F, pill.W - 2.0F * sidePad);
+    float fontSz = pill.H * 0.56F;
+    auto ts = canvas.MeasureText(Font::Title, fontSz, label);
+    if (ts.W > availTextW && ts.W > 1.0F) {
+        fontSz *= (availTextW / ts.W);
+        ts = canvas.MeasureText(Font::Title, fontSz, label);
+    }
+    const float textX = pill.X + (pill.W - ts.W) * 0.5F - 1.5F * s;
+    const float textY = contentCy - ts.H * 0.57F;
+    const float shadowDy = std::max(1.5F, 2.0F * (cardH / 204.0F));
+    canvas.Text(Font::Title, fontSz, textX, textY + shadowDy,
+                ScaleAlpha(Rgba(0, 0, 0, disabled ? 56 : 88), animAlpha), label);
+    if (IsCjkLanguage(lang)) {
+        const float o = std::max(1.5F, 2.2F * s);
+        const uint32_t outlineCol = ScaleAlpha(Rgba(30, 22, 14, disabled ? 160 : 240), animAlpha);
+        for (const auto& d : std::array<std::pair<float, float>, 8>{{
+                 {-o, 0.0F}, {o, 0.0F}, {0.0F, -o}, {0.0F, o},
+                 {-o * 0.7F, -o * 0.7F}, {o * 0.7F, -o * 0.7F},
+                 {-o * 0.7F, o * 0.7F}, {o * 0.7F, o * 0.7F}}}) {
+            canvas.Text(Font::Title, fontSz, textX + d.first, textY + d.second, outlineCol, label);
+        }
+    }
+    const uint32_t textCol = disabled ? Rgba(160, 160, 160, 255) : Rgba(255, 215, 0, 255);
+    canvas.Text(Font::Title, fontSz, textX, textY, ScaleAlpha(textCol, animAlpha), label);
+
+    // Native NSMB2 golden-brown corner selection brackets on active enabled option
+    // (matching W_SelectW_02..05 os_CoinRushSelectCursor_01!).
+    if (selected && !disabled) {
+        const float expand = (1.5F + 2.2F * cursorPulse + 3.0F * slotFlash) * s;
+        const float cSz = std::max(16.0F, pill.H * 0.34F);
+        const float l = pill.X - expand;
+        const float t = pill.Y - expand * 0.6F;
+        const float r = pill.X + pill.W + expand;
+        const float b = pill.Y + pill.H - pill.H * 0.10F + expand * 0.6F;
+        if (mTexSelectCursorCorner != 0U) {
+            const uint32_t cTint = ScaleAlpha(kColWhite, animAlpha);
+            canvas.Image(mTexSelectCursorCorner, {l, t, cSz, cSz}, 0.0F, 0.0F, 1.0F, 1.0F, cTint);
+            canvas.Image(mTexSelectCursorCorner, {r - cSz, t, cSz, cSz}, 1.0F, 0.0F, 0.0F, 1.0F, cTint);
+            canvas.Image(mTexSelectCursorCorner, {l, b - cSz, cSz, cSz}, 0.0F, 1.0F, 1.0F, 0.0F, cTint);
+            canvas.Image(mTexSelectCursorCorner, {r - cSz, b - cSz, cSz, cSz}, 1.0F, 1.0F, 0.0F, 0.0F, cTint);
+        } else {
+            canvas.StrokeRect({l, t, r - l, b - t},
+                              ScaleAlpha(Rgba(110, 70, 0, 240), animAlpha),
+                              pill.H * 0.45F, std::max(2.5F, 3.5F * s));
+        }
+    }
+}
+
+void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) noexcept {
+    // 100% native Course Pause card matching DrawWorldMapPause's silky alpha
+    // fade-in/out (zero ScreenRegion -> zero white PlaySceneInfoMeter bleed!):
+    //   - Menu2 (LayoutType 2, Normal):    Continue / Return to Map
+    //   - Menu3 (LayoutType 1, Coin Rush): Continue / Retry From Start / Quit
+    const float w = canvas.Width();
+    const float h = canvas.Height();
+    const float s = h / 720.0F;
+    const auto layout = ComputePauseMenuLayout(w, h);
+    const Rect& baseCard = layout.PauseCardRect;
+    if (!baseCard.Valid()) {
+        return;
+    }
+
+    float animScale = 1.0F;
+    float animAlpha = 1.0F;
+    if (mSnap.CommonWindowAnimValid) {
+        if (mSnap.CommonWindowScale < 0.25F || mSnap.CommonWindowAlpha <= 0.02F) {
+            return;
+        }
+        animScale = std::clamp(mSnap.CommonWindowScale, 0.80F, 1.06F);
+        animAlpha = std::clamp(mSnap.CommonWindowAlpha, 0.0F, 1.0F);
+    } else if (mSnap.CommonWindowState == Nsmb2PanelLifecycle::Closing) {
+        animScale = 0.94F;
+        animAlpha = 0.50F;
+    } else if (mSnap.CommonWindowState == Nsmb2PanelLifecycle::Opening) {
+        const float dt = std::max(0.016F, static_cast<float>(seconds - mModeEnteredAt));
+        const float enterT = EaseOutQuad(dt / 0.08F);
+        animScale = 0.92F + 0.08F * enterT;
+        animAlpha = enterT;
+    }
+
+    const float cardCx = baseCard.X + baseCard.W * 0.5F;
+    const float cardCy = baseCard.Y + baseCard.H * 0.5F;
+    const auto scaleRect = [&](const Rect& r) noexcept -> Rect {
+        return {
+            cardCx + (r.X - cardCx) * animScale,
+            cardCy + (r.Y - cardCy) * animScale,
+            r.W * animScale,
+            r.H * animScale,
+        };
+    };
+
+    const Rect card = scaleRect(baseCard);
+    DrawPauseCardBackground(canvas, card, s, animAlpha);
+
+    const std::string lang = mLangOverride.empty()
+        ? StarboardCtr::TitleActiveLanguageCode()
+        : std::string(mLangOverride);
+    const bool isCoinRushMenu = (mSnap.CommonWindowLayoutType == 1U);
+    const uint8_t btnCount = isCoinRushMenu ? 3U : 2U;
+    const std::array<std::string_view, 3> enKeys = isCoinRushMenu
+        ? std::array<std::string_view, 3>{{"Continue", "Retry From Start", "Quit"}}
+        : std::array<std::string_view, 3>{{"Continue", "Return to Map", ""}};
+
+    const float cursorPulse = 0.5F + 0.5F * static_cast<float>(std::sin(seconds * 7.5));
+    for (uint8_t i = 0U; i < btnCount; ++i) {
+        const bool disabled = mSnap.CommonWindowBtnEnabledValid &&
+            (mSnap.CommonWindowMenuBtnEnabledMask & static_cast<uint8_t>(1U << i)) == 0U;
+        const bool selected = !disabled && (i == mCoursePauseCursor);
+        const float bump = 1.0F + (selected ? 0.016F : 0.0F);
+        const Rect baseBtn = scaleRect(ComputeCoursePauseButtonRect(baseCard, btnCount, i));
+        const Rect pill{
+            baseBtn.X + baseBtn.W * (1.0F - bump) * 0.5F,
+            baseBtn.Y + baseBtn.H * (1.0F - bump) * 0.5F,
+            baseBtn.W * bump,
+            baseBtn.H * bump,
+        };
+        const char* localizedPtr = TranslateNsmb2UiText(enKeys[i], lang);
+        const std::string_view label = (localizedPtr != nullptr && localizedPtr[0] != '\0')
+            ? std::string_view(localizedPtr) : enKeys[i];
+        DrawPausePillButton(canvas, pill, card.H, s, animAlpha, label, lang,
+                            selected, disabled, cursorPulse, 0.0F);
+    }
+}
+
+void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept {
+    // Render main Course Pause menus (Menu2/Menu3) 100% natively so Opening and
+    // Closing fade smoothly with ZERO white PlaySceneInfoMeter bleed!
     if (!IsPanelVisible(mSnap.CommonWindowState)) {
+        return;
+    }
+    if (IsNativeCoursePauseMenu(mSnap)) {
+        DrawNativeCoursePause(canvas, seconds);
         return;
     }
     const float w = canvas.Width();
@@ -1477,14 +1713,25 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double /*seconds*/) noexc
         baseCard.W * animScale,
         baseCard.H * animScale,
     };
+
+    // For confirm/wait sub-dialogs (Msg2Btn / Msg1Btn / MsgOnly / WaitSpinner),
+    // P_YellowBase_00 blends over PlaySceneInfoMeter / CourseSelect_00 on the
+    // 3DS lower screen whenever N_CommonW_00 alpha < 1.0. Draw our clean native
+    // yellow card background modulated by animAlpha while fading in/out, and
+    // blit ScreenRegion + rounded frame ONLY once P_YellowBase_00 is opaque
+    // (animAlpha >= 0.96F) so white PlaySceneInfoMeter can NEVER bleed through!
+    if (mSnap.CommonWindowAnimValid && animAlpha < 0.96F) {
+        DrawPauseCardBackground(canvas, card, s, animAlpha);
+        return;
+    }
+
     const Rect inner = ComputePauseCardInnerRect(card);
     if (!inner.Valid()) {
         return;
     }
 
-    // 1. Live NSMB2 CommonWindowA buttons/text cropped strictly inside scaled
-    //    P_YellowBase_00 (centered at (160, 117), 288x203 at scale 1.0) ->
-    //    zero PlaySceneInfoMeter bleed on Opening, Active, SubState, and Closing!
+    // 1. Live NSMB2 CommonWindowA confirm/wait dialog cropped strictly inside
+    //    opaque P_YellowBase_00 (centered at (160, 117), 288x203 at scale 1.0).
     StarboardCtr::TitleOverlayScreenRegion region{};
     region.Target = inner;
     region.SourceLeft = std::clamp(160.0F - 142.0F * srcScale, kPauseSrcLeft, 150.0F);
@@ -1551,17 +1798,15 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
 
     float animScale = 1.0F;
     float animAlpha = 1.0F;
-    if (mSnap.CommonWindowState == Nsmb2PanelLifecycle::Closing) {
-        if (mSnap.CommonWindowAnimValid) {
-            animScale = std::clamp(mSnap.CommonWindowScale, 0.86F, 1.02F);
-            animAlpha = std::clamp(mSnap.CommonWindowAlpha, 0.0F, 1.0F);
-        } else {
-            animScale = 0.94F;
-            animAlpha = 0.50F;
-        }
-        if (animAlpha <= 0.02F) {
+    if (mSnap.CommonWindowAnimValid) {
+        if (mSnap.CommonWindowScale < 0.25F || mSnap.CommonWindowAlpha <= 0.02F) {
             return;
         }
+        animScale = std::clamp(mSnap.CommonWindowScale, 0.80F, 1.06F);
+        animAlpha = std::clamp(mSnap.CommonWindowAlpha, 0.0F, 1.0F);
+    } else if (mSnap.CommonWindowState == Nsmb2PanelLifecycle::Closing) {
+        animScale = 0.94F;
+        animAlpha = 0.50F;
     } else {
         const float dt = std::max(0.016F, static_cast<float>(seconds - mModeEnteredAt));
         const float enterT = EaseOutQuad(dt / 0.08F);
@@ -1583,21 +1828,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
     const Rect card = scaleRect(baseCard);
 
     // 1. Authentic NSMB2 CommonWindowA yellow-striped card background (512x364).
-    if (mTexPauseCardBg != 0U) {
-        const float padX = card.W * (6.0F / 500.0F);
-        const float padTop = card.H * (4.0F / 352.0F);
-        const float padBot = card.H * (8.0F / 352.0F);
-        canvas.Image(mTexPauseCardBg,
-                     {card.X - padX, card.Y - padTop, card.W + 2.0F * padX, card.H + padTop + padBot},
-                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
-    } else {
-        const float rad = std::max(8.0F, 12.0F * s);
-        canvas.FillRect({card.X, card.Y + 3.0F * s, card.W, card.H},
-                        ScaleAlpha(Rgba(12, 10, 8, 128), animAlpha), rad);
-        canvas.FillRect(card, ScaleAlpha(Rgba(255, 236, 44, 255), animAlpha), rad);
-        canvas.StrokeRect(card, ScaleAlpha(Rgba(56, 50, 42, 255), animAlpha),
-                          rad, std::max(3.0F, 4.5F * s));
-    }
+    DrawPauseCardBackground(canvas, card, s, animAlpha);
 
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
@@ -1633,77 +1864,11 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
             baseBtn.H * bump,
         };
 
-        // 2. Real NSMB2 3DS white cushioned pill button (tt_WhiteButtonB_L/C_00.bclim).
-        const float capW = std::min(pill.H * 0.5F, pill.W * 0.25F);
-        if (mTexPauseBtnLeft != 0U && mTexPauseBtnCenter != 0U) {
-            const uint32_t tint = ScaleAlpha(kColWhite, animAlpha);
-            canvas.Image(mTexPauseBtnLeft, {pill.X, pill.Y, capW, pill.H},
-                         0.0F, 0.0F, 0.98F, 1.0F, tint);
-            canvas.Image(mTexPauseBtnCenter, {pill.X + capW, pill.Y, pill.W - 2.0F * capW, pill.H},
-                         0.25F, 0.0F, 0.75F, 1.0F, tint);
-            canvas.Image(mTexPauseBtnLeft, {pill.X + pill.W - capW, pill.Y, capW, pill.H},
-                         0.98F, 0.0F, 0.0F, 1.0F, tint);
-        } else {
-            const float pRad = pill.H * 0.48F;
-            canvas.FillRect({pill.X, pill.Y + 2.5F * s, pill.W, pill.H},
-                            ScaleAlpha(Rgba(114, 61, 10, 110), animAlpha), pRad);
-            canvas.FillRect(pill, ScaleAlpha(Rgba(255, 255, 254, 255), animAlpha), pRad);
-            canvas.StrokeRect(pill, ScaleAlpha(Rgba(148, 128, 108, 215), animAlpha),
-                              pRad, std::max(1.5F, 1.8F * s));
-        }
-
-        // 3. Centered NSMB2 MarioFont32 gold text with authentic T_MenuS drop shadow.
         const char* localizedPtr = TranslateNsmb2UiText(enKeys[i], lang);
         const std::string_view label = (localizedPtr != nullptr && localizedPtr[0] != '\0')
             ? std::string_view(localizedPtr) : enKeys[i];
-        const float contentCy = pill.Y + pill.H * 0.425F;
-        const float sidePad = capW * 0.72F;
-        const float availTextW = std::max(40.0F, pill.W - 2.0F * sidePad);
-        float fontSz = pill.H * 0.56F;
-        auto ts = canvas.MeasureText(Font::Title, fontSz, label);
-        if (ts.W > availTextW && ts.W > 1.0F) {
-            fontSz *= (availTextW / ts.W);
-            ts = canvas.MeasureText(Font::Title, fontSz, label);
-        }
-        const float textX = pill.X + (pill.W - ts.W) * 0.5F - 1.5F * s;
-        const float textY = contentCy - ts.H * 0.57F;
-        const float shadowDy = std::max(1.5F, 2.0F * (card.H / 204.0F));
-        canvas.Text(Font::Title, fontSz, textX, textY + shadowDy,
-                    ScaleAlpha(Rgba(0, 0, 0, 88), animAlpha), label);
-        if (IsCjkLanguage(lang)) {
-            const float o = std::max(1.5F, 2.2F * s);
-            const uint32_t outlineCol = ScaleAlpha(Rgba(30, 22, 14, 240), animAlpha);
-            for (const auto& d : std::array<std::pair<float, float>, 8>{{
-                     {-o, 0.0F}, {o, 0.0F}, {0.0F, -o}, {0.0F, o},
-                     {-o * 0.7F, -o * 0.7F}, {o * 0.7F, -o * 0.7F},
-                     {-o * 0.7F, o * 0.7F}, {o * 0.7F, o * 0.7F}}}) {
-                canvas.Text(Font::Title, fontSz, textX + d.first, textY + d.second, outlineCol, label);
-            }
-        }
-        canvas.Text(Font::Title, fontSz, textX, textY,
-                    ScaleAlpha(Rgba(255, 215, 0, 255), animAlpha), label);
-
-        // 4. Native NSMB2 golden-brown corner selection brackets on active option
-        //    (matching W_SelectW_02..05 os_CoinRushSelectCursor_01!).
-        if (selected) {
-            const float expand = (1.5F + 2.2F * cursorPulse + 3.0F * slotFlash) * s;
-            const float cSz = std::max(16.0F, pill.H * 0.34F);
-            const float l = pill.X - expand;
-            const float t = pill.Y - expand * 0.6F;
-            const float r = pill.X + pill.W + expand;
-            const float b = pill.Y + pill.H - pill.H * 0.10F + expand * 0.6F;
-            if (mTexSelectCursorCorner != 0U) {
-                const uint32_t cTint = ScaleAlpha(kColWhite, animAlpha);
-                canvas.Image(mTexSelectCursorCorner, {l, t, cSz, cSz}, 0.0F, 0.0F, 1.0F, 1.0F, cTint);
-                canvas.Image(mTexSelectCursorCorner, {r - cSz, t, cSz, cSz}, 1.0F, 0.0F, 0.0F, 1.0F, cTint);
-                canvas.Image(mTexSelectCursorCorner, {l, b - cSz, cSz, cSz}, 0.0F, 1.0F, 1.0F, 0.0F, cTint);
-                canvas.Image(mTexSelectCursorCorner, {r - cSz, b - cSz, cSz, cSz}, 1.0F, 1.0F, 0.0F, 0.0F, cTint);
-            } else {
-                canvas.StrokeRect({l, t, r - l, b - t},
-                                  ScaleAlpha(Rgba(110, 70, 0, 240), animAlpha),
-                                  pill.H * 0.45F, std::max(2.5F, 3.5F * s));
-            }
-        }
+        DrawPausePillButton(canvas, pill, card.H, s, animAlpha, label, lang,
+                            selected, false, cursorPulse, slotFlash);
     }
 }
 
@@ -1732,6 +1897,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mFullWorldMapOpen = false;
     mWorldMapCursor = 0U;
     mWorldMapPauseCursor = 0U;
+    mCoursePauseCursor = 0U;
     mPendingPauseButtonId = -1;
     mPauseConfirmSlot = 0xFFU;
     mPauseConfirmFlashAt = -10.0;

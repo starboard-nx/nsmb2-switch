@@ -102,8 +102,14 @@ struct Nsmb2UiAddressTable {
     // +0x3158 frame counter; +0x6578 endPhase; +0x6590 endDelay)
     uint32_t OpeningDemoMgrInstance = 0U;
 
-    // WipeMgr::sTop / sBottom (+0x04 fader0, +0x08 fader1; [fader + 0x05] == 3 Open/Idle,
-    // 0=FadeOut, 1=Closed/Black, 2=FadeIn/IrisOpen, verified 0x00255504 & 0x0043759C..0x00437724).
+    // Dual-screen WipeMgr singletons (verified EUR v0 0x002554D8..0x00255648 &
+    // 0x0043759C..0x00437724):
+    //   - WipeMgrTopInstance    (0x005EC250) = Scene-transition WipeMgr
+    //   - WipeMgrBottomInstance (0x005EC254) = In-course Area/Pipe/Door WipeMgr
+    // BOTH managers hold the active Top-screen fader at +0x04 (11-entry Top pool
+    // +0x0C..+0x34, incl. WipeWave_00 at +0x28) and the active Bottom-screen fader
+    // at +0x08 (11-entry Bottom pool +0x38..+0x60). [fader + 0x05]: 0=FadeOut,
+    // 1=Closed/Black, 2=FadeIn/IrisOpen, 3=Open/Idle.
     uint32_t WipeMgrTopInstance = 0U;
     uint32_t WipeMgrBottomInstance = 0U;
 
@@ -140,8 +146,8 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005EC33CU, // SaveMgr::sInstance
     0x005EC320U, // SaveBufferPtr
     0x005E5080U, // OpeningDemoMgr::sInstance (verified 0x002A6FB0, 0x003A5520)
-    0x005EC250U, // WipeMgr::sTop (verified 0x00255504)
-    0x005EC254U, // WipeMgr::sBottom
+    0x005EC250U, // Scene-transition WipeMgr (+0x04 Top fader, +0x08 Bottom fader; verified 0x002554D8)
+    0x005EC254U, // In-course Area/Pipe/Door WipeMgr (+0x04 Top fader, +0x08 Bottom fader; WipeWave_00)
     0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*, verified 0x003CE4C0, 0x003CE90C)
     0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*, verified 0x002CF7EC, 0x002D0F0C)
     0x005E6130U, // GameInfo::sInstance (+0x93 P1 Reserve Item, +0x94 P2 Reserve Item)
@@ -193,6 +199,9 @@ inline constexpr uint32_t kCommonWindowNullPane = 0x0190U;    // nw::lyt::Pane* 
 inline constexpr uint32_t kCommonWindowBtnArray = 0x0794U;    // Button[7], stride 0x1CC (verified 0x00367328)
 inline constexpr uint32_t kCommonWindowBtnStride = 0x01CCU;
 inline constexpr uint32_t kCommonWindowBtnCount = 7U;
+inline constexpr uint32_t kCommonWindowMenuBtnStart = 2U;     // btn[2..5] = vertical menu IDs 6, 8, 10, 12
+inline constexpr uint32_t kButtonFlagsOffset = 0x01C8U;       // Button::mFlags (verified 0x00367374 & 0x0038B678)
+inline constexpr uint32_t kButtonFlagEnabled = 0x01U;         // bit 0: 1=enabled, 0=disabled/grayed (State_Ng)
 inline constexpr uint32_t kCommonWindowBtnGroup = 0x1428U;
 inline constexpr uint32_t kCommonWindowLayoutType = 0x1608U;
 inline constexpr uint32_t kCommonWindowStyle = 0x1609U;
@@ -269,15 +278,20 @@ inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoTitleTimerOff = 0x6594U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 
-// WipeMgr / FaderBase offsets (verified 0x00255504 & 0x0043759C..0x00437724,
+// WipeMgr / FaderBase offsets (verified 0x002554D8..0x00255648, 0x0043759C..0x00437724,
 // 0x0038E944..0x0038E9A0, 0x004B2F9C):
-//   [wipeMgr + 0x04] = FaderBase* slot 0, [wipeMgr + 0x08] = FaderBase* slot 1.
+//   Both 0x005EC250 (Scene WipeMgr) and 0x005EC254 (In-Course Area/Pipe/Door WipeMgr)
+//   use identical dual-screen layout:
+//     [wipeMgr + 0x04] = Top-screen active FaderBase* (from Top pool +0x0C..+0x34)
+//     [wipeMgr + 0x08] = Bottom-screen active FaderBase* (from Bottom pool +0x38..+0x60)
 //   u8 [fader + 0x05]: 0=FadingOut, 1=Closed/Black, 2=FadingIn/Opening, 3=Open/Idle.
 //   u32 [fader + 0x08]: Fade_00 layout ptr (null on instant fader);
 //     FadeOut anim: [layout + 0x14C] = float totalLen, [layout + 0x150] = float curFrame.
 //     FadeIn  anim: [layout + 0x174] = float totalLen, [layout + 0x178] = float curFrame.
-inline constexpr uint32_t kWipeMgrFader0Off = 0x04U;
-inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;
+inline constexpr uint32_t kWipeMgrFader0Off = 0x04U;       // Top-screen active fader
+inline constexpr uint32_t kWipeMgrFader1Off = 0x08U;       // Bottom-screen active fader
+inline constexpr uint32_t kWipeMgrTopFaderOff = kWipeMgrFader0Off;
+inline constexpr uint32_t kWipeMgrBottomFaderOff = kWipeMgrFader1Off;
 inline constexpr uint32_t kFaderStateOff = 0x05U;
 inline constexpr uint32_t kFaderLayoutPtrOff = 0x08U;
 inline constexpr uint32_t kFaderLayoutFadeOutLenOff = 0x14CU;
@@ -348,6 +362,10 @@ struct Nsmb2UiGuestSnapshot {
     bool CommonWindowAnimValid = false;
     float CommonWindowScale = 1.0F;
     float CommonWindowAlpha = 1.0F;
+    // Live CommonWindowA vertical menu button enabled bitmask (bits 0..3 -> mButtons[2..5]
+    // IDs 6, 8, 10, 12; bit clear when disabled/grayed out, e.g. uncleared course Return to Map).
+    bool CommonWindowBtnEnabledValid = false;
+    uint8_t CommonWindowMenuBtnEnabledMask = 0x0FU;
     // True once Bowser (W6-Castle) has been cleared so World Map Pause shows "Save" vs "Quick Save".
     bool SaveUnlocked = false;
 
@@ -678,6 +696,25 @@ template <typename Memory>
                 snap.CommonWindowAlpha = static_cast<float>(paneAlpha) * (1.0F / 255.0F);
             }
         }
+        uint8_t menuEnabledMask = 0U;
+        bool allMenuBtnsRead = true;
+        for (uint32_t slot = 0U; slot < 4U; ++slot) {
+            const uint32_t btnAddr =
+                cwPtr + Nsmb2UiOffsets::kCommonWindowBtnArray +
+                (Nsmb2UiOffsets::kCommonWindowMenuBtnStart + slot) * Nsmb2UiOffsets::kCommonWindowBtnStride;
+            uint32_t btnFlags = 0U;
+            if (!memory.Read32(btnAddr + Nsmb2UiOffsets::kButtonFlagsOffset, &btnFlags)) {
+                allMenuBtnsRead = false;
+                break;
+            }
+            if ((btnFlags & Nsmb2UiOffsets::kButtonFlagEnabled) != 0U) {
+                menuEnabledMask |= static_cast<uint8_t>(1U << slot);
+            }
+        }
+        if (allMenuBtnsRead) {
+            snap.CommonWindowBtnEnabledValid = true;
+            snap.CommonWindowMenuBtnEnabledMask = menuEnabledMask;
+        }
     }
 
     // SaveData summaries for File 1 / 2 / 3
@@ -866,17 +903,22 @@ template <typename Memory>
         uint8_t State = Nsmb2UiOffsets::kFaderStateOpen;
         float Alpha = 0.0F;
     };
-    const auto readWipeInfo = [&](uint32_t wipeMgrPtrAddr) noexcept -> WipeReadResult {
+    // Both 0x005EC250 (Scene WipeMgr) and 0x005EC254 (In-Course Area/Pipe/Door WipeMgr)
+    // are dual-screen managers with Top fader at +0x04 and Bottom fader at +0x08.
+    // Combine slot +0x04 from BOTH managers into TopWipe* (catching in-course pipe/door
+    // WipeWave_00 wipes on 0x005EC254 + 0x04 without ever firing on Course Clear's
+    // early bottom-only +0x08 wipe!) and slot +0x08 from BOTH into BottomWipe*.
+    const auto readScreenWipeInfo = [&](uint32_t slotOff) noexcept -> WipeReadResult {
         WipeReadResult out{};
-        if (wipeMgrPtrAddr == 0U) {
-            return out;
-        }
-        uint32_t mgrPtr = 0U;
-        if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
-            return out;
-        }
-        for (const uint32_t slotOff :
-             {Nsmb2UiOffsets::kWipeMgrFader0Off, Nsmb2UiOffsets::kWipeMgrFader1Off}) {
+        for (const uint32_t wipeMgrPtrAddr :
+             {addrs.WipeMgrTopInstance, addrs.WipeMgrBottomInstance}) {
+            if (wipeMgrPtrAddr == 0U) {
+                continue;
+            }
+            uint32_t mgrPtr = 0U;
+            if (!memory.Read32(wipeMgrPtrAddr, &mgrPtr) || !ui_detail::IsValidGuestPtr(mgrPtr)) {
+                continue;
+            }
             uint32_t faderPtr = 0U;
             uint8_t faderState = Nsmb2UiOffsets::kFaderStateOpen;
             if (!memory.Read32(mgrPtr + slotOff, &faderPtr) ||
@@ -932,8 +974,8 @@ template <typename Memory>
         }
         return out;
     };
-    const WipeReadResult topWipe = readWipeInfo(addrs.WipeMgrTopInstance);
-    const WipeReadResult botWipe = readWipeInfo(addrs.WipeMgrBottomInstance);
+    const WipeReadResult topWipe = readScreenWipeInfo(Nsmb2UiOffsets::kWipeMgrTopFaderOff);
+    const WipeReadResult botWipe = readScreenWipeInfo(Nsmb2UiOffsets::kWipeMgrBottomFaderOff);
     snap.TopWipeState = topWipe.State;
     snap.BottomWipeState = botWipe.State;
     snap.TopWipeAlpha = topWipe.Alpha;

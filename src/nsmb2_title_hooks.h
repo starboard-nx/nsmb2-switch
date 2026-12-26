@@ -242,6 +242,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = true;
         r.RequireUpperProbeMask = (1U << 1U);
         r.ExcludeUpperProbeMask = (1U << 0U);
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -269,6 +270,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = true;
         r.RequireUpperProbeMask = (1U << 1U);
         r.ExcludeUpperProbeMask = (1U << 0U);
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -292,6 +294,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
         r.ExcludeUpperProbeMask = (1U << 0U);
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -337,6 +340,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.72F;
         r.WideSide = -1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
@@ -358,6 +362,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.72F;
         r.WideSide = 1.0F;
         r.SuppressDuringWideOverlay = true;
+        r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
 
