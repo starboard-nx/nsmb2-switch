@@ -1029,14 +1029,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Reserve bottom-left corner height above the Reserve Item medallion
         // (matching SM3DL so host notifications stack above without moving FPS).
         res.BottomLeftAvoidHeight = 177.0F;
-        // After CutsceneClean or CoursePauseHideHud cleared SuppressLowerHud,
-        // wait up to 3 frames for LowerHudPresent to warm back up so UpperHudRegion
-        // (Coins/Timer/P-Meter) never flashes giant/un-relocated for 1 frame on
-        // level entry while NEVER setting SuppressLowerHud (zero deadlock!).
+        // After CutsceneClean or CoursePauseHideHud cleared HideHud/SuppressLowerHud,
+        // hold DrawCourseHud (Star Coins + Reserve ring) for up to 2 warmup frames
+        // while !input.LowerHudPresent so Mario x005, Star Coins, relocated Coins
+        // (with Region 10 suppressing stranded un-relocated Coins), Score, and
+        // Reserve all appear in 100% single-frame lockstep. NEVER set res.HideHud
+        // or res.SuppressLowerHud here (HideHud also disables LowerHudCompose!).
         mCourseHudWarmupHide = mPrevHidHud && !input.LowerHudPresent && mModeFrames < 3U;
-        if (mCourseHudWarmupHide) {
-            res.HideHud = true;
-        }
         // Pure player-driven pass-through hold on Minus (-) drops the Reserve Item
         // cleanly (while ZL maps to Ground Pound / Crouch in Nsmb2CoopHooks!).
         const bool holdReserve = !input.SettingsMenuOpen && ((heldButtons & B::Minus) != 0U);

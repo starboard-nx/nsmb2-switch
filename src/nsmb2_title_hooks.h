@@ -414,17 +414,25 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         worldMapProbe.RequiredTextureHeight = 32U;
         p.AddUpperDrawProbe(worldMapProbe);
     }
-    // Region 10: Suppress Course Coins during PauseTop_00.
+    // Region 10: Suppress stranded Course Coins whenever LowerHudPresent == false
+    // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,
+    // and post-clear exit) so native giant top-left Coins never flash at Row 1
+    // before Mario x005 + Star Coins + relocated Coins appear in lockstep!
+    // Exact Region 0 bounds + 32x32 texture + ExcludeUpperProbeMask(1<<1) keep
+    // World Map (Region 3) and rising flagpole scores (27.5..29u > 25u) untouched.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 2.0F;
         r.SrcTop = 3.0F;
         r.SrcRight = 106.0F;
-        r.SrcBottom = 34.0F;
+        r.SrcBottom = 33.0F;
         r.MaxDrawWidth = 104.0F;
-        r.MaxDrawHeight = 32.0F;
+        r.MaxDrawHeight = 25.0F;
+        r.RequiredTextureWidth = 32U;
+        r.RequiredTextureHeight = 32U;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
-        r.RequireUpperProbeMask = (1U << 0U);
+        r.RequireLowerHudPresent = false;
+        r.ExcludeUpperProbeMask = (1U << 1U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
