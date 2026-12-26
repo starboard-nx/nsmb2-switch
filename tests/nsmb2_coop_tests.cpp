@@ -1,12 +1,17 @@
 // Comprehensive host unit tests for New Super Mario Bros. 2 native 2P couch co-op:
-//   - All 35 EUR v0 4-word ARM32 opcode & .rodata vtable signatures
-//   - Three-way signature probing (Unreadable, Mismatch, Matched, savestate-patched)
+//   - All 45 per-region 4-word ARM32 opcode & .rodata vtable signatures across
+//     all 5 regions (EUR, USA, JPN, KOR, TWN)
+//   - Three-way multi-region signature probing (Unreadable, Mismatch, Matched,
+//     savestate-patched, ambiguous fail-closed)
 //   - HID -> sead::Controller bit translation, circle pad calibration, Hold/Trig/Release
 //   - UDS-bypass state machine transitions (Join, Scene Exit/Enter, Disconnect)
 //   - End-to-end Hook 1 (RootTask::calc), Hook 2 (WipeMgr::calc + GuestCallChain
 //     packLocalPacket), independent P1/P2 Reserve Item & Bubble triggers, P2 Pause
-//     forwarding, mid-course disconnect auto-bubble, and Title Menu "Co-op Play"
-//     redirect (USER-010 fix bypassing ScMatching / nwm::UDS thread 16)
+//     forwarding, mid-course disconnect auto-bubble, Title Menu "Co-op Play"
+//     redirect, Solo 2-controller picker, and Wonder-style Player collision toggle
+//     verified across ALL 5 regions (EUR, USA, JPN, KOR, TWN)
+//   - Optional NSMB2_TEST_CODE_DIR real-binary bit-for-bit verification against
+//     all 5 regional code.bin dumps
 //   - 2P HUD layout parity (Lives, Coins, Star Coins, Score, Reserve Item, Bubble)
 //   - 2P Star Coin slot overlay alignment and CLIM RGBA8 (format 9) decoding
 
@@ -14,13 +19,17 @@
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
+#include "nsmb2_ui_guest_state.h"
 
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -29,6 +38,7 @@ namespace {
 
 using namespace StarboardTitle;
 using namespace StarboardTitle::nsmb2_coop;
+using StarboardTitle::nsmb2_coop::Nsmb2SceneId;
 
 int gFailures = 0;
 
@@ -164,66 +174,119 @@ struct FakeGuestMemory {
     }
 };
 
-void PopulateEurV0Signatures(FakeGuestMemory& mem) {
-    for (const auto& sig : kEurV0CoopSignatures) {
+void PopulateCoopBuildSignatures(FakeGuestMemory& mem, const Nsmb2CoopBuild& build) {
+    for (const auto& sig : build.CoreSignatures) {
         for (size_t i = 0U; i < sig.Words.size(); ++i) {
             mem.PutU32(sig.Addr + static_cast<uint32_t>(i * 4U), sig.Words[i]);
         }
     }
-    for (const auto& sig : kEurV0CoopExtraSignatures) {
+    for (const auto& sig : build.ExtraSignatures) {
         for (size_t i = 0U; i < sig.Words.size(); ++i) {
             mem.PutU32(sig.Addr + static_cast<uint32_t>(i * 4U), sig.Words[i]);
         }
     }
 }
 
+void PopulateEurV0Signatures(FakeGuestMemory& mem) {
+    PopulateCoopBuildSignatures(mem, kNsmb2CoopBuilds[0]);
+}
+
 void TestSignaturesAndProbing() {
-    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 44U,
-            "EUR v0 co-op signature table should hold 44 verified 4-word signatures");
+    Require(kNsmb2CoopBuilds.size() == 5U,
+            "kNsmb2CoopBuilds must cover all 5 regional NSMB2 builds (EUR/USA/JPN/KOR/TWN)");
+    Require(kEurV0CoopSignatures.size() + kEurV0CoopExtraSignatures.size() == 45U,
+            "Co-op signature table should hold 45 verified 4-word signatures per region");
+    Require(FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) == nullptr,
+            "FindNsmb2CoopBuild(Unknown) must fail closed with nullptr");
+    Require(FindNsmb2CoopBuildByTitleId(0x00040000001BFB00ULL) == nullptr,
+            "FindNsmb2CoopBuildByTitleId must return nullptr for unrelated title IDs");
 
     // Empty memory -> Unreadable.
     FakeGuestMemory emptyMem;
-    Require(ProbeEurV0CoopSignatures(emptyMem) == CoopSigProbe::Unreadable,
+    Require(ProbeEurV0CoopSignatures(emptyMem) == CoopSigProbe::Unreadable &&
+                ProbeNsmb2CoopBuild(emptyMem).Status == CoopSigProbe::Unreadable &&
+                ProbeNsmb2CoopBuild(emptyMem).Build == nullptr,
             "unmapped memory must report Unreadable");
 
     // All-zero mapped signature words -> Unreadable (early boot retry).
     FakeGuestMemory zeroMem;
-    for (const auto& sig : kEurV0CoopSignatures) {
-        zeroMem.MapRange(sig.Addr, 16U, 0U);
+    for (const auto& build : kNsmb2CoopBuilds) {
+        for (const auto& sig : build.CoreSignatures) {
+            zeroMem.MapRange(sig.Addr, 16U, 0U);
+        }
+        for (const auto& sig : build.ExtraSignatures) {
+            zeroMem.MapRange(sig.Addr, 16U, 0U);
+        }
     }
-    for (const auto& sig : kEurV0CoopExtraSignatures) {
-        zeroMem.MapRange(sig.Addr, 16U, 0U);
-    }
-    Require(ProbeEurV0CoopSignatures(zeroMem) == CoopSigProbe::Unreadable,
+    Require(ProbeEurV0CoopSignatures(zeroMem) == CoopSigProbe::Unreadable &&
+                ProbeNsmb2CoopBuild(zeroMem).Status == CoopSigProbe::Unreadable &&
+                ProbeNsmb2CoopBuild(zeroMem).Build == nullptr,
             "all-zero signature pages must report Unreadable");
 
-    // Exact EUR v0 match.
-    FakeGuestMemory eurMem;
-    PopulateEurV0Signatures(eurMem);
-    Require(VerifyAllEurV0CoopSignatures(eurMem),
-            "VerifyAllEurV0CoopSignatures must match complete EUR v0 table");
-    Require(ProbeEurV0CoopSignatures(eurMem) == CoopSigProbe::Matched,
-            "ProbeEurV0CoopSignatures must match complete EUR v0 table");
+    // Verify ALL 5 regions: exact match, single-bit fail-closed, partial retry, savestate-patched!
+    for (const auto& build : kNsmb2CoopBuilds) {
+        Require(FindNsmb2CoopBuild(build.Region) == &build &&
+                    FindNsmb2CoopBuildByTitleId(build.TitleId) == &build,
+                "Region and TitleId lookups must resolve exact Nsmb2CoopBuild");
+        Require(FindNsmb2UiAddresses(build.Region) != nullptr,
+                "Every co-op region must also have a verified UI address table");
 
-    // Single-bit mutation on any signature must report Mismatch.
-    FakeGuestMemory mutated = eurMem;
-    mutated.PutU32(kEurV0CoopSignatures[10].Addr + 4U,
-                   kEurV0CoopSignatures[10].Words[1] ^ 1U);
-    Require(ProbeEurV0CoopSignatures(mutated) == CoopSigProbe::Mismatch,
-            "1-bit signature mutation must report Mismatch");
+        FakeGuestMemory regMem;
+        PopulateCoopBuildSignatures(regMem, build);
+        Require(VerifyAllCoopSignaturesForBuild(regMem, build),
+                "VerifyAllCoopSignaturesForBuild must match complete 45-sig table");
+        Require(ProbeCoopSignaturesForBuild(regMem, build) == CoopSigProbe::Matched,
+                "ProbeCoopSignaturesForBuild must match complete 45-sig table");
 
-    // Patched hook slots (e.g. after savestate load) must still probe Matched!
-    FakeGuestMemory patched = eurMem;
-    patched.PutU32(kEurV0CoopAddresses.RootTaskCalcVtableSlot, kCoopMainLoopPreHookPc);
-    patched.PutU32(kEurV0CoopAddresses.WipeMgrCalcVtableSlot, kCoopMidFramePreHookPc);
-    patched.PutU32(kEurV0CoopAddresses.TitleMatchBeginSlot, kCoopTitleMatchBeginPc);
-    patched.PutU32(kEurV0CoopAddresses.TitleMatchExecSlot, kCoopTitleMatchExecPc);
-    patched.PutU32(kEurV0CoopAddresses.TitleModeExecSlot, kCoopTitleModeExecPc);
-    patched.PutU32(kEurV0CoopAddresses.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
-    patched.PutU32(kEurV0CoopAddresses.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
-    patched.PutU32(kEurV0CoopAddresses.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
-    Require(ProbeEurV0CoopSignatures(patched) == CoopSigProbe::Matched,
-            "ProbeEurV0CoopSignatures must accept already-patched hook slots after savestate restore");
+        const auto multi = ProbeNsmb2CoopBuild(regMem);
+        Require(multi.Status == CoopSigProbe::Matched && multi.Build == &build,
+                "ProbeNsmb2CoopBuild must identify exact region among all 5 builds");
+
+        // Partially mapped memory (first 20 sigs only) -> Unreadable (retry).
+        FakeGuestMemory partialMem;
+        for (size_t i = 0U; i < 20U; ++i) {
+            const auto& sig = build.CoreSignatures[i];
+            for (size_t w = 0U; w < sig.Words.size(); ++w) {
+                partialMem.PutU32(sig.Addr + static_cast<uint32_t>(w * 4U), sig.Words[w]);
+            }
+        }
+        Require(ProbeNsmb2CoopBuild(partialMem).Status == CoopSigProbe::Unreadable,
+                "Partially mapped regional code.bin must report Unreadable and retry");
+
+        // Single-bit mutation on any signature must report Mismatch (fail closed).
+        FakeGuestMemory mutated = regMem;
+        mutated.PutU32(build.CoreSignatures[10].Addr + 4U,
+                       build.CoreSignatures[10].Words[1] ^ 1U);
+        Require(ProbeCoopSignaturesForBuild(mutated, build) == CoopSigProbe::Mismatch &&
+                    ProbeNsmb2CoopBuild(mutated).Status == CoopSigProbe::Mismatch &&
+                    ProbeNsmb2CoopBuild(mutated).Build == nullptr,
+                "1-bit signature mutation must fail closed with Mismatch on every region");
+
+        // Patched hook slots (e.g. after savestate load) must still probe Matched!
+        FakeGuestMemory patched = regMem;
+        const auto& a = build.Addresses;
+        patched.PutU32(a.RootTaskCalcVtableSlot, kCoopMainLoopPreHookPc);
+        patched.PutU32(a.WipeMgrCalcVtableSlot, kCoopMidFramePreHookPc);
+        patched.PutU32(a.TitleMatchBeginSlot, kCoopTitleMatchBeginPc);
+        patched.PutU32(a.TitleMatchExecSlot, kCoopTitleMatchExecPc);
+        patched.PutU32(a.TitleModeExecSlot, kCoopTitleModeExecPc);
+        patched.PutU32(a.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
+        patched.PutU32(a.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
+        patched.PutU32(a.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
+        const auto patchedOutcome = ProbeNsmb2CoopBuild(patched);
+        Require(patchedOutcome.Status == CoopSigProbe::Matched && patchedOutcome.Build == &build,
+                "ProbeNsmb2CoopBuild must accept already-patched hook slots after savestate restore");
+    }
+
+    // Ambiguous dual-populated memory (impossible on real hardware) must fail closed!
+    {
+        FakeGuestMemory ambigMem;
+        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[0]); // EUR
+        PopulateCoopBuildSignatures(ambigMem, kNsmb2CoopBuilds[4]); // TWN (disjoint addresses)
+        const auto outcome = ProbeNsmb2CoopBuild(ambigMem);
+        Require(outcome.Status == CoopSigProbe::Mismatch && outcome.Build == nullptr,
+                "Ambiguous dual-region signature memory must fail closed with Mismatch");
+    }
 }
 
 void TestHidTranslationAndStateMachine() {
@@ -1371,6 +1434,278 @@ void Test2pOverlayAndRgba8Decoder() {
     overlay.Shutdown();
 }
 
+void TestAllFiveRegionsCoopHooksEndToEnd() {
+    using Off = Nsmb2CoopOffsets;
+
+    for (const auto& build : kNsmb2CoopBuilds) {
+        const auto& a = build.Addresses;
+        FakeGuestMemory mem;
+        PopulateCoopBuildSignatures(mem, build);
+
+        constexpr uint32_t kNetMgrAddr      = 0x14001000U;
+        constexpr uint32_t kErrMgrAddr      = 0x14001200U;
+        constexpr uint32_t kFlagMgrAddr     = 0x14001400U;
+        constexpr uint32_t kNetDataAddr     = 0x14001600U;
+        constexpr uint32_t kPlayerMgrAddr   = 0x14001A00U;
+        constexpr uint32_t kWipeTopAddr     = 0x14001C00U;
+        constexpr uint32_t kTitleSceneAddr  = 0x14002000U;
+        constexpr uint32_t kTitleSceneVtbl  = 0x14002100U;
+        constexpr uint32_t kChangeStateFn   = 0x00483C00U;
+        constexpr uint32_t kModeCtrlAddr    = 0x14002400U;
+        constexpr uint32_t kModeCtrlVtbl    = 0x14002500U;
+        constexpr uint32_t kModeTickFn      = 0x0038EE00U;
+        constexpr uint32_t kP1Obj           = 0x14010000U;
+        constexpr uint32_t kP2Obj           = 0x14020000U;
+
+        mem.MapRange(kNetMgrAddr, 0x80U, 0U);
+        mem.MapRange(kErrMgrAddr, 0x80U, 0U);
+        mem.MapRange(kFlagMgrAddr, 0x40U, 0U);
+        mem.MapRange(kNetDataAddr, 0x1C0U, 0U);
+        mem.MapRange(kPlayerMgrAddr, 0x80U, 0U);
+        mem.MapRange(kWipeTopAddr, 0x40U, 0U);
+        mem.MapRange(kTitleSceneAddr, 0x80U, 0U);
+        mem.MapRange(kTitleSceneVtbl, 0x80U, 0U);
+        mem.MapRange(kModeCtrlAddr, 0x40U, 0U);
+        mem.MapRange(kModeCtrlVtbl, 0x80U, 0U);
+        mem.MapRange(kP1Obj, 0x4600U, 0U);
+        mem.MapRange(kP2Obj, 0x4600U, 0U);
+        mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
+        mem.MapRange(a.SyncedPadP1Addr, 40U, 0U);
+
+        mem.PutU32(a.NetGameMgrPtr, kNetMgrAddr);
+        mem.PutU32(a.NetGameErrMgrPtr, kErrMgrAddr);
+        mem.PutU32(a.NetGameFlagMgrPtr, kFlagMgrAddr);
+        mem.PutU32(a.NetGameDataPtr, kNetDataAddr);
+        mem.PutU32(a.PlayerMgrPtr, kPlayerMgrAddr);
+        mem.PutU32(a.WipeMgrTopPtr, kWipeTopAddr);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::TitleMenu));
+
+        mem.PutU32(kTitleSceneAddr, kTitleSceneVtbl);
+        mem.PutU32(kTitleSceneAddr + 0x40U, kModeCtrlAddr);
+        mem.PutU32(kTitleSceneVtbl + 0x48U, kChangeStateFn);
+        mem.PutU32(kModeCtrlAddr, kModeCtrlVtbl);
+        mem.PutU32(kModeCtrlVtbl + 0x38U, kModeTickFn);
+
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, kP1Obj);
+        mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 4U, kP2Obj);
+        mem.PutU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsOwnerOff, kP1Obj);
+        mem.PutU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                   a.PlayerBodyCollideOrigPc);
+        mem.PutU32(kP2Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsOwnerOff, kP2Obj);
+        mem.PutU32(kP2Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                   a.PlayerBodyCollideOrigPc);
+
+        StarboardCtr::CoopPortInput mockP2{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+        mockP2.GuestButtons = (1U << 0U);
+        uint32_t mockCtrlCount = 2U;
+
+        Nsmb2CoopHooks coop;
+        coop.SetEnabled(true);
+        coop.SetPlayerCollisionEnabled(false);
+        coop.SetPort1Source([](void* ctx) noexcept {
+            return *static_cast<StarboardCtr::CoopPortInput*>(ctx);
+        }, &mockP2);
+        coop.SetTwoControllersLinkedSource([](void*) noexcept { return true; }, nullptr);
+        coop.SetConnectedControllerCountSource([](void* ctx) noexcept {
+            return *static_cast<uint32_t*>(ctx);
+        }, &mockCtrlCount);
+
+        Require(coop.Update(mem), "Regional CoopHooks::Update must report initial match and patch");
+        Require(coop.Support() == Nsmb2CoopHooks::BuildSupport::Supported &&
+                    coop.Region() == build.Region && coop.Build() == &build &&
+                    coop.HooksPatched() && coop.GetStats().TitleMatchPatched &&
+                    coop.GetStats().TitleModePatched &&
+                    coop.GetStats().PlayerCollisionHookPatched,
+                "All 5 regions must patch RootTask, WipeMgr, TitleMatch, TitleMode, and Collision slots");
+        Require(mem.GetU32(a.RootTaskCalcVtableSlot) == kCoopMainLoopPreHookPc &&
+                    mem.GetU32(a.WipeMgrCalcVtableSlot) == kCoopMidFramePreHookPc &&
+                    mem.GetU32(a.TitleMatchBeginSlot) == kCoopTitleMatchBeginPc &&
+                    mem.GetU32(a.TitleMatchExecSlot) == kCoopTitleMatchExecPc &&
+                    mem.GetU32(a.TitleModeExecSlot) == kCoopTitleModeExecPc &&
+                    mem.GetU32(a.PlayerBodyCollideSlot) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(a.PlayerAttackCollideSlot) == kCoopPlayerAttackCollideHookPc &&
+                    mem.GetU32(a.PlayerBubbleCollideSlot) == kCoopPlayerBodyCollideHookPc &&
+                    mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) ==
+                        kCoopPlayerBodyCollideHookPc,
+                "Every regional .rodata slot and live player callback must hold its exact synthetic PC");
+
+        // 1. Hook 1 (RootTask::calc): 0 -> 50 and branch to regional RootTaskCalcOrigPc.
+        uint32_t regs[16]{};
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+        regs[14] = 0x00137900U;
+        Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.RootTaskCalcOrigPc &&
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
+                "RootTask hook must activate co-op (0->50) and branch to regional RootTaskCalcOrigPc");
+
+        // 2. Hook 2 (WipeMgr::calc): GuestCallChain invokes regional NetGameDataPackLocalPc and
+        //    returns to regional WipeMgrCalcOrigPc.
+        regs[0] = kWipeTopAddr;
+        regs[14] = 0x00255600U;
+        Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.NetGameDataPackLocalPc &&
+                    regs[0] == kNetDataAddr && regs[14] == kCoopPackPacketPostPc,
+                "WipeMgr hook must invoke regional NetGameDataPackLocalPc");
+        Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc,
+                "PackPacket post-hook must branch to regional WipeMgrCalcOrigPc");
+
+        // 3. Solo 2-controller picker hook: invokes regional TitleModeIsFinishedPc and
+        //    transitions to regional TitleFileSelectStateAddr after confirm!
+        regs[0] = kTitleSceneAddr;
+        regs[14] = 0x0024B100U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kModeTickFn && regs[14] == kCoopTitleModeTickDonePc,
+                "TitleMode hook must invoke controller tick");
+        regs[0] = 5U; // Solo Play
+        Require(coop.ExecuteHook(kCoopTitleModeTickDonePc, st, mem, &nextPc) &&
+                    nextPc == a.TitleModeIsFinishedPc && regs[14] == kCoopTitleModeFinishPc,
+                "TitleModeTickDone must call regional TitleModeIsFinishedPc");
+        regs[0] = 1U; // finished
+        Require(coop.ExecuteHook(kCoopTitleModeFinishPc, st, mem, &nextPc) &&
+                    nextPc == 0x0024B100U &&
+                    coop.CurrentSoloPairingState() == Nsmb2CoopHooks::PairingState::Requested,
+                "Solo selection with 2+ controllers must request 1P picker on every region");
+        coop.CompleteSoloPairing(true);
+        regs[0] = kTitleSceneAddr;
+        regs[14] = 0x0024B100U;
+        Require(coop.ExecuteHook(kCoopTitleModeExecPc, st, mem, &nextPc) &&
+                    nextPc == kChangeStateFn && regs[1] == a.TitleFileSelectStateAddr,
+                "Confirming Solo picker must transition to regional TitleFileSelectStateAddr");
+
+        // 4. Player collision bypass suppresses P1<->P2, passes P1<->enemy to regional OrigPc.
+        regs[0] = kP1Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[1] = kP2Obj + Off::kPlayerMainActivePhysicsOff;
+        regs[14] = 0x00435500U;
+        Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                    nextPc == 0x00435500U && coop.GetStats().PlayerCollisionsSuppressed == 1U,
+                "Player collision Off must suppress P1<->P2 bump on every region");
+        coop.SetPlayerCollisionEnabled(true);
+        Require(coop.Update(mem) && !coop.GetStats().PlayerCollisionHookPatched &&
+                    mem.GetU32(a.PlayerBodyCollideSlot) == a.PlayerBodyCollideOrigPc &&
+                    mem.GetU32(kP1Obj + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) ==
+                        a.PlayerBodyCollideOrigPc,
+                "Restoring PlayerCollision On must cleanly revert .rodata and live callbacks on every region");
+    }
+}
+
+void TestRealRegionalCodeBinsIfConfigured() {
+    const char* codeDirEnv = std::getenv("NSMB2_TEST_CODE_DIR");
+    if (codeDirEnv == nullptr || codeDirEnv[0] == '\0') {
+        return;
+    }
+
+    struct RegionalBinSpec {
+        Nsmb2BuildRegion Region;
+        const char* Filename;
+    };
+    constexpr std::array<RegionalBinSpec, 5U> kBinSpecs{{
+        {Nsmb2BuildRegion::Europe,       "EUR_code.bin"},
+        {Nsmb2BuildRegion::NorthAmerica, "USA_code.bin"},
+        {Nsmb2BuildRegion::Japan,        "JPN_code.bin"},
+        {Nsmb2BuildRegion::Korea,        "KOR_code.bin"},
+        {Nsmb2BuildRegion::Taiwan,       "TWN_code.bin"},
+    }};
+
+    struct WritableCodeBin {
+        std::vector<uint8_t> Data;
+
+        [[nodiscard]] bool IsMapped(uint32_t addr, size_t size) const noexcept {
+            if (addr < 0x00100000U || size == 0U) return false;
+            const size_t off = static_cast<size_t>(addr - 0x00100000U);
+            return off <= Data.size() && size <= (Data.size() - off);
+        }
+        [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+            if (!IsMapped(addr, 4U) || (addr & 3U) != 0U) return false;
+            const size_t off = static_cast<size_t>(addr - 0x00100000U);
+            if (out != nullptr) {
+                *out = StarboardCtr::ReadLe32(Data.data() + off);
+            }
+            return true;
+        }
+        [[nodiscard]] bool Write32(uint32_t addr, uint32_t val) noexcept {
+            if (!IsMapped(addr, 4U) || (addr & 3U) != 0U) return false;
+            const size_t off = static_cast<size_t>(addr - 0x00100000U);
+            StarboardCtr::WriteLe32(Data.data() + off, val);
+            return true;
+        }
+        [[nodiscard]] bool WriteHostBytes(uint32_t addr, std::span<const uint8_t> bytes) noexcept {
+            if (!IsMapped(addr, bytes.size())) return false;
+            const size_t off = static_cast<size_t>(addr - 0x00100000U);
+            std::memcpy(Data.data() + off, bytes.data(), bytes.size());
+            return true;
+        }
+    };
+
+    const std::filesystem::path dir(codeDirEnv);
+    for (size_t i = 0U; i < kBinSpecs.size(); ++i) {
+        const auto& spec = kBinSpecs[i];
+        const auto& build = kNsmb2CoopBuilds[i];
+        const std::filesystem::path binPath = dir / spec.Filename;
+        std::ifstream in(binPath, std::ios::binary);
+        Require(in.good(), "NSMB2_TEST_CODE_DIR must provide all 5 regional code.bin files");
+        if (!in.good()) continue;
+
+        WritableCodeBin bin;
+        bin.Data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        Require(bin.Data.size() == 5255168U, "Real regional code.bin must be 5,255,168 bytes");
+
+        // 100% of 45 signatures (180 words) must match bit-for-bit on the exact region!
+        Require(VerifyAllCoopSignaturesForBuild(bin, build),
+                "Real code.bin must match 45/45 co-op signatures (180/180 words) bit-for-bit");
+        const auto probe = ProbeNsmb2CoopBuild(bin);
+        Require(probe.Status == CoopSigProbe::Matched && probe.Build == &build &&
+                    probe.Build->Region == spec.Region,
+                "ProbeNsmb2CoopBuild must identify exact region on real code.bin");
+
+        // Zero cross-region matches against any other regional build!
+        for (size_t j = 0U; j < kNsmb2CoopBuilds.size(); ++j) {
+            if (i == j) continue;
+            Require(ProbeCoopSignaturesForBuild(bin, kNsmb2CoopBuilds[j]) == CoopSigProbe::Mismatch,
+                    "Real code.bin must mismatch all 4 other regional co-op signature tables");
+        }
+
+        // Verify all 8 .rodata hook slots match their exact OrigPc bit-for-bit!
+        const auto& a = build.Addresses;
+        uint32_t slotWord = 0U;
+        Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
+                    bin.Read32(a.WipeMgrCalcVtableSlot, &slotWord) && slotWord == a.WipeMgrCalcOrigPc &&
+                    bin.Read32(a.TitleMatchBeginSlot, &slotWord) && slotWord == a.TitleMatchBeginOrigPc &&
+                    bin.Read32(a.TitleMatchExecSlot, &slotWord) && slotWord == a.TitleMatchExecOrigPc &&
+                    bin.Read32(a.TitleModeExecSlot, &slotWord) && slotWord == a.TitleModeExecOrigPc &&
+                    bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
+                    bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
+                    bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
+                "All 8 .rodata hook slots in real code.bin must match OrigPc bit-for-bit");
+
+        // Patch via Nsmb2CoopHooks::Update, verify savestate re-probe succeeds while patched,
+        // and verify disabling reverts every revertible slot cleanly!
+        Nsmb2CoopHooks coop;
+        coop.SetEnabled(true);
+        coop.SetPlayerCollisionEnabled(false);
+        Require(coop.Update(bin) && coop.Region() == spec.Region && coop.HooksPatched() &&
+                    coop.GetStats().TitleMatchPatched && coop.GetStats().TitleModePatched &&
+                    coop.GetStats().PlayerCollisionHookPatched,
+                "Nsmb2CoopHooks::Update must patch all hook slots cleanly on real code.bin");
+        const auto patchedProbe = ProbeNsmb2CoopBuild(bin);
+        Require(patchedProbe.Status == CoopSigProbe::Matched && patchedProbe.Build == &build,
+                "Patched real code.bin must still re-verify cleanly after savestate restore");
+        coop.SetEnabled(false);
+        coop.SetPlayerCollisionEnabled(true);
+        (void)coop.Update(bin);
+        Require(bin.Read32(a.RootTaskCalcVtableSlot, &slotWord) && slotWord == a.RootTaskCalcOrigPc &&
+                    bin.Read32(a.PlayerBodyCollideSlot, &slotWord) && slotWord == a.PlayerBodyCollideOrigPc &&
+                    bin.Read32(a.PlayerAttackCollideSlot, &slotWord) && slotWord == a.PlayerAttackCollideOrigPc &&
+                    bin.Read32(a.PlayerBubbleCollideSlot, &slotWord) && slotWord == a.PlayerBubbleCollideOrigPc,
+                "Disabling co-op and collision bypass must restore original real code.bin bytes");
+    }
+    std::printf("nsmb2_coop_tests: verified 5/5 real regional code.bin binaries (45/45 sigs each) via NSMB2_TEST_CODE_DIR\n");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1390,6 +1725,8 @@ int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
     TestEndToEndCoopHooks();
+    TestAllFiveRegionsCoopHooksEndToEnd();
+    TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
 
     if (gFailures != 0) {

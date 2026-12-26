@@ -1,12 +1,15 @@
 #pragma once
 
-// Verified EUR v0 (CTR-P-ABEP, title 000400000007AF00) ARM32 opcode signatures,
-// guest addresses, controller translation, and UDS-bypass state helpers for
+// Verified EUR / USA / JPN / KOR / TWN ARM32 opcode signatures, guest
+// addresses, controller translation, and UDS-bypass state helpers for
 // New Super Mario Bros. 2 native NSMBUD-style couch co-op.
 //
 // All code and comments in this header are pure ASCII. Zero timed/frame-counted
 // synthetic button presses are used anywhere; all co-op injection operates
 // directly on NSMB2's native dNetGameMgr / SyncedPad[2] / dNetGameData state.
+// Unknown or modified builds fail signature verification closed cleanly.
+
+#include "nsmb2_build_signatures.h"
 
 #include <array>
 #include <cmath>
@@ -22,8 +25,7 @@ struct OpcodeSig4 {
     std::array<uint32_t, 4U> Words{};
 };
 
-// Verified EUR v0 (code.bin SHA-256 prefix 596068edc350, size 5,255,168 bytes)
-// segment boundaries (contiguous VA = 0x00100000 + file_offset).
+// Verified EUR v0 segment boundaries (retained for compatibility with tests).
 inline constexpr uint32_t kEurTextStart   = 0x00100000U;
 inline constexpr uint32_t kEurTextEnd     = 0x00569484U;
 inline constexpr uint32_t kEurRodataStart = 0x0056A000U;
@@ -31,24 +33,30 @@ inline constexpr uint32_t kEurRodataEnd   = 0x005D95CCU;
 inline constexpr uint32_t kEurDataStart   = 0x005DA000U;
 inline constexpr uint32_t kEurDataEnd     = 0x00602F40U;
 inline constexpr uint32_t kEurBssStart    = 0x00603000U;
-inline constexpr uint32_t kEurBssEnd      = 0x006C2000U;
+inline constexpr uint32_t kEurBssEnd      = 0x006C1EB4U;
+
+inline constexpr size_t kNsmb2CoopCoreSignatureCount  = 29U;
+inline constexpr size_t kNsmb2CoopExtraSignatureCount = 16U;
+inline constexpr size_t kNsmb2CoopSignatureCount =
+    kNsmb2CoopCoreSignatureCount + kNsmb2CoopExtraSignatureCount;
 
 // Synthetic PC sentinel range reserved for NSMB2 co-op hooks (disjoint from
-// kBgDrawPreHookPc = 0xFFFF0210 / kBgDrawPostHookPc = 0xFFFF0214).
-inline constexpr uint32_t kCoopMainLoopPreHookPc  = 0xFFFF0240U;
-inline constexpr uint32_t kCoopMidFramePreHookPc  = 0xFFFF0244U;
-inline constexpr uint32_t kCoopPackPacketPostPc   = 0xFFFF0248U;
-inline constexpr uint32_t kCoopTitleMatchBeginPc  = 0xFFFF024CU;
-inline constexpr uint32_t kCoopTitleMatchExecPc   = 0xFFFF0250U;
-inline constexpr uint32_t kCoopTitleMatchCheckPc        = 0xFFFF0254U;
-inline constexpr uint32_t kCoopTitleMatchFinishPc       = 0xFFFF0258U;
+// kBgDrawPreHookPc = 0xFFFF0210 / kBgDrawPostHookPc = 0xFFFF0214 / kTitleDrawPreHookPc = 0xFFFF0218).
+inline constexpr uint32_t kCoopMainLoopPreHookPc         = 0xFFFF0240U;
+inline constexpr uint32_t kCoopMidFramePreHookPc         = 0xFFFF0244U;
+inline constexpr uint32_t kCoopPackPacketPostPc          = 0xFFFF0248U;
+inline constexpr uint32_t kCoopTitleMatchBeginPc         = 0xFFFF024CU;
+inline constexpr uint32_t kCoopTitleMatchExecPc          = 0xFFFF0250U;
+inline constexpr uint32_t kCoopTitleMatchCheckPc         = 0xFFFF0254U;
+inline constexpr uint32_t kCoopTitleMatchFinishPc        = 0xFFFF0258U;
 inline constexpr uint32_t kCoopPlayerBodyCollideHookPc   = 0xFFFF025CU;
 inline constexpr uint32_t kCoopPlayerAttackCollideHookPc = 0xFFFF0260U;
 inline constexpr uint32_t kCoopTitleModeExecPc           = 0xFFFF0264U;
 inline constexpr uint32_t kCoopTitleModeTickDonePc       = 0xFFFF0268U;
 inline constexpr uint32_t kCoopTitleModeFinishPc         = 0xFFFF026CU;
 
-// NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A).
+// NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A; verified
+// identical across all 5 regional ActorProfileId tables).
 enum class Nsmb2SceneId : uint16_t {
     StartUp        = 4U,
     TitleMenu      = 5U,
@@ -68,7 +76,7 @@ enum class Nsmb2SceneId : uint16_t {
     GameOver       = 19U,
 };
 
-// dNetGameMgr::mState values (+0x10 on *[0x005EEF50]).
+// dNetGameMgr::mState values (+0x10 on *[NetGameMgrPtr]).
 inline constexpr uint32_t kNetStateSolo             = 0U;
 inline constexpr uint32_t kNetStatePauseSyncReq     = 32U;
 inline constexpr uint32_t kNetStateSyncPaused       = 37U;
@@ -78,7 +86,7 @@ inline constexpr uint32_t kNetStateDisconnectHost   = 51U;
 inline constexpr uint32_t kNetStateDisconnectClient = 53U;
 inline constexpr uint32_t kNetStateDisconnectForce  = 54U;
 
-// dNetGameMgr::mHidSyncState values (+0x51 on *[0x005EEF50]).
+// dNetGameMgr::mHidSyncState values (+0x51 on *[NetGameMgrPtr]).
 inline constexpr uint8_t kHidSyncStateIdle  = 0U;
 inline constexpr uint8_t kHidSyncStateReady = 5U;
 
@@ -101,7 +109,7 @@ inline constexpr uint32_t kSeadStickRight     = 0x00800000U;
 inline constexpr uint32_t kSeadStickVertMask  = kSeadStickUp | kSeadStickDown;
 inline constexpr uint32_t kSeadStickHorizMask = kSeadStickLeft | kSeadStickRight;
 
-// Guest struct field offsets (verified from EUR v0 disassembly).
+// Guest struct field offsets (verified bit-for-bit identical across all 5 regional code.bin builds).
 struct Nsmb2CoopOffsets {
     // dNetGameMgr (*[NetGameMgrPtr])
     static constexpr uint32_t kNetMgrState         = 0x10U; // uint32_t
@@ -153,17 +161,15 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kPlayerMgrActiveMask = 0x50U; // uint16_t (bit0=P1, bit1=P2)
     static constexpr uint32_t kPlayerMgrBubbleMask = 0x54U; // uint32_t
 
-    // ActivePhysics & PlayerObject embedded ActivePhysics offsets (verified EUR v0
-    // 0x002635A4..0x002635B8, 0x002667C4..0x002667E8, 0x00435224..0x00435450):
-    static constexpr uint32_t kActivePhysicsOwnerOff        = 0x0CU;   // Actor*
-    static constexpr uint32_t kActivePhysicsCallbackOff     = 0x3CU;   // void (*)(ActivePhysics*, ActivePhysics*)
-    static constexpr uint32_t kPlayerMainActivePhysicsOff   = 0x0088U; // main body hitbox
+    // ActivePhysics & PlayerObject embedded ActivePhysics offsets (verified across all 5 regions):
+    static constexpr uint32_t kActivePhysicsOwnerOff         = 0x0CU;   // Actor*
+    static constexpr uint32_t kActivePhysicsCallbackOff      = 0x3CU;   // void (*)(ActivePhysics*, ActivePhysics*)
+    static constexpr uint32_t kPlayerMainActivePhysicsOff    = 0x0088U; // main body hitbox
     static constexpr uint32_t kPlayerAttackActivePhysics0Off = 0x12E0U; // carry/attack hitbox 0
     static constexpr uint32_t kPlayerAttackActivePhysics1Off = 0x1398U; // carry/attack hitbox 1
-    static constexpr uint32_t kPlayerBubbleActivePhysicsOff = 0x4588U; // bubble/shell/mega hitbox
+    static constexpr uint32_t kPlayerBubbleActivePhysicsOff  = 0x4588U; // bubble/shell/mega hitbox
 
-    // sead::ControllerMgr & sead::Controller (verified EUR v0 PadMgr::updateSyncedPads
-    // 0x001C78C8..0x001C7918):
+    // sead::ControllerMgr & sead::Controller (verified across all 5 regions):
     static constexpr uint32_t kCtrlMgrArrayCountOff = 0x00D0U; // uint32_t
     static constexpr uint32_t kCtrlMgrArrayPtrOff   = 0x00D8U; // Controller**
     static constexpr uint32_t kCtrlTrigOff          = 0x0004U; // uint32_t
@@ -180,7 +186,7 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kScCourseIsCoop   = 0x186U; // uint8_t
     static constexpr uint32_t kScCourseIsClient = 0x187U; // uint8_t
 
-    // WorldMapMgr (*[WorldMapMgrPtr], 0x005E4778)
+    // WorldMapMgr (*[WorldMapMgrPtr])
     // +0x1C holds the active World Map event ID (39 = idle, 35 = Pause menu,
     // 0 = enter course). Toggling dNetGameMgr::mState strictly when idle prevents
     // switching MapPlayer between solo_enter and coop_enter mid-event.
@@ -188,158 +194,823 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kWorldMapEventIdle       = 39U;
 };
 
-// All verified guest addresses for EUR v0 (CTR-P-ABEP).
+// All verified per-region guest addresses for NSMB2 co-op & input hooks.
 struct Nsmb2CoopAddresses {
-    // Vtable / state-table hook slots (.rodata) and original targets (.text).
-    uint32_t RootTaskCalcVtableSlot     = 0x005980FCU;
-    uint32_t RootTaskCalcOrigPc         = 0x00137554U;
-    uint32_t WipeMgrCalcVtableSlot      = 0x005C9C90U;
-    uint32_t WipeMgrCalcOrigPc          = 0x00255498U;
-    uint32_t TitleMatchBeginSlot        = 0x00580D58U;
-    uint32_t TitleMatchBeginOrigPc      = 0x0024A954U;
-    uint32_t TitleMatchExecSlot         = 0x00580D60U;
-    uint32_t TitleMatchExecOrigPc       = 0x0024A690U;
-    // ScTitleMenu::State_TitleModeSelect::exec (.rodata state table slot 0x00580C40
-    // -> 0x0024A6C8, verified EUR v0) for Solo Play 1P controller picker when 2+
-    // controllers are connected.
-    uint32_t TitleModeExecSlot          = 0x00580C40U;
-    uint32_t TitleModeExecOrigPc        = 0x0024A6C8U;
-    uint32_t TitleModeIsFinishedPc      = 0x0038EE9CU;
-    // PlayerObject ActivePhysics template callback slots (.rodata) & targets (.text),
-    // verified EUR v0 0x0057F774..0x0057F7DC, 0x00262464, 0x002731DC:
-    uint32_t PlayerBodyCollideSlot      = 0x0057F794U;
-    uint32_t PlayerBodyCollideOrigPc    = 0x00262464U;
-    uint32_t PlayerAttackCollideSlot    = 0x0057F7B8U;
-    uint32_t PlayerAttackCollideOrigPc  = 0x002731DCU;
-    uint32_t PlayerBubbleCollideSlot    = 0x0057F7DCU;
-    uint32_t PlayerBubbleCollideOrigPc  = 0x00262464U;
-    // ScTitleMenu states:
-    //   0x0061BB38 = State_TitleModeSelect (Solo / Co-op / Options)
-    //   0x0061BB58 = State_FileSelect
-    //   0x0061BB78 = State_Option
-    //   0x0061BC98 = State_CoinRush
-    //   0x0061BCB8 = State_EnterMatching
-    uint32_t TitleModeSelectStateAddr   = 0x0061BB38U;
-    uint32_t TitleFileSelectStateAddr   = 0x0061BB58U;
-    uint32_t TitleOptionStateAddr       = 0x0061BB78U;
-    uint32_t TitleCoinRushStateAddr     = 0x0061BC98U;
-    uint32_t TitleEnterMatchStateAddr   = 0x0061BCB8U;
+    // Vtable / state-table / ActivePhysics callback hook slots (.rodata) and original targets (.text).
+    uint32_t RootTaskCalcVtableSlot     = 0U;
+    uint32_t RootTaskCalcOrigPc         = 0U;
+    uint32_t WipeMgrCalcVtableSlot      = 0U;
+    uint32_t WipeMgrCalcOrigPc          = 0U;
+    uint32_t TitleMatchBeginSlot        = 0U;
+    uint32_t TitleMatchBeginOrigPc      = 0U;
+    uint32_t TitleMatchExecSlot         = 0U;
+    uint32_t TitleMatchExecOrigPc       = 0U;
+    uint32_t TitleModeExecSlot          = 0U;
+    uint32_t TitleModeExecOrigPc        = 0U;
+    uint32_t TitleModeIsFinishedPc      = 0U;
+    uint32_t PlayerBodyCollideSlot      = 0U;
+    uint32_t PlayerBodyCollideOrigPc    = 0U;
+    uint32_t PlayerAttackCollideSlot    = 0U;
+    uint32_t PlayerAttackCollideOrigPc  = 0U;
+    uint32_t PlayerBubbleCollideSlot    = 0U;
+    uint32_t PlayerBubbleCollideOrigPc  = 0U;
+
+    // ScTitleMenu StateID globals (.bss).
+    uint32_t TitleModeSelectStateAddr   = 0U;
+    uint32_t TitleFileSelectStateAddr   = 0U;
+    uint32_t TitleOptionStateAddr       = 0U;
+    uint32_t TitleCoinRushStateAddr     = 0U;
+    uint32_t TitleEnterMatchStateAddr   = 0U;
 
     // Key guest functions (.text).
-    uint32_t NetGameMgrCalcPc          = 0x001C0350U;
-    uint32_t NetGameMgrUpdateHidSyncPc = 0x001BF9B0U;
-    uint32_t NetGameMgrIsNetActivePc   = 0x001BF6B0U;
-    uint32_t NetGameMgrIsClientPc      = 0x001C54D0U;
-    uint32_t NetGameMgrIsState50Pc     = 0x001C54F0U;
-    uint32_t NetGameMgrIsSyncReadyPc   = 0x001BF7B8U;
-    uint32_t NetGameMgrHasErrorPc      = 0x001C54C0U;
-    uint32_t NetGameMgrDisconnectPc    = 0x001BF83CU;
-    uint32_t NetGameMgrGetP1PacketPc   = 0x001BF7A4U;
-    uint32_t NetGameMgrGetP2PacketPc   = 0x001BF790U;
-    uint32_t NetGameDataPackLocalPc    = 0x001C5124U;
-    uint32_t PadMgrUpdateSyncedPadsPc  = 0x001C7654U;
-    uint32_t PadMgrUpdateSyncedTouchPc = 0x001C794CU;
-    uint32_t PlayerInputUpdatePc       = 0x0041A364U;
-    uint32_t PlayerInputMapButtonsPc   = 0x0041A268U;
-    uint32_t PlayerMgrCreatePlayersPc  = 0x0044DFC4U;
-    uint32_t PlayerMgrPlacePlayersPc   = 0x0044DB48U;
-    uint32_t PlayerMgrRegisterPc       = 0x0044D9D8U;
-    uint32_t PlayerMgrUnregisterPc     = 0x0044DA14U;
-    uint32_t PlayerObjOnPopBubblePc    = 0x00272360U;
-    uint32_t PlayerObjOnEnterBubblePc  = 0x00272478U;
-    uint32_t ScCourseCreatePc          = 0x0042AF78U;
-    uint32_t ScCourseCreateHudPc       = 0x0042A310U;
-    uint32_t GameInfoActiveCountPc     = 0x004AD3A0U;
-    uint32_t SceneBasePreCreatePc      = 0x00483CE0U;
-    uint32_t SceneBasePreDeletePc      = 0x00483D88U;
-    uint32_t CourseSelectEnterCoursePc = 0x002B4410U;
-    uint32_t BubbleIconExecutePc       = 0x00354E80U;
-    uint32_t ScTitleMenuEnterMatchPc   = 0x0024A694U;
-    uint32_t TitleLayoutTickPc         = 0x00362FF8U;
-    uint32_t TitleLayoutStateIdFnPc    = 0x00485118U;
-    uint32_t TitleLayoutClosedStateId  = 0x00628BB4U;
+    uint32_t NetGameMgrCalcPc           = 0U;
+    uint32_t NetGameMgrUpdateHidSyncPc  = 0U;
+    uint32_t NetGameMgrIsNetActivePc    = 0U;
+    uint32_t NetGameMgrIsClientPc       = 0U;
+    uint32_t NetGameMgrIsState50Pc      = 0U;
+    uint32_t NetGameMgrIsSyncReadyPc    = 0U;
+    uint32_t NetGameMgrHasErrorPc       = 0U;
+    uint32_t NetGameMgrDisconnectPc     = 0U;
+    uint32_t NetGameMgrGetP1PacketPc    = 0U;
+    uint32_t NetGameMgrGetP2PacketPc    = 0U;
+    uint32_t NetGameDataPackLocalPc     = 0U;
+    uint32_t PadMgrUpdateSyncedPadsPc   = 0U;
+    uint32_t PadMgrUpdateSyncedTouchPc  = 0U;
+    uint32_t PlayerInputUpdatePc        = 0U;
+    uint32_t PlayerInputMapButtonsPc    = 0U;
+    uint32_t PlayerMgrCreatePlayersPc   = 0U;
+    uint32_t PlayerMgrPlacePlayersPc    = 0U;
+    uint32_t PlayerMgrRegisterPc        = 0U;
+    uint32_t PlayerMgrUnregisterPc      = 0U;
+    uint32_t PlayerObjOnPopBubblePc     = 0U;
+    uint32_t PlayerObjOnEnterBubblePc   = 0U;
+    uint32_t ScCourseCreatePc           = 0U;
+    uint32_t ScCourseCreateHudPc        = 0U;
+    uint32_t GameInfoActiveCountPc      = 0U;
+    uint32_t SceneBasePreCreatePc       = 0U;
+    uint32_t SceneBasePreDeletePc       = 0U;
+    uint32_t CourseSelectEnterCoursePc  = 0U;
+    uint32_t BubbleIconExecutePc        = 0U;
+    uint32_t ScTitleMenuEnterMatchPc    = 0U;
+    uint32_t TitleLayoutTickPc          = 0U;
+    uint32_t TitleLayoutStateIdFnPc     = 0U;
+    uint32_t TitleLayoutClosedStateId   = 0U;
 
     // Singleton pointers (.data).
-    uint32_t NetGameMgrPtr     = 0x005EEF50U;
-    uint32_t NetGameErrMgrPtr  = 0x005EEF38U;
-    uint32_t NetGameFlagMgrPtr = 0x005EEF20U;
-    uint32_t NetGameDataPtr    = 0x005EEFD0U;
-    uint32_t GameInfoPtr       = 0x005E6130U;
-    uint32_t PlayerMgrPtr      = 0x005EA4C0U;
-    uint32_t PlayerInputMgrPtr = 0x005E65C0U;
-    uint32_t ScCoursePtr       = 0x005E61E8U;
-    uint32_t WipeMgrTopPtr     = 0x005EC250U;
-    uint32_t WipeMgrBottomPtr  = 0x005EC254U;
-    uint32_t CourseViewRectPtr = 0x005E64C0U;
-    uint32_t TitleModeLayoutPtr = 0x005EE008U;
-    uint32_t WorldMapMgrPtr    = 0x005E4778U;
-    uint32_t SceneMgrStateAddr = 0x005EE928U;
-    uint32_t SyncBarrierByte   = 0x005E4F98U;
-    uint32_t ControllerMgrPtr  = 0x005F2A58U;
+    uint32_t NetGameMgrPtr              = 0U;
+    uint32_t NetGameErrMgrPtr           = 0U;
+    uint32_t NetGameFlagMgrPtr          = 0U;
+    uint32_t NetGameDataPtr             = 0U;
+    uint32_t GameInfoPtr                = 0U;
+    uint32_t PlayerMgrPtr               = 0U;
+    uint32_t PlayerInputMgrPtr          = 0U;
+    uint32_t ScCoursePtr                = 0U;
+    uint32_t WipeMgrTopPtr              = 0U;
+    uint32_t WipeMgrBottomPtr           = 0U;
+    uint32_t CourseViewRectPtr          = 0U;
+    uint32_t TitleModeLayoutPtr         = 0U;
+    uint32_t WorldMapMgrPtr             = 0U;
+    uint32_t SceneMgrStateAddr          = 0U;
+    uint32_t SyncBarrierByte            = 0U;
+    uint32_t ControllerMgrPtr           = 0U;
 
     // Native 2P SyncedPad & SyncedTouch buffers (.bss).
-    uint32_t SyncedPadP1Addr   = 0x0069C7B0U;
-    uint32_t SyncedPadP2Addr   = 0x0069C7C4U;
-    uint32_t SyncedTouchP1Addr = 0x0069C7D8U;
-    uint32_t SyncedTouchP2Addr = 0x0069C804U;
+    uint32_t SyncedPadP1Addr            = 0U;
+    uint32_t SyncedPadP2Addr            = 0U;
+    uint32_t SyncedTouchP1Addr          = 0U;
+    uint32_t SyncedTouchP2Addr          = 0U;
 };
 
-inline constexpr Nsmb2CoopAddresses kEurV0CoopAddresses{};
+struct Nsmb2CoopBuild {
+    Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
+    uint64_t TitleId = 0ULL;
+    const char* ProductCode = "";
+    StarboardCtr::CodeSegmentMap Segments{};
+    uint32_t BssStart = 0U;
+    uint32_t BssSize = 0U;
+    Nsmb2CoopAddresses Addresses{};
+    std::array<OpcodeSig4, kNsmb2CoopCoreSignatureCount> CoreSignatures{};
+    std::array<OpcodeSig4, kNsmb2CoopExtraSignatureCount> ExtraSignatures{};
 
-// 29 verified 4-word ARM32 opcode & vtable signatures against EUR v0 code.bin.
-// Every address lies strictly inside immutable .text or .rodata.
-inline constexpr std::array<OpcodeSig4, 29U> kEurV0CoopSignatures{{
-    {"RootTask::calc_vtable",          0x005980FCU, {0x00137554U, 0x0047ABF0U, 0x00137B84U, 0x00137DFCU}},
-    {"RootTask::calc",                 0x00137554U, {0xE92D5FF0U, 0xEBFF2DB5U, 0xE3500000U, 0xE3A06001U}},
-    {"WipeMgr::calc_vtable",           0x005C9C90U, {0x00255498U, 0x00255458U, 0x00000000U, 0x00000000U}},
-    {"WipeMgr::calc",                  0x00255498U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
-    {"dNetGameMgr::calc",              0x001C0350U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
-    {"dNetGameMgr::updateHidSync",     0x001BF9B0U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
-    {"dNetGameMgr::isNetActive",       0x001BF6B0U, {0xE59F0004U, 0xE5900000U, 0xEA0B591EU, 0x005EEF50U}},
-    {"dNetGameMgr::isClient",          0x001C54D0U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
-    {"dNetGameMgr::isState50",         0x001C54F0U, {0xE59F0004U, 0xE5900000U, 0xEA0B4226U, 0x005EEF50U}},
-    {"dNetGameMgr::isSyncReady",       0x001BF7B8U, {0xE59F0004U, 0xE5900000U, 0xEA0B5927U, 0x005EEF50U}},
-    {"dNetGameMgr::hasError",          0x001C54C0U, {0xE59F0004U, 0xE5900000U, 0xEA0B42A4U, 0x005EEF38U}},
-    {"dNetGameMgr::requestDisconnect", 0x001BF83CU, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
-    {"dNetGameMgr::getP1Packet",       0x001BF7A4U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163DU}},
-    {"dNetGameMgr::getP2Packet",       0x001BF790U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001642U}},
-    {"dNetGameData::packLocalPacket",  0x001C5124U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
-    {"PadMgr::updateSyncedPads",       0x001C7654U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
-    {"PadMgr::updateSyncedTouch",      0x001C794CU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
-    {"PlayerInputMgr::updatePlayer",   0x0041A364U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
-    {"PlayerInputMgr::mapButtons",     0x0041A268U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
-    {"PlayerMgr::createPlayers",       0x0044DFC4U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
-    {"PlayerMgr::placePlayers",        0x0044DB48U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
-    {"PlayerMgr::registerPlayer",      0x0044D9D8U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
-    {"PlayerMgr::unregisterPlayer",    0x0044DA14U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
-    {"PlayerObject::onPopBubble",      0x00272360U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
-    {"PlayerObject::onEnterBubble",    0x00272478U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
-    {"ScCourse::create",               0x0042AF78U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
-    {"ScCourse::createHud",            0x0042A310U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1FU}},
-    {"GameInfo::getActivePlayerCount", 0x004AD3A0U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
-    {"SceneBase::preCreate",           0x00483CE0U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBAU, 0xE3500000U}},
+    [[nodiscard]] constexpr bool IsImmutableAddress(uint32_t addr, uint32_t size = 16U) const noexcept {
+        return Segments.IsImmutableAddress(addr, size);
+    }
+
+    [[nodiscard]] constexpr bool IsTextAddress(uint32_t addr, uint32_t size = 4U) const noexcept {
+        return Segments.IsTextAddress(addr, size);
+    }
+
+    [[nodiscard]] constexpr bool IsRodataAddress(uint32_t addr, uint32_t size = 4U) const noexcept {
+        return Segments.IsRodataAddress(addr, size);
+    }
+
+    [[nodiscard]] constexpr bool IsDataAddress(uint32_t addr, uint32_t size = 4U) const noexcept {
+        return Segments.IsDataAddress(addr, size);
+    }
+
+    [[nodiscard]] constexpr bool IsBssAddress(uint32_t addr, uint32_t size = 4U) const noexcept {
+        return StarboardCtr::CodeSegmentMap::IsAddressInRange(addr, BssStart, BssSize, size, 4U);
+    }
+};
+
+// All 5 verified regional co-op build tables (EUR, USA, JPN, KOR, TWN), each with
+// 45 verified 4-word immutable ARM32/.rodata signatures (180 words per region).
+inline constexpr std::array<Nsmb2CoopBuild, 5U> kNsmb2CoopBuilds{{
+    // Europe v0 (CTR-P-ABEP, title 000400000007AF00)
+    {
+        Nsmb2BuildRegion::Europe,
+        0x000400000007AF00ULL,
+        "CTR-P-ABEP",
+        {0x00100000U, 0x00469484U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
+        0x00603000U, 0x000BEEB4U,
+        {
+            0x005980FCU, // RootTaskCalcVtableSlot
+            0x00137554U, // RootTaskCalcOrigPc
+            0x005C9C90U, // WipeMgrCalcVtableSlot
+            0x00255498U, // WipeMgrCalcOrigPc
+            0x00580D58U, // TitleMatchBeginSlot
+            0x0024A954U, // TitleMatchBeginOrigPc
+            0x00580D60U, // TitleMatchExecSlot
+            0x0024A690U, // TitleMatchExecOrigPc
+            0x00580C40U, // TitleModeExecSlot
+            0x0024A6C8U, // TitleModeExecOrigPc
+            0x0038EE9CU, // TitleModeIsFinishedPc
+            0x0057F794U, // PlayerBodyCollideSlot
+            0x00262464U, // PlayerBodyCollideOrigPc
+            0x0057F7B8U, // PlayerAttackCollideSlot
+            0x002731DCU, // PlayerAttackCollideOrigPc
+            0x0057F7DCU, // PlayerBubbleCollideSlot
+            0x00262464U, // PlayerBubbleCollideOrigPc
+            0x0061BB38U, // TitleModeSelectStateAddr
+            0x0061BB58U, // TitleFileSelectStateAddr
+            0x0061BB78U, // TitleOptionStateAddr
+            0x0061BC98U, // TitleCoinRushStateAddr
+            0x0061BCB8U, // TitleEnterMatchStateAddr
+            0x001C0350U, // NetGameMgrCalcPc
+            0x001BF9B0U, // NetGameMgrUpdateHidSyncPc
+            0x001BF6B0U, // NetGameMgrIsNetActivePc
+            0x001C54D0U, // NetGameMgrIsClientPc
+            0x001C54F0U, // NetGameMgrIsState50Pc
+            0x001BF7B8U, // NetGameMgrIsSyncReadyPc
+            0x001C54C0U, // NetGameMgrHasErrorPc
+            0x001BF83CU, // NetGameMgrDisconnectPc
+            0x001BF7A4U, // NetGameMgrGetP1PacketPc
+            0x001BF790U, // NetGameMgrGetP2PacketPc
+            0x001C5124U, // NetGameDataPackLocalPc
+            0x001C7654U, // PadMgrUpdateSyncedPadsPc
+            0x001C794CU, // PadMgrUpdateSyncedTouchPc
+            0x0041A364U, // PlayerInputUpdatePc
+            0x0041A268U, // PlayerInputMapButtonsPc
+            0x0044DFC4U, // PlayerMgrCreatePlayersPc
+            0x0044DB48U, // PlayerMgrPlacePlayersPc
+            0x0044D9D8U, // PlayerMgrRegisterPc
+            0x0044DA14U, // PlayerMgrUnregisterPc
+            0x00272360U, // PlayerObjOnPopBubblePc
+            0x00272478U, // PlayerObjOnEnterBubblePc
+            0x0042AF78U, // ScCourseCreatePc
+            0x0042A310U, // ScCourseCreateHudPc
+            0x004AD3A0U, // GameInfoActiveCountPc
+            0x00483CE0U, // SceneBasePreCreatePc
+            0x00483D88U, // SceneBasePreDeletePc
+            0x002B4410U, // CourseSelectEnterCoursePc
+            0x00354E80U, // BubbleIconExecutePc
+            0x0024A694U, // ScTitleMenuEnterMatchPc
+            0x00362FF8U, // TitleLayoutTickPc
+            0x00485118U, // TitleLayoutStateIdFnPc
+            0x00628BB4U, // TitleLayoutClosedStateId
+            0x005EEF50U, // NetGameMgrPtr
+            0x005EEF38U, // NetGameErrMgrPtr
+            0x005EEF20U, // NetGameFlagMgrPtr
+            0x005EEFD0U, // NetGameDataPtr
+            0x005E6130U, // GameInfoPtr
+            0x005EA4C0U, // PlayerMgrPtr
+            0x005E65C0U, // PlayerInputMgrPtr
+            0x005E61E8U, // ScCoursePtr
+            0x005EC250U, // WipeMgrTopPtr
+            0x005EC254U, // WipeMgrBottomPtr
+            0x005E64C0U, // CourseViewRectPtr
+            0x005EE008U, // TitleModeLayoutPtr
+            0x005E4778U, // WorldMapMgrPtr
+            0x005EE928U, // SceneMgrStateAddr
+            0x005E4F98U, // SyncBarrierByte
+            0x005F2A58U, // ControllerMgrPtr
+            0x0069C7B0U, // SyncedPadP1Addr
+            0x0069C7C4U, // SyncedPadP2Addr
+            0x0069C7D8U, // SyncedTouchP1Addr
+            0x0069C804U, // SyncedTouchP2Addr
+        },
+        {{
+            {"RootTask::calc_vtable", 0x005980FCU, {0x00137554U, 0x0047ABF0U, 0x00137B84U, 0x00137DFCU}},
+            {"RootTask::calc", 0x00137554U, {0xE92D5FF0U, 0xEBFF2DB5U, 0xE3500000U, 0xE3A06001U}},
+            {"WipeMgr::calc_vtable", 0x005C9C90U, {0x00255498U, 0x00255458U, 0x00000000U, 0x00000000U}},
+            {"WipeMgr::calc", 0x00255498U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+            {"dNetGameMgr::calc", 0x001C0350U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+            {"dNetGameMgr::updateHidSync", 0x001BF9B0U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+            {"dNetGameMgr::isNetActive", 0x001BF6B0U, {0xE59F0004U, 0xE5900000U, 0xEA0B591EU, 0x005EEF50U}},
+            {"dNetGameMgr::isClient", 0x001C54D0U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+            {"dNetGameMgr::isState50", 0x001C54F0U, {0xE59F0004U, 0xE5900000U, 0xEA0B4226U, 0x005EEF50U}},
+            {"dNetGameMgr::isSyncReady", 0x001BF7B8U, {0xE59F0004U, 0xE5900000U, 0xEA0B5927U, 0x005EEF50U}},
+            {"dNetGameMgr::hasError", 0x001C54C0U, {0xE59F0004U, 0xE5900000U, 0xEA0B42A4U, 0x005EEF38U}},
+            {"dNetGameMgr::requestDisconnect", 0x001BF83CU, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+            {"dNetGameMgr::getP1Packet", 0x001BF7A4U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163DU}},
+            {"dNetGameMgr::getP2Packet", 0x001BF790U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001642U}},
+            {"dNetGameData::packLocalPacket", 0x001C5124U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+            {"PadMgr::updateSyncedPads", 0x001C7654U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+            {"PadMgr::updateSyncedTouch", 0x001C794CU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+            {"PlayerInputMgr::updatePlayer", 0x0041A364U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+            {"PlayerInputMgr::mapButtons", 0x0041A268U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+            {"PlayerMgr::createPlayers", 0x0044DFC4U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+            {"PlayerMgr::placePlayers", 0x0044DB48U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+            {"PlayerMgr::registerPlayer", 0x0044D9D8U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+            {"PlayerMgr::unregisterPlayer", 0x0044DA14U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+            {"PlayerObject::onPopBubble", 0x00272360U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+            {"PlayerObject::onEnterBubble", 0x00272478U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+            {"ScCourse::create", 0x0042AF78U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+            {"ScCourse::createHud", 0x0042A310U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1FU}},
+            {"GameInfo::getActivePlayerCount", 0x004AD3A0U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+            {"SceneBase::preCreate", 0x00483CE0U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBAU, 0xE3500000U}},
+        }},
+        {{
+            {"SceneBase::preDelete", 0x00483D88U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
+            {"CourseSelectEnterCourse", 0x002B4410U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+            {"BubbleIcon_00::execute", 0x00354E80U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
+            {"ScTitleMenu::enterMatching", 0x0024A694U, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+            {"ScTitleMenu::enterMatching_table", 0x00580D58U, {0x0024A954U, 0x00000000U, 0x0024A690U, 0x00000000U}},
+            {"ScTitleMenu::enterMatching_begin", 0x0024A954U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+            {"TitleModeLayout::tickOutAnim", 0x00362FF8U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+            {"StateMgr::getCurrentStateId", 0x00485118U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+            {"PlayerBodyAP_cb", 0x0057F794U, {0x00262464U, 0x00000000U, 0x41000000U, 0x40C00000U}},
+            {"PlayerAtkAP_cb", 0x0057F7B8U, {0x002731DCU, 0x00000000U, 0x00000000U, 0x41A80000U}},
+            {"PlayerBubAP_cb", 0x0057F7DCU, {0x00262464U, 0x00000001U, 0x00000002U, 0x00000002U}},
+            {"PlayerObject::onCollide", 0x00262464U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+            {"PlayerObject::onAttackCollide", 0x002731DCU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+            {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A97CU, 0x00000000U, 0x0024A6C8U, 0x00000000U}},
+            {"ScTitleMenu::titleModeSelect_exec", 0x0024A6C8U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
+            {"TitleMode::isFinished", 0x0038EE9CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+        }},
+    },
+    // NorthAmerica v0 (CTR-P-ABEE, title 000400000007AE00)
+    {
+        Nsmb2BuildRegion::NorthAmerica,
+        0x000400000007AE00ULL,
+        "CTR-P-ABEE",
+        {0x00100000U, 0x00469454U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
+        0x00603000U, 0x000BEEB4U,
+        {
+            0x005980FCU, // RootTaskCalcVtableSlot
+            0x00137524U, // RootTaskCalcOrigPc
+            0x005C9C90U, // WipeMgrCalcVtableSlot
+            0x00255468U, // WipeMgrCalcOrigPc
+            0x00580D58U, // TitleMatchBeginSlot
+            0x0024A924U, // TitleMatchBeginOrigPc
+            0x00580D60U, // TitleMatchExecSlot
+            0x0024A660U, // TitleMatchExecOrigPc
+            0x00580C40U, // TitleModeExecSlot
+            0x0024A698U, // TitleModeExecOrigPc
+            0x0038EE6CU, // TitleModeIsFinishedPc
+            0x0057F794U, // PlayerBodyCollideSlot
+            0x00262434U, // PlayerBodyCollideOrigPc
+            0x0057F7B8U, // PlayerAttackCollideSlot
+            0x002731ACU, // PlayerAttackCollideOrigPc
+            0x0057F7DCU, // PlayerBubbleCollideSlot
+            0x00262434U, // PlayerBubbleCollideOrigPc
+            0x0061BB38U, // TitleModeSelectStateAddr
+            0x0061BB58U, // TitleFileSelectStateAddr
+            0x0061BB78U, // TitleOptionStateAddr
+            0x0061BC98U, // TitleCoinRushStateAddr
+            0x0061BCB8U, // TitleEnterMatchStateAddr
+            0x001C0320U, // NetGameMgrCalcPc
+            0x001BF980U, // NetGameMgrUpdateHidSyncPc
+            0x001BF680U, // NetGameMgrIsNetActivePc
+            0x001C54A0U, // NetGameMgrIsClientPc
+            0x001C54C0U, // NetGameMgrIsState50Pc
+            0x001BF788U, // NetGameMgrIsSyncReadyPc
+            0x001C5490U, // NetGameMgrHasErrorPc
+            0x001BF80CU, // NetGameMgrDisconnectPc
+            0x001BF774U, // NetGameMgrGetP1PacketPc
+            0x001BF760U, // NetGameMgrGetP2PacketPc
+            0x001C50F4U, // NetGameDataPackLocalPc
+            0x001C7624U, // PadMgrUpdateSyncedPadsPc
+            0x001C791CU, // PadMgrUpdateSyncedTouchPc
+            0x0041A334U, // PlayerInputUpdatePc
+            0x0041A238U, // PlayerInputMapButtonsPc
+            0x0044DF94U, // PlayerMgrCreatePlayersPc
+            0x0044DB18U, // PlayerMgrPlacePlayersPc
+            0x0044D9A8U, // PlayerMgrRegisterPc
+            0x0044D9E4U, // PlayerMgrUnregisterPc
+            0x00272330U, // PlayerObjOnPopBubblePc
+            0x00272448U, // PlayerObjOnEnterBubblePc
+            0x0042AF48U, // ScCourseCreatePc
+            0x0042A2E0U, // ScCourseCreateHudPc
+            0x004AD370U, // GameInfoActiveCountPc
+            0x00483CB0U, // SceneBasePreCreatePc
+            0x00483D58U, // SceneBasePreDeletePc
+            0x002B43E0U, // CourseSelectEnterCoursePc
+            0x00354E50U, // BubbleIconExecutePc
+            0x0024A664U, // ScTitleMenuEnterMatchPc
+            0x00362FC8U, // TitleLayoutTickPc
+            0x004850E8U, // TitleLayoutStateIdFnPc
+            0x00628BB4U, // TitleLayoutClosedStateId
+            0x005EEF50U, // NetGameMgrPtr
+            0x005EEF38U, // NetGameErrMgrPtr
+            0x005EEF20U, // NetGameFlagMgrPtr
+            0x005EEFD0U, // NetGameDataPtr
+            0x005E6130U, // GameInfoPtr
+            0x005EA4C0U, // PlayerMgrPtr
+            0x005E65C0U, // PlayerInputMgrPtr
+            0x005E61E8U, // ScCoursePtr
+            0x005EC250U, // WipeMgrTopPtr
+            0x005EC254U, // WipeMgrBottomPtr
+            0x005E64C0U, // CourseViewRectPtr
+            0x005EE008U, // TitleModeLayoutPtr
+            0x005E4778U, // WorldMapMgrPtr
+            0x005EE928U, // SceneMgrStateAddr
+            0x005E4F98U, // SyncBarrierByte
+            0x005F2A58U, // ControllerMgrPtr
+            0x0069C7B0U, // SyncedPadP1Addr
+            0x0069C7C4U, // SyncedPadP2Addr
+            0x0069C7D8U, // SyncedTouchP1Addr
+            0x0069C804U, // SyncedTouchP2Addr
+        },
+        {{
+            {"RootTask::calc_vtable", 0x005980FCU, {0x00137524U, 0x0047ABC0U, 0x00137B54U, 0x00137DCCU}},
+            {"RootTask::calc", 0x00137524U, {0xE92D5FF0U, 0xEBFF2DC1U, 0xE3500000U, 0xE3A06001U}},
+            {"WipeMgr::calc_vtable", 0x005C9C90U, {0x00255468U, 0x00255428U, 0x00000000U, 0x00000000U}},
+            {"WipeMgr::calc", 0x00255468U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+            {"dNetGameMgr::calc", 0x001C0320U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+            {"dNetGameMgr::updateHidSync", 0x001BF980U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+            {"dNetGameMgr::isNetActive", 0x001BF680U, {0xE59F0004U, 0xE5900000U, 0xEA0B591EU, 0x005EEF50U}},
+            {"dNetGameMgr::isClient", 0x001C54A0U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+            {"dNetGameMgr::isState50", 0x001C54C0U, {0xE59F0004U, 0xE5900000U, 0xEA0B4226U, 0x005EEF50U}},
+            {"dNetGameMgr::isSyncReady", 0x001BF788U, {0xE59F0004U, 0xE5900000U, 0xEA0B5927U, 0x005EEF50U}},
+            {"dNetGameMgr::hasError", 0x001C5490U, {0xE59F0004U, 0xE5900000U, 0xEA0B42A4U, 0x005EEF38U}},
+            {"dNetGameMgr::requestDisconnect", 0x001BF80CU, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+            {"dNetGameMgr::getP1Packet", 0x001BF774U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163DU}},
+            {"dNetGameMgr::getP2Packet", 0x001BF760U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001642U}},
+            {"dNetGameData::packLocalPacket", 0x001C50F4U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+            {"PadMgr::updateSyncedPads", 0x001C7624U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+            {"PadMgr::updateSyncedTouch", 0x001C791CU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+            {"PlayerInputMgr::updatePlayer", 0x0041A334U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+            {"PlayerInputMgr::mapButtons", 0x0041A238U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+            {"PlayerMgr::createPlayers", 0x0044DF94U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+            {"PlayerMgr::placePlayers", 0x0044DB18U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+            {"PlayerMgr::registerPlayer", 0x0044D9A8U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+            {"PlayerMgr::unregisterPlayer", 0x0044D9E4U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+            {"PlayerObject::onPopBubble", 0x00272330U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+            {"PlayerObject::onEnterBubble", 0x00272448U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+            {"ScCourse::create", 0x0042AF48U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+            {"ScCourse::createHud", 0x0042A2E0U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1FU}},
+            {"GameInfo::getActivePlayerCount", 0x004AD370U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+            {"SceneBase::preCreate", 0x00483CB0U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBAU, 0xE3500000U}},
+        }},
+        {{
+            {"SceneBase::preDelete", 0x00483D58U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
+            {"CourseSelectEnterCourse", 0x002B43E0U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+            {"BubbleIcon_00::execute", 0x00354E50U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
+            {"ScTitleMenu::enterMatching", 0x0024A664U, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+            {"ScTitleMenu::enterMatching_table", 0x00580D58U, {0x0024A924U, 0x00000000U, 0x0024A660U, 0x00000000U}},
+            {"ScTitleMenu::enterMatching_begin", 0x0024A924U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+            {"TitleModeLayout::tickOutAnim", 0x00362FC8U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+            {"StateMgr::getCurrentStateId", 0x004850E8U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+            {"PlayerBodyAP_cb", 0x0057F794U, {0x00262434U, 0x00000000U, 0x41000000U, 0x40C00000U}},
+            {"PlayerAtkAP_cb", 0x0057F7B8U, {0x002731ACU, 0x00000000U, 0x00000000U, 0x41A80000U}},
+            {"PlayerBubAP_cb", 0x0057F7DCU, {0x00262434U, 0x00000001U, 0x00000002U, 0x00000002U}},
+            {"PlayerObject::onCollide", 0x00262434U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+            {"PlayerObject::onAttackCollide", 0x002731ACU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+            {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A94CU, 0x00000000U, 0x0024A698U, 0x00000000U}},
+            {"ScTitleMenu::titleModeSelect_exec", 0x0024A698U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
+            {"TitleMode::isFinished", 0x0038EE6CU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+        }},
+    },
+    // Japan v0 (CTR-P-ABEJ, title 000400000007AD00)
+    {
+        Nsmb2BuildRegion::Japan,
+        0x000400000007AD00ULL,
+        "CTR-P-ABEJ",
+        {0x00100000U, 0x004693C4U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
+        0x00603000U, 0x000BEEB4U,
+        {
+            0x005980FCU, // RootTaskCalcVtableSlot
+            0x00137514U, // RootTaskCalcOrigPc
+            0x005C9C90U, // WipeMgrCalcVtableSlot
+            0x00255458U, // WipeMgrCalcOrigPc
+            0x00580D58U, // TitleMatchBeginSlot
+            0x0024A914U, // TitleMatchBeginOrigPc
+            0x00580D60U, // TitleMatchExecSlot
+            0x0024A650U, // TitleMatchExecOrigPc
+            0x00580C40U, // TitleModeExecSlot
+            0x0024A688U, // TitleModeExecOrigPc
+            0x0038EDDCU, // TitleModeIsFinishedPc
+            0x0057F794U, // PlayerBodyCollideSlot
+            0x00262424U, // PlayerBodyCollideOrigPc
+            0x0057F7B8U, // PlayerAttackCollideSlot
+            0x0027319CU, // PlayerAttackCollideOrigPc
+            0x0057F7DCU, // PlayerBubbleCollideSlot
+            0x00262424U, // PlayerBubbleCollideOrigPc
+            0x0061BB38U, // TitleModeSelectStateAddr
+            0x0061BB58U, // TitleFileSelectStateAddr
+            0x0061BB78U, // TitleOptionStateAddr
+            0x0061BC98U, // TitleCoinRushStateAddr
+            0x0061BCB8U, // TitleEnterMatchStateAddr
+            0x001C0310U, // NetGameMgrCalcPc
+            0x001BF970U, // NetGameMgrUpdateHidSyncPc
+            0x001BF670U, // NetGameMgrIsNetActivePc
+            0x001C5490U, // NetGameMgrIsClientPc
+            0x001C54B0U, // NetGameMgrIsState50Pc
+            0x001BF778U, // NetGameMgrIsSyncReadyPc
+            0x001C5480U, // NetGameMgrHasErrorPc
+            0x001BF7FCU, // NetGameMgrDisconnectPc
+            0x001BF764U, // NetGameMgrGetP1PacketPc
+            0x001BF750U, // NetGameMgrGetP2PacketPc
+            0x001C50E4U, // NetGameDataPackLocalPc
+            0x001C7614U, // PadMgrUpdateSyncedPadsPc
+            0x001C790CU, // PadMgrUpdateSyncedTouchPc
+            0x0041A2A4U, // PlayerInputUpdatePc
+            0x0041A1A8U, // PlayerInputMapButtonsPc
+            0x0044DF04U, // PlayerMgrCreatePlayersPc
+            0x0044DA88U, // PlayerMgrPlacePlayersPc
+            0x0044D918U, // PlayerMgrRegisterPc
+            0x0044D954U, // PlayerMgrUnregisterPc
+            0x00272320U, // PlayerObjOnPopBubblePc
+            0x00272438U, // PlayerObjOnEnterBubblePc
+            0x0042AEB8U, // ScCourseCreatePc
+            0x0042A250U, // ScCourseCreateHudPc
+            0x004AD2E0U, // GameInfoActiveCountPc
+            0x00483C20U, // SceneBasePreCreatePc
+            0x00483CC8U, // SceneBasePreDeletePc
+            0x002B43D0U, // CourseSelectEnterCoursePc
+            0x00354DBCU, // BubbleIconExecutePc
+            0x0024A654U, // ScTitleMenuEnterMatchPc
+            0x00362F38U, // TitleLayoutTickPc
+            0x00485058U, // TitleLayoutStateIdFnPc
+            0x00628BB4U, // TitleLayoutClosedStateId
+            0x005EEF50U, // NetGameMgrPtr
+            0x005EEF38U, // NetGameErrMgrPtr
+            0x005EEF20U, // NetGameFlagMgrPtr
+            0x005EEFD0U, // NetGameDataPtr
+            0x005E6130U, // GameInfoPtr
+            0x005EA4C0U, // PlayerMgrPtr
+            0x005E65C0U, // PlayerInputMgrPtr
+            0x005E61E8U, // ScCoursePtr
+            0x005EC250U, // WipeMgrTopPtr
+            0x005EC254U, // WipeMgrBottomPtr
+            0x005E64C0U, // CourseViewRectPtr
+            0x005EE008U, // TitleModeLayoutPtr
+            0x005E4778U, // WorldMapMgrPtr
+            0x005EE928U, // SceneMgrStateAddr
+            0x005E4F98U, // SyncBarrierByte
+            0x005F2A58U, // ControllerMgrPtr
+            0x0069C7B0U, // SyncedPadP1Addr
+            0x0069C7C4U, // SyncedPadP2Addr
+            0x0069C7D8U, // SyncedTouchP1Addr
+            0x0069C804U, // SyncedTouchP2Addr
+        },
+        {{
+            {"RootTask::calc_vtable", 0x005980FCU, {0x00137514U, 0x0047AB30U, 0x00137B44U, 0x00137DBCU}},
+            {"RootTask::calc", 0x00137514U, {0xE92D5FF0U, 0xEBFF2DC5U, 0xE3500000U, 0xE3A06001U}},
+            {"WipeMgr::calc_vtable", 0x005C9C90U, {0x00255458U, 0x00255418U, 0x00000000U, 0x00000000U}},
+            {"WipeMgr::calc", 0x00255458U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+            {"dNetGameMgr::calc", 0x001C0310U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+            {"dNetGameMgr::updateHidSync", 0x001BF970U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+            {"dNetGameMgr::isNetActive", 0x001BF670U, {0xE59F0004U, 0xE5900000U, 0xEA0B58FEU, 0x005EEF50U}},
+            {"dNetGameMgr::isClient", 0x001C5490U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+            {"dNetGameMgr::isState50", 0x001C54B0U, {0xE59F0004U, 0xE5900000U, 0xEA0B4206U, 0x005EEF50U}},
+            {"dNetGameMgr::isSyncReady", 0x001BF778U, {0xE59F0004U, 0xE5900000U, 0xEA0B5907U, 0x005EEF50U}},
+            {"dNetGameMgr::hasError", 0x001C5480U, {0xE59F0004U, 0xE5900000U, 0xEA0B4284U, 0x005EEF38U}},
+            {"dNetGameMgr::requestDisconnect", 0x001BF7FCU, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+            {"dNetGameMgr::getP1Packet", 0x001BF764U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163DU}},
+            {"dNetGameMgr::getP2Packet", 0x001BF750U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001642U}},
+            {"dNetGameData::packLocalPacket", 0x001C50E4U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+            {"PadMgr::updateSyncedPads", 0x001C7614U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+            {"PadMgr::updateSyncedTouch", 0x001C790CU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+            {"PlayerInputMgr::updatePlayer", 0x0041A2A4U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+            {"PlayerInputMgr::mapButtons", 0x0041A1A8U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+            {"PlayerMgr::createPlayers", 0x0044DF04U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+            {"PlayerMgr::placePlayers", 0x0044DA88U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+            {"PlayerMgr::registerPlayer", 0x0044D918U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+            {"PlayerMgr::unregisterPlayer", 0x0044D954U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+            {"PlayerObject::onPopBubble", 0x00272320U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+            {"PlayerObject::onEnterBubble", 0x00272438U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+            {"ScCourse::create", 0x0042AEB8U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+            {"ScCourse::createHud", 0x0042A250U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1FU}},
+            {"GameInfo::getActivePlayerCount", 0x004AD2E0U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+            {"SceneBase::preCreate", 0x00483C20U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBAU, 0xE3500000U}},
+        }},
+        {{
+            {"SceneBase::preDelete", 0x00483CC8U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
+            {"CourseSelectEnterCourse", 0x002B43D0U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+            {"BubbleIcon_00::execute", 0x00354DBCU, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA28U}},
+            {"ScTitleMenu::enterMatching", 0x0024A654U, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+            {"ScTitleMenu::enterMatching_table", 0x00580D58U, {0x0024A914U, 0x00000000U, 0x0024A650U, 0x00000000U}},
+            {"ScTitleMenu::enterMatching_begin", 0x0024A914U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+            {"TitleModeLayout::tickOutAnim", 0x00362F38U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+            {"StateMgr::getCurrentStateId", 0x00485058U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+            {"PlayerBodyAP_cb", 0x0057F794U, {0x00262424U, 0x00000000U, 0x41000000U, 0x40C00000U}},
+            {"PlayerAtkAP_cb", 0x0057F7B8U, {0x0027319CU, 0x00000000U, 0x00000000U, 0x41A80000U}},
+            {"PlayerBubAP_cb", 0x0057F7DCU, {0x00262424U, 0x00000001U, 0x00000002U, 0x00000002U}},
+            {"PlayerObject::onCollide", 0x00262424U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+            {"PlayerObject::onAttackCollide", 0x0027319CU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+            {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A93CU, 0x00000000U, 0x0024A688U, 0x00000000U}},
+            {"ScTitleMenu::titleModeSelect_exec", 0x0024A688U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
+            {"TitleMode::isFinished", 0x0038EDDCU, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D89AU}},
+        }},
+    },
+    // Korea v0 (CTR-P-ABEK, title 00040000000B8900)
+    {
+        Nsmb2BuildRegion::Korea,
+        0x00040000000B8900ULL,
+        "CTR-P-ABEK",
+        {0x00100000U, 0x00469D84U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
+        0x00603000U, 0x000BEE7CU,
+        {
+            0x0059827CU, // RootTaskCalcVtableSlot
+            0x001375B4U, // RootTaskCalcOrigPc
+            0x005C9E10U, // WipeMgrCalcVtableSlot
+            0x00255630U, // WipeMgrCalcOrigPc
+            0x00580F24U, // TitleMatchBeginSlot
+            0x0024AAECU, // TitleMatchBeginOrigPc
+            0x00580F2CU, // TitleMatchExecSlot
+            0x0024A828U, // TitleMatchExecOrigPc
+            0x00580E0CU, // TitleModeExecSlot
+            0x0024A860U, // TitleModeExecOrigPc
+            0x0038F480U, // TitleModeIsFinishedPc
+            0x0057F960U, // PlayerBodyCollideSlot
+            0x002625FCU, // PlayerBodyCollideOrigPc
+            0x0057F984U, // PlayerAttackCollideSlot
+            0x00273374U, // PlayerAttackCollideOrigPc
+            0x0057F9A8U, // PlayerBubbleCollideSlot
+            0x002625FCU, // PlayerBubbleCollideOrigPc
+            0x0061BBA0U, // TitleModeSelectStateAddr
+            0x0061BBC0U, // TitleFileSelectStateAddr
+            0x0061BBE0U, // TitleOptionStateAddr
+            0x0061BD00U, // TitleCoinRushStateAddr
+            0x0061BD20U, // TitleEnterMatchStateAddr
+            0x001C04E4U, // NetGameMgrCalcPc
+            0x001BFB48U, // NetGameMgrUpdateHidSyncPc
+            0x001BF848U, // NetGameMgrIsNetActivePc
+            0x001C5660U, // NetGameMgrIsClientPc
+            0x001C5680U, // NetGameMgrIsState50Pc
+            0x001BF950U, // NetGameMgrIsSyncReadyPc
+            0x001C5650U, // NetGameMgrHasErrorPc
+            0x001BF9D4U, // NetGameMgrDisconnectPc
+            0x001BF93CU, // NetGameMgrGetP1PacketPc
+            0x001BF928U, // NetGameMgrGetP2PacketPc
+            0x001C52B4U, // NetGameDataPackLocalPc
+            0x001C77E4U, // PadMgrUpdateSyncedPadsPc
+            0x001C7ADCU, // PadMgrUpdateSyncedTouchPc
+            0x0041AA54U, // PlayerInputUpdatePc
+            0x0041A958U, // PlayerInputMapButtonsPc
+            0x0044E6B4U, // PlayerMgrCreatePlayersPc
+            0x0044E238U, // PlayerMgrPlacePlayersPc
+            0x0044E0C8U, // PlayerMgrRegisterPc
+            0x0044E104U, // PlayerMgrUnregisterPc
+            0x002724F8U, // PlayerObjOnPopBubblePc
+            0x00272610U, // PlayerObjOnEnterBubblePc
+            0x0042B668U, // ScCourseCreatePc
+            0x0042AA00U, // ScCourseCreateHudPc
+            0x004ADA88U, // GameInfoActiveCountPc
+            0x004843C8U, // SceneBasePreCreatePc
+            0x00484470U, // SceneBasePreDeletePc
+            0x002B45A8U, // CourseSelectEnterCoursePc
+            0x0035505CU, // BubbleIconExecutePc
+            0x0024A82CU, // ScTitleMenuEnterMatchPc
+            0x003632A4U, // TitleLayoutTickPc
+            0x00485800U, // TitleLayoutStateIdFnPc
+            0x00628C2CU, // TitleLayoutClosedStateId
+            0x005EEF88U, // NetGameMgrPtr
+            0x005EEF70U, // NetGameErrMgrPtr
+            0x005EEF58U, // NetGameFlagMgrPtr
+            0x005EF008U, // NetGameDataPtr
+            0x005E6130U, // GameInfoPtr
+            0x005EA500U, // PlayerMgrPtr
+            0x005E65C0U, // PlayerInputMgrPtr
+            0x005E61E8U, // ScCoursePtr
+            0x005EC290U, // WipeMgrTopPtr
+            0x005EC294U, // WipeMgrBottomPtr
+            0x005E64C0U, // CourseViewRectPtr
+            0x005EE048U, // TitleModeLayoutPtr
+            0x005E4778U, // WorldMapMgrPtr
+            0x005EE968U, // SceneMgrStateAddr
+            0x005E4F98U, // SyncBarrierByte
+            0x005F2A90U, // ControllerMgrPtr
+            0x0069C7B0U, // SyncedPadP1Addr
+            0x0069C7C4U, // SyncedPadP2Addr
+            0x0069C7D8U, // SyncedTouchP1Addr
+            0x0069C804U, // SyncedTouchP2Addr
+        },
+        {{
+            {"RootTask::calc_vtable", 0x0059827CU, {0x001375B4U, 0x0047B2D8U, 0x00137BE4U, 0x00137E5CU}},
+            {"RootTask::calc", 0x001375B4U, {0xE92D5FF0U, 0xEBFF2D9DU, 0xE3500000U, 0xE3A06001U}},
+            {"WipeMgr::calc_vtable", 0x005C9E10U, {0x00255630U, 0x002555F0U, 0x00000000U, 0x00000000U}},
+            {"WipeMgr::calc", 0x00255630U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+            {"dNetGameMgr::calc", 0x001C04E4U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+            {"dNetGameMgr::updateHidSync", 0x001BFB48U, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+            {"dNetGameMgr::isNetActive", 0x001BF848U, {0xE59F0004U, 0xE5900000U, 0xEA0B5A72U, 0x005EEF88U}},
+            {"dNetGameMgr::isClient", 0x001C5660U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+            {"dNetGameMgr::isState50", 0x001C5680U, {0xE59F0004U, 0xE5900000U, 0xEA0B437CU, 0x005EEF88U}},
+            {"dNetGameMgr::isSyncReady", 0x001BF950U, {0xE59F0004U, 0xE5900000U, 0xEA0B5A7BU, 0x005EEF88U}},
+            {"dNetGameMgr::hasError", 0x001C5650U, {0xE59F0004U, 0xE5900000U, 0xEA0B43FAU, 0x005EEF70U}},
+            {"dNetGameMgr::requestDisconnect", 0x001BF9D4U, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+            {"dNetGameMgr::getP1Packet", 0x001BF93CU, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163BU}},
+            {"dNetGameMgr::getP2Packet", 0x001BF928U, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001640U}},
+            {"dNetGameData::packLocalPacket", 0x001C52B4U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+            {"PadMgr::updateSyncedPads", 0x001C77E4U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+            {"PadMgr::updateSyncedTouch", 0x001C7ADCU, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+            {"PlayerInputMgr::updatePlayer", 0x0041AA54U, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+            {"PlayerInputMgr::mapButtons", 0x0041A958U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+            {"PlayerMgr::createPlayers", 0x0044E6B4U, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+            {"PlayerMgr::placePlayers", 0x0044E238U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+            {"PlayerMgr::registerPlayer", 0x0044E0C8U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+            {"PlayerMgr::unregisterPlayer", 0x0044E104U, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+            {"PlayerObject::onPopBubble", 0x002724F8U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+            {"PlayerObject::onEnterBubble", 0x00272610U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+            {"ScCourse::create", 0x0042B668U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+            {"ScCourse::createHud", 0x0042AA00U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C1DU}},
+            {"GameInfo::getActivePlayerCount", 0x004ADA88U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+            {"SceneBase::preCreate", 0x004843C8U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4DBCU, 0xE3500000U}},
+        }},
+        {{
+            {"SceneBase::preDelete", 0x00484470U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D97U, 0xE3500000U}},
+            {"CourseSelectEnterCourse", 0x002B45A8U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+            {"BubbleIcon_00::execute", 0x0035505CU, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9A9F6U}},
+            {"ScTitleMenu::enterMatching", 0x0024A82CU, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+            {"ScTitleMenu::enterMatching_table", 0x00580F24U, {0x0024AAECU, 0x00000000U, 0x0024A828U, 0x00000000U}},
+            {"ScTitleMenu::enterMatching_begin", 0x0024AAECU, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+            {"TitleModeLayout::tickOutAnim", 0x003632A4U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+            {"StateMgr::getCurrentStateId", 0x00485800U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+            {"PlayerBodyAP_cb", 0x0057F960U, {0x002625FCU, 0x00000000U, 0x41000000U, 0x40C00000U}},
+            {"PlayerAtkAP_cb", 0x0057F984U, {0x00273374U, 0x00000000U, 0x00000000U, 0x41A80000U}},
+            {"PlayerBubAP_cb", 0x0057F9A8U, {0x002625FCU, 0x00000001U, 0x00000002U, 0x00000002U}},
+            {"PlayerObject::onCollide", 0x002625FCU, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+            {"PlayerObject::onAttackCollide", 0x00273374U, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+            {"ScTitleMenu::titleModeSelect_table", 0x00580E04U, {0x0024AB14U, 0x00000000U, 0x0024A860U, 0x00000000U}},
+            {"ScTitleMenu::titleModeSelect_exec", 0x0024A860U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
+            {"TitleMode::isFinished", 0x0038F480U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D8DBU}},
+        }},
+    },
+    // Taiwan v0 (CTR-P-ABEW, title 00040000000B8A00)
+    {
+        Nsmb2BuildRegion::Taiwan,
+        0x00040000000B8A00ULL,
+        "CTR-P-ABEW",
+        {0x00100000U, 0x00469EF4U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
+        0x00603000U, 0x000BEE7CU,
+        {
+            0x0059827CU, // RootTaskCalcVtableSlot
+            0x001375ECU, // RootTaskCalcOrigPc
+            0x005C9E10U, // WipeMgrCalcVtableSlot
+            0x00255660U, // WipeMgrCalcOrigPc
+            0x00580F24U, // TitleMatchBeginSlot
+            0x0024AB1CU, // TitleMatchBeginOrigPc
+            0x00580F2CU, // TitleMatchExecSlot
+            0x0024A858U, // TitleMatchExecOrigPc
+            0x00580E0CU, // TitleModeExecSlot
+            0x0024A890U, // TitleModeExecOrigPc
+            0x0038F4B8U, // TitleModeIsFinishedPc
+            0x0057F960U, // PlayerBodyCollideSlot
+            0x0026262CU, // PlayerBodyCollideOrigPc
+            0x0057F984U, // PlayerAttackCollideSlot
+            0x002733A4U, // PlayerAttackCollideOrigPc
+            0x0057F9A8U, // PlayerBubbleCollideSlot
+            0x0026262CU, // PlayerBubbleCollideOrigPc
+            0x0061BBA0U, // TitleModeSelectStateAddr
+            0x0061BBC0U, // TitleFileSelectStateAddr
+            0x0061BBE0U, // TitleOptionStateAddr
+            0x0061BD00U, // TitleCoinRushStateAddr
+            0x0061BD20U, // TitleEnterMatchStateAddr
+            0x001C0518U, // NetGameMgrCalcPc
+            0x001BFB7CU, // NetGameMgrUpdateHidSyncPc
+            0x001BF87CU, // NetGameMgrIsNetActivePc
+            0x001C5694U, // NetGameMgrIsClientPc
+            0x001C56B4U, // NetGameMgrIsState50Pc
+            0x001BF984U, // NetGameMgrIsSyncReadyPc
+            0x001C5684U, // NetGameMgrHasErrorPc
+            0x001BFA08U, // NetGameMgrDisconnectPc
+            0x001BF970U, // NetGameMgrGetP1PacketPc
+            0x001BF95CU, // NetGameMgrGetP2PacketPc
+            0x001C52E8U, // NetGameDataPackLocalPc
+            0x001C7818U, // PadMgrUpdateSyncedPadsPc
+            0x001C7B10U, // PadMgrUpdateSyncedTouchPc
+            0x0041AA8CU, // PlayerInputUpdatePc
+            0x0041A990U, // PlayerInputMapButtonsPc
+            0x0044E6ECU, // PlayerMgrCreatePlayersPc
+            0x0044E270U, // PlayerMgrPlacePlayersPc
+            0x0044E100U, // PlayerMgrRegisterPc
+            0x0044E13CU, // PlayerMgrUnregisterPc
+            0x00272528U, // PlayerObjOnPopBubblePc
+            0x00272640U, // PlayerObjOnEnterBubblePc
+            0x0042B6A0U, // ScCourseCreatePc
+            0x0042AA38U, // ScCourseCreateHudPc
+            0x004ADBE0U, // GameInfoActiveCountPc
+            0x00484520U, // SceneBasePreCreatePc
+            0x004845C8U, // SceneBasePreDeletePc
+            0x002B45D8U, // CourseSelectEnterCoursePc
+            0x00355088U, // BubbleIconExecutePc
+            0x0024A85CU, // ScTitleMenuEnterMatchPc
+            0x003632DCU, // TitleLayoutTickPc
+            0x00485958U, // TitleLayoutStateIdFnPc
+            0x00628C2CU, // TitleLayoutClosedStateId
+            0x005EEF88U, // NetGameMgrPtr
+            0x005EEF70U, // NetGameErrMgrPtr
+            0x005EEF58U, // NetGameFlagMgrPtr
+            0x005EF008U, // NetGameDataPtr
+            0x005E6130U, // GameInfoPtr
+            0x005EA500U, // PlayerMgrPtr
+            0x005E65C0U, // PlayerInputMgrPtr
+            0x005E61E8U, // ScCoursePtr
+            0x005EC290U, // WipeMgrTopPtr
+            0x005EC294U, // WipeMgrBottomPtr
+            0x005E64C0U, // CourseViewRectPtr
+            0x005EE048U, // TitleModeLayoutPtr
+            0x005E4778U, // WorldMapMgrPtr
+            0x005EE968U, // SceneMgrStateAddr
+            0x005E4F98U, // SyncBarrierByte
+            0x005F2A90U, // ControllerMgrPtr
+            0x0069C7B0U, // SyncedPadP1Addr
+            0x0069C7C4U, // SyncedPadP2Addr
+            0x0069C7D8U, // SyncedTouchP1Addr
+            0x0069C804U, // SyncedTouchP2Addr
+        },
+        {{
+            {"RootTask::calc_vtable", 0x0059827CU, {0x001375ECU, 0x0047B430U, 0x00137C1CU, 0x00137E94U}},
+            {"RootTask::calc", 0x001375ECU, {0xE92D5FF0U, 0xEBFF2D8FU, 0xE3500000U, 0xE3A06001U}},
+            {"WipeMgr::calc_vtable", 0x005C9E10U, {0x00255660U, 0x00255620U, 0x00000000U, 0x00000000U}},
+            {"WipeMgr::calc", 0x00255660U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U}},
+            {"dNetGameMgr::calc", 0x001C0518U, {0xE92D4FF0U, 0xE1A04000U, 0xE24DD01CU, 0xE59F05F4U}},
+            {"dNetGameMgr::updateHidSync", 0x001BFB7CU, {0xE92D4FF0U, 0xE1A05000U, 0xE24DD024U, 0xE5D00050U}},
+            {"dNetGameMgr::isNetActive", 0x001BF87CU, {0xE59F0004U, 0xE5900000U, 0xEA0B5ABBU, 0x005EEF88U}},
+            {"dNetGameMgr::isClient", 0x001C5694U, {0xE59F0014U, 0xE92D4010U, 0xE5900000U, 0xE1D001D5U}},
+            {"dNetGameMgr::isState50", 0x001C56B4U, {0xE59F0004U, 0xE5900000U, 0xEA0B43C5U, 0x005EEF88U}},
+            {"dNetGameMgr::isSyncReady", 0x001BF984U, {0xE59F0004U, 0xE5900000U, 0xEA0B5AC4U, 0x005EEF88U}},
+            {"dNetGameMgr::hasError", 0x001C5684U, {0xE59F0004U, 0xE5900000U, 0xEA0B4443U, 0x005EEF70U}},
+            {"dNetGameMgr::requestDisconnect", 0x001BFA08U, {0xE1A02000U, 0xE59F0044U, 0xE92D4070U, 0xE1A06001U}},
+            {"dNetGameMgr::getP1Packet", 0x001BF970U, {0xE59F0008U, 0xE3A01000U, 0xE5900000U, 0xEA00163BU}},
+            {"dNetGameMgr::getP2Packet", 0x001BF95CU, {0xE59F0008U, 0xE3A01001U, 0xE5900000U, 0xEA001640U}},
+            {"dNetGameData::packLocalPacket", 0x001C52E8U, {0xE28000D8U, 0xE1A00000U, 0xE92D47F0U, 0xE1A04000U}},
+            {"PadMgr::updateSyncedPads", 0x001C7818U, {0xE92D4FF0U, 0xE24DD00CU, 0xE3A01000U, 0xE59F02C8U}},
+            {"PadMgr::updateSyncedTouch", 0x001C7B10U, {0xE92D43F0U, 0xE24DD00CU, 0xE1A04000U, 0xE1A05001U}},
+            {"PlayerInputMgr::updatePlayer", 0x0041AA8CU, {0xE92D5FF0U, 0xE1A05000U, 0xE1A08001U, 0xE1A07002U}},
+            {"PlayerInputMgr::mapButtons", 0x0041A990U, {0xE59F0094U, 0xE92D4070U, 0xE1A05001U, 0xE3A04000U}},
+            {"PlayerMgr::createPlayers", 0x0044E6ECU, {0xE92D47F0U, 0xE1A05001U, 0xE3A01000U, 0xE24DD040U}},
+            {"PlayerMgr::placePlayers", 0x0044E270U, {0xE92D40F0U, 0xE1A05000U, 0xE1A06001U, 0xE59F02A4U}},
+            {"PlayerMgr::registerPlayer", 0x0044E100U, {0xE3510002U, 0xE2803040U, 0x30833101U, 0xE5832000U}},
+            {"PlayerMgr::unregisterPlayer", 0x0044E13CU, {0xE3510002U, 0xE2802040U, 0x30822101U, 0xE3A03000U}},
+            {"PlayerObject::onPopBubble", 0x00272528U, {0xE92D4070U, 0xE1A04000U, 0xE5900188U, 0xE59F60DCU}},
+            {"PlayerObject::onEnterBubble", 0x00272640U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE5D001F1U}},
+            {"ScCourse::create", 0x0042B6A0U, {0xE92D43F8U, 0xE1A04000U, 0xE59F5284U, 0xE5850000U}},
+            {"ScCourse::createHud", 0x0042AA38U, {0xE92D41F0U, 0xE1A04000U, 0xE280005CU, 0xEB020C65U}},
+            {"GameInfo::getActivePlayerCount", 0x004ADBE0U, {0xE1A03000U, 0xE3A00000U, 0xE1A01000U, 0xE3510002U}},
+            {"SceneBase::preCreate", 0x00484520U, {0xE92D4070U, 0xE1A04000U, 0xEBFF4D74U, 0xE3500000U}},
+        }},
+        {{
+            {"SceneBase::preDelete", 0x004845C8U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D4FU, 0xE3500000U}},
+            {"CourseSelectEnterCourse", 0x002B45D8U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
+            {"BubbleIcon_00::execute", 0x00355088U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9A9F8U}},
+            {"ScTitleMenu::enterMatching", 0x0024A85CU, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
+            {"ScTitleMenu::enterMatching_table", 0x00580F24U, {0x0024AB1CU, 0x00000000U, 0x0024A858U, 0x00000000U}},
+            {"ScTitleMenu::enterMatching_begin", 0x0024AB1CU, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
+            {"TitleModeLayout::tickOutAnim", 0x003632DCU, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
+            {"StateMgr::getCurrentStateId", 0x00485958U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
+            {"PlayerBodyAP_cb", 0x0057F960U, {0x0026262CU, 0x00000000U, 0x41000000U, 0x40C00000U}},
+            {"PlayerAtkAP_cb", 0x0057F984U, {0x002733A4U, 0x00000000U, 0x00000000U, 0x41A80000U}},
+            {"PlayerBubAP_cb", 0x0057F9A8U, {0x0026262CU, 0x00000001U, 0x00000002U, 0x00000002U}},
+            {"PlayerObject::onCollide", 0x0026262CU, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
+            {"PlayerObject::onAttackCollide", 0x002733A4U, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
+            {"ScTitleMenu::titleModeSelect_table", 0x00580E04U, {0x0024AB44U, 0x00000000U, 0x0024A890U, 0x00000000U}},
+            {"ScTitleMenu::titleModeSelect_exec", 0x0024A890U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
+            {"TitleMode::isFinished", 0x0038F4B8U, {0xE92D4070U, 0xE1A04000U, 0xE2800018U, 0xEB03D923U}},
+        }},
+    },
 }};
 
-// Additional verified signatures for scene exit, World Map course entry,
-// BubbleIcon, Title Co-op/Solo state tables & ModeSelect close, and
-// PlayerObject ActivePhysics collision callbacks (total: 44).
-inline constexpr std::array<OpcodeSig4, 15U> kEurV0CoopExtraSignatures{{
-    {"SceneBase::preDelete",              0x00483D88U, {0xE92D4010U, 0xE1A04000U, 0xEBFF4D95U, 0xE3500000U}},
-    {"CourseSelectEnterCourse",           0x002B4410U, {0xE92D41F0U, 0xE24DD008U, 0xE59F8184U, 0xE5984000U}},
-    {"BubbleIcon_00::execute",            0x00354E80U, {0xE92D4070U, 0xE1A04000U, 0xE3A05000U, 0xEBF9AA07U}},
-    {"ScTitleMenu::enterMatching",        0x0024A694U, {0xE52DE004U, 0xE24DD00CU, 0xE1A03000U, 0xE1A02000U}},
-    {"ScTitleMenu::enterMatching_table",  0x00580D58U, {0x0024A954U, 0x00000000U, 0x0024A690U, 0x00000000U}},
-    {"ScTitleMenu::enterMatching_begin",  0x0024A954U, {0xE59F0018U, 0xE3A01001U, 0xE5900000U, 0xE2800A01U}},
-    {"TitleModeLayout::tickOutAnim",      0x00362FF8U, {0xE92D4070U, 0xE1A04000U, 0xE2800B01U, 0xE280001CU}},
-    {"StateMgr::getCurrentStateId",       0x00485118U, {0xE5901008U, 0xE3510000U, 0x0A000003U, 0xE5910000U}},
-    {"PlayerBodyAP_cb",                   0x0057F794U, {0x00262464U, 0x00000000U, 0x41000000U, 0x40C00000U}},
-    {"PlayerAtkAP_cb",                    0x0057F7B8U, {0x002731DCU, 0x00000000U, 0x00000000U, 0x41A80000U}},
-    {"PlayerBubAP_cb",                    0x0057F7DCU, {0x00262464U, 0x00000001U, 0x00000002U, 0x00000002U}},
-    {"PlayerObject::onCollide",           0x00262464U, {0xE92D41F0U, 0xE1A06000U, 0xE1A04001U, 0xE5D1002DU}},
-    {"PlayerObject::onAttackCollide",     0x002731DCU, {0xE92D4070U, 0xE1A05001U, 0xE5D0102EU, 0xE590400CU}},
-    {"ScTitleMenu::titleModeSelect_table", 0x00580C38U, {0x0024A97CU, 0x00000000U, 0x0024A6C8U, 0x00000000U}},
-    {"ScTitleMenu::titleModeSelect_exec",  0x0024A6C8U, {0xE92D4070U, 0xE1A04000U, 0xE5900040U, 0xE5901000U}},
-}};
+// Convenience aliases for Europe v0 (kNsmb2CoopBuilds[0]).
+inline constexpr const Nsmb2CoopAddresses& kEurV0CoopAddresses = kNsmb2CoopBuilds[0].Addresses;
+inline constexpr const std::array<OpcodeSig4, kNsmb2CoopCoreSignatureCount>& kEurV0CoopSignatures =
+    kNsmb2CoopBuilds[0].CoreSignatures;
+inline constexpr const std::array<OpcodeSig4, kNsmb2CoopExtraSignatureCount>& kEurV0CoopExtraSignatures =
+    kNsmb2CoopBuilds[0].ExtraSignatures;
+
+// Fail-closed lookup by region or title ID (returns nullptr for Unknown).
+[[nodiscard]] constexpr const Nsmb2CoopBuild* FindNsmb2CoopBuild(Nsmb2BuildRegion region) noexcept {
+    if (region == Nsmb2BuildRegion::Unknown) {
+        return nullptr;
+    }
+    for (const auto& build : kNsmb2CoopBuilds) {
+        if (build.Region == region) {
+            return &build;
+        }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] constexpr const Nsmb2CoopBuild* FindNsmb2CoopBuildByTitleId(uint64_t titleId) noexcept {
+    for (const auto& build : kNsmb2CoopBuilds) {
+        if (build.TitleId == titleId) {
+            return &build;
+        }
+    }
+    return nullptr;
+}
 
 enum class CoopSigProbe : uint8_t {
     Unreadable = 0,
@@ -347,13 +1018,13 @@ enum class CoopSigProbe : uint8_t {
     Matched    = 2,
 };
 
+struct CoopBuildProbeOutcome {
+    CoopSigProbe Status = CoopSigProbe::Unreadable;
+    const Nsmb2CoopBuild* Build = nullptr;
+};
+
 [[nodiscard]] constexpr bool IsEurV0ImmutableAddr(uint32_t addr) noexcept {
-    if ((addr & 3U) != 0U) {
-        return false;
-    }
-    const bool inText   = (addr >= kEurTextStart && addr <= kEurTextEnd - 16U);
-    const bool inRodata = (addr >= kEurRodataStart && addr <= kEurRodataEnd - 16U);
-    return inText || inRodata;
+    return kNsmb2CoopBuilds[0].IsImmutableAddress(addr, 16U);
 }
 
 template <typename Memory>
@@ -369,13 +1040,14 @@ template <typename Memory>
 }
 
 template <typename Memory>
-[[nodiscard]] inline bool VerifyAllEurV0CoopSignatures(const Memory& mem) noexcept {
-    for (const auto& sig : kEurV0CoopSignatures) {
+[[nodiscard]] inline bool VerifyAllCoopSignaturesForBuild(
+    const Memory& mem, const Nsmb2CoopBuild& build) noexcept {
+    for (const auto& sig : build.CoreSignatures) {
         if (!VerifyOpcodeSig4(mem, sig)) {
             return false;
         }
     }
-    for (const auto& sig : kEurV0CoopExtraSignatures) {
+    for (const auto& sig : build.ExtraSignatures) {
         if (!VerifyOpcodeSig4(mem, sig)) {
             return false;
         }
@@ -383,11 +1055,18 @@ template <typename Memory>
     return true;
 }
 
-// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 33
-// EUR v0 signatures. Accepts our own synthetic hook PCs in the two patched
-// .rodata vtable slots so savestates restored mid-co-op re-verify cleanly.
 template <typename Memory>
-[[nodiscard]] inline CoopSigProbe ProbeEurV0CoopSignatures(const Memory& mem) noexcept {
+[[nodiscard]] inline bool VerifyAllEurV0CoopSignatures(const Memory& mem) noexcept {
+    return VerifyAllCoopSignaturesForBuild(mem, kNsmb2CoopBuilds[0]);
+}
+
+// Three-way runtime probe (Unreadable vs Mismatch vs Matched) across all 45
+// signatures for a specific build. Accepts our own synthetic hook PCs in the 8
+// patchable .rodata slots so savestates restored mid-co-op re-verify cleanly.
+template <typename Memory>
+[[nodiscard]] inline CoopSigProbe ProbeCoopSignaturesForBuild(
+    const Memory& mem, const Nsmb2CoopBuild& build) noexcept {
+    const auto& a = build.Addresses;
     bool anyNonZero = false;
     bool allMatch = true;
     const auto checkSig = [&](const OpcodeSig4& sig) noexcept -> bool {
@@ -402,26 +1081,20 @@ template <typename Memory>
             }
             bool wordMatches = (actual == sig.Words[i]);
             if (!wordMatches) {
-                if (addr == kEurV0CoopAddresses.RootTaskCalcVtableSlot &&
-                    actual == kCoopMainLoopPreHookPc) {
+                if (addr == a.RootTaskCalcVtableSlot && actual == kCoopMainLoopPreHookPc) {
                     wordMatches = true;
-                } else if (addr == kEurV0CoopAddresses.WipeMgrCalcVtableSlot &&
-                           actual == kCoopMidFramePreHookPc) {
+                } else if (addr == a.WipeMgrCalcVtableSlot && actual == kCoopMidFramePreHookPc) {
                     wordMatches = true;
-                } else if (addr == kEurV0CoopAddresses.TitleMatchBeginSlot &&
-                           actual == kCoopTitleMatchBeginPc) {
+                } else if (addr == a.TitleMatchBeginSlot && actual == kCoopTitleMatchBeginPc) {
                     wordMatches = true;
-                } else if (addr == kEurV0CoopAddresses.TitleMatchExecSlot &&
-                           actual == kCoopTitleMatchExecPc) {
+                } else if (addr == a.TitleMatchExecSlot && actual == kCoopTitleMatchExecPc) {
                     wordMatches = true;
-                } else if (addr == kEurV0CoopAddresses.TitleModeExecSlot &&
-                           actual == kCoopTitleModeExecPc) {
+                } else if (addr == a.TitleModeExecSlot && actual == kCoopTitleModeExecPc) {
                     wordMatches = true;
-                } else if ((addr == kEurV0CoopAddresses.PlayerBodyCollideSlot ||
-                            addr == kEurV0CoopAddresses.PlayerBubbleCollideSlot) &&
+                } else if ((addr == a.PlayerBodyCollideSlot || addr == a.PlayerBubbleCollideSlot) &&
                            actual == kCoopPlayerBodyCollideHookPc) {
                     wordMatches = true;
-                } else if (addr == kEurV0CoopAddresses.PlayerAttackCollideSlot &&
+                } else if (addr == a.PlayerAttackCollideSlot &&
                            actual == kCoopPlayerAttackCollideHookPc) {
                     wordMatches = true;
                 }
@@ -433,12 +1106,12 @@ template <typename Memory>
         return true;
     };
 
-    for (const auto& sig : kEurV0CoopSignatures) {
+    for (const auto& sig : build.CoreSignatures) {
         if (!checkSig(sig)) {
             return CoopSigProbe::Unreadable;
         }
     }
-    for (const auto& sig : kEurV0CoopExtraSignatures) {
+    for (const auto& sig : build.ExtraSignatures) {
         if (!checkSig(sig)) {
             return CoopSigProbe::Unreadable;
         }
@@ -447,6 +1120,39 @@ template <typename Memory>
         return CoopSigProbe::Unreadable;
     }
     return allMatch ? CoopSigProbe::Matched : CoopSigProbe::Mismatch;
+}
+
+template <typename Memory>
+[[nodiscard]] inline CoopSigProbe ProbeEurV0CoopSignatures(const Memory& mem) noexcept {
+    return ProbeCoopSignaturesForBuild(mem, kNsmb2CoopBuilds[0]);
+}
+
+// Multi-region fail-closed probe across all 5 verified regional builds.
+//   - Returns Matched iff strictly 1 verified region matches all 45/45 signatures.
+//   - Returns Mismatch (fail-closed) on ambiguity or once at least one build's
+//     full signature set is mapped & non-zero yet fails to match any region.
+//   - Returns Unreadable while guest code/rodata pages are unmapped or zeroed.
+template <typename Memory>
+[[nodiscard]] inline CoopBuildProbeOutcome ProbeNsmb2CoopBuild(const Memory& mem) noexcept {
+    const Nsmb2CoopBuild* matchedBuild = nullptr;
+    uint32_t matchCount = 0U;
+    bool anyMismatch = false;
+    for (const auto& build : kNsmb2CoopBuilds) {
+        const CoopSigProbe res = ProbeCoopSignaturesForBuild(mem, build);
+        if (res == CoopSigProbe::Matched) {
+            matchedBuild = &build;
+            ++matchCount;
+        } else if (res == CoopSigProbe::Mismatch) {
+            anyMismatch = true;
+        }
+    }
+    if (matchCount == 1U) {
+        return {CoopSigProbe::Matched, matchedBuild};
+    }
+    if (matchCount > 1U || anyMismatch) {
+        return {CoopSigProbe::Mismatch, nullptr};
+    }
+    return {CoopSigProbe::Unreadable, nullptr};
 }
 
 // Native 20-byte NSMB2 SyncedPad layout at 0x0069C7B0 (P1) and 0x0069C7C4 (P2).
@@ -469,7 +1175,7 @@ struct Nsmb2CoopControllerState {
     uint8_t TriggerBubble = 0U;      // Written to Packet[5] (PlayerInput bit 0x100)
 };
 
-// Exact HID -> sead::Controller bit translation table verified from 0x001C7720..0x001C7874.
+// Exact HID -> sead::Controller bit translation table (verified identical across all 5 regions).
 struct HidBitMapping {
     uint32_t HidBit;
     uint32_t SeadBit;
@@ -604,31 +1310,130 @@ inline void UpdateControllerStateFromHid(Nsmb2CoopControllerState& dst,
     return connectedControllerCount >= 2U;
 }
 
-// Compile-time invariants: all 44 signature addresses strictly immutable,
-// aligned, and pairwise distinct.
+// Compile-time invariants across ALL 5 regional co-op builds:
+//   - Unique regions & title IDs matching kNsmb2KnownBuilds
+//   - Every one of the 45 signature addresses is aligned, immutable, and distinct
+//   - Every .rodata hook slot matches its signature word & OrigPc
+//   - Every .text PC, .data pointer, and .bss buffer lies inside its verified segment
 static_assert([]() constexpr {
-    for (size_t i = 0U; i < kEurV0CoopSignatures.size(); ++i) {
-        if (!IsEurV0ImmutableAddr(kEurV0CoopSignatures[i].Addr)) {
-            return false;
-        }
-        for (size_t j = i + 1U; j < kEurV0CoopSignatures.size(); ++j) {
-            if (kEurV0CoopSignatures[i].Addr == kEurV0CoopSignatures[j].Addr) {
-                return false;
-            }
-        }
+    if (FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) != nullptr) {
+        return false;
     }
-    for (size_t i = 0U; i < kEurV0CoopExtraSignatures.size(); ++i) {
-        if (!IsEurV0ImmutableAddr(kEurV0CoopExtraSignatures[i].Addr)) {
+    for (size_t bi = 0U; bi < kNsmb2CoopBuilds.size(); ++bi) {
+        const auto& b = kNsmb2CoopBuilds[bi];
+        const auto& kb = kNsmb2KnownBuilds[bi];
+        if (b.Region == Nsmb2BuildRegion::Unknown || b.Region != kb.Region ||
+            b.TitleId != kb.TitleId || !b.Segments.HasValidSegments() ||
+            b.Segments.TextSize != kb.Segments.TextSize ||
+            b.Segments.RodataSize != kb.Segments.RodataSize ||
+            b.Segments.DataSize != kb.Segments.DataSize) {
             return false;
         }
-        for (size_t j = 0U; j < kEurV0CoopSignatures.size(); ++j) {
-            if (kEurV0CoopExtraSignatures[i].Addr == kEurV0CoopSignatures[j].Addr) {
+        for (size_t i = 0U; i < b.CoreSignatures.size(); ++i) {
+            if (!b.IsImmutableAddress(b.CoreSignatures[i].Addr, 16U)) {
                 return false;
             }
+            for (size_t j = i + 1U; j < b.CoreSignatures.size(); ++j) {
+                if (b.CoreSignatures[i].Addr == b.CoreSignatures[j].Addr) {
+                    return false;
+                }
+            }
+        }
+        for (size_t i = 0U; i < b.ExtraSignatures.size(); ++i) {
+            if (!b.IsImmutableAddress(b.ExtraSignatures[i].Addr, 16U)) {
+                return false;
+            }
+            for (size_t j = i + 1U; j < b.ExtraSignatures.size(); ++j) {
+                if (b.ExtraSignatures[i].Addr == b.ExtraSignatures[j].Addr) {
+                    return false;
+                }
+            }
+            for (size_t j = 0U; j < b.CoreSignatures.size(); ++j) {
+                if (b.ExtraSignatures[i].Addr == b.CoreSignatures[j].Addr) {
+                    return false;
+                }
+            }
+        }
+        const auto& a = b.Addresses;
+        // Verify all 8 patchable .rodata slots & their signature words.
+        if (!b.IsRodataAddress(a.RootTaskCalcVtableSlot) ||
+            !b.IsRodataAddress(a.WipeMgrCalcVtableSlot) ||
+            !b.IsRodataAddress(a.TitleMatchBeginSlot) ||
+            !b.IsRodataAddress(a.TitleMatchExecSlot) ||
+            !b.IsRodataAddress(a.TitleModeExecSlot) ||
+            !b.IsRodataAddress(a.PlayerBodyCollideSlot) ||
+            !b.IsRodataAddress(a.PlayerAttackCollideSlot) ||
+            !b.IsRodataAddress(a.PlayerBubbleCollideSlot)) {
+            return false;
+        }
+        if (b.CoreSignatures[0].Addr != a.RootTaskCalcVtableSlot ||
+            b.CoreSignatures[0].Words[0] != a.RootTaskCalcOrigPc ||
+            b.CoreSignatures[2].Addr != a.WipeMgrCalcVtableSlot ||
+            b.CoreSignatures[2].Words[0] != a.WipeMgrCalcOrigPc ||
+            b.ExtraSignatures[4].Addr != a.TitleMatchBeginSlot ||
+            b.ExtraSignatures[4].Words[0] != a.TitleMatchBeginOrigPc ||
+            b.ExtraSignatures[4].Addr + 8U != a.TitleMatchExecSlot ||
+            b.ExtraSignatures[4].Words[2] != a.TitleMatchExecOrigPc ||
+            b.ExtraSignatures[8].Addr != a.PlayerBodyCollideSlot ||
+            b.ExtraSignatures[8].Words[0] != a.PlayerBodyCollideOrigPc ||
+            b.ExtraSignatures[9].Addr != a.PlayerAttackCollideSlot ||
+            b.ExtraSignatures[9].Words[0] != a.PlayerAttackCollideOrigPc ||
+            b.ExtraSignatures[10].Addr != a.PlayerBubbleCollideSlot ||
+            b.ExtraSignatures[10].Words[0] != a.PlayerBubbleCollideOrigPc ||
+            b.ExtraSignatures[13].Addr + 8U != a.TitleModeExecSlot ||
+            b.ExtraSignatures[13].Words[2] != a.TitleModeExecOrigPc ||
+            b.ExtraSignatures[15].Addr != a.TitleModeIsFinishedPc) {
+            return false;
+        }
+        // Verify all .text targets, .data pointers, and .bss buffers.
+        const std::array<uint32_t, 40U> textPcs{{
+            a.RootTaskCalcOrigPc, a.WipeMgrCalcOrigPc, a.TitleMatchBeginOrigPc,
+            a.TitleMatchExecOrigPc, a.TitleModeExecOrigPc, a.TitleModeIsFinishedPc,
+            a.PlayerBodyCollideOrigPc, a.PlayerAttackCollideOrigPc, a.PlayerBubbleCollideOrigPc,
+            a.NetGameMgrCalcPc, a.NetGameMgrUpdateHidSyncPc, a.NetGameMgrIsNetActivePc,
+            a.NetGameMgrIsClientPc, a.NetGameMgrIsState50Pc, a.NetGameMgrIsSyncReadyPc,
+            a.NetGameMgrHasErrorPc, a.NetGameMgrDisconnectPc, a.NetGameMgrGetP1PacketPc,
+            a.NetGameMgrGetP2PacketPc, a.NetGameDataPackLocalPc, a.PadMgrUpdateSyncedPadsPc,
+            a.PadMgrUpdateSyncedTouchPc, a.PlayerInputUpdatePc, a.PlayerInputMapButtonsPc,
+            a.PlayerMgrCreatePlayersPc, a.PlayerMgrPlacePlayersPc, a.PlayerMgrRegisterPc,
+            a.PlayerMgrUnregisterPc, a.PlayerObjOnPopBubblePc, a.PlayerObjOnEnterBubblePc,
+            a.ScCourseCreatePc, a.ScCourseCreateHudPc, a.GameInfoActiveCountPc,
+            a.SceneBasePreCreatePc, a.SceneBasePreDeletePc, a.CourseSelectEnterCoursePc,
+            a.BubbleIconExecutePc, a.ScTitleMenuEnterMatchPc, a.TitleLayoutTickPc,
+            a.TitleLayoutStateIdFnPc,
+        }};
+        for (const uint32_t pc : textPcs) {
+            if (!b.IsTextAddress(pc)) {
+                return false;
+            }
+        }
+        const std::array<uint32_t, 16U> dataPtrs{{
+            a.NetGameMgrPtr, a.NetGameErrMgrPtr, a.NetGameFlagMgrPtr, a.NetGameDataPtr,
+            a.GameInfoPtr, a.PlayerMgrPtr, a.PlayerInputMgrPtr, a.ScCoursePtr,
+            a.WipeMgrTopPtr, a.WipeMgrBottomPtr, a.CourseViewRectPtr, a.TitleModeLayoutPtr,
+            a.WorldMapMgrPtr, a.SceneMgrStateAddr, a.SyncBarrierByte, a.ControllerMgrPtr,
+        }};
+        for (const uint32_t ptr : dataPtrs) {
+            if (!b.IsDataAddress(ptr)) {
+                return false;
+            }
+        }
+        const std::array<uint32_t, 10U> bssAddrs{{
+            a.TitleModeSelectStateAddr, a.TitleFileSelectStateAddr, a.TitleOptionStateAddr,
+            a.TitleCoinRushStateAddr, a.TitleEnterMatchStateAddr, a.TitleLayoutClosedStateId,
+            a.SyncedPadP1Addr, a.SyncedPadP2Addr, a.SyncedTouchP1Addr, a.SyncedTouchP2Addr,
+        }};
+        for (const uint32_t addr : bssAddrs) {
+            if (!b.IsBssAddress(addr)) {
+                return false;
+            }
+        }
+        if (a.CourseViewRectPtr != kb.CourseViewRectPtr) {
+            return false;
         }
     }
     return true;
-}(), "All NSMB2 co-op signatures must target distinct, aligned immutable addresses");
+}(), "All 5 regional NSMB2 co-op build tables must pass strict immutable/segment/slot invariants");
 
 } // namespace nsmb2_coop
 } // namespace StarboardTitle

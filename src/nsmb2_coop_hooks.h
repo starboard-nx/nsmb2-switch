@@ -1,18 +1,20 @@
 #pragma once
 
 // Native NSMBUD-style 2-player Mario + Luigi couch co-op hook engine for
-// New Super Mario Bros. 2 (BIGRED, Nintendo EAD).
+// New Super Mario Bros. 2 (BIGRED, Nintendo EAD; verified across all 5 regional
+// builds: EUR, USA, JPN, KOR, TWN).
 //
-// Uses two verified .rodata vtable hooks (zero .text patches, zero nwm::UDS /
-// nn::pia calls, zero timed synthetic button presses):
-//   - Hook 1 (RootTask::calc @ 0x005980FC -> 0xFFFF0240):
+// Uses verified .rodata vtable / state-table / ActivePhysics callback hooks
+// (zero .text patches, zero nwm::UDS / nn::pia calls, zero timed synthetic
+// button presses):
+//   - Hook 1 (RootTask::calc -> 0xFFFF0240):
 //       Keeps dNetGameMgr in Host mode (mIsClient=0, save-compatible), disables
 //       HidSync (mHidSyncActive=0), zeroes dNetGameErrMgr error fields, clears
 //       mHidSyncState=0 so PadMgr::updateSyncedPads runs its local solo P1 path,
 //       advances scene transition & disconnect states in 1 frame (32->37,
 //       39->50, 51/53/54->0), and cleanly toggles 0 <-> 50 on safe scenes
 //       (ScTitleMenu=5, ScCourseSelect=18) when P2 joins/leaves.
-//   - Hook 2 (WipeMgr::calc @ 0x005C9C90 -> 0xFFFF0244):
+//   - Hook 2 (WipeMgr::calc -> 0xFFFF0244):
 //       Fires once per frame on WipeMgr::sTop right after PadMgr::updateSyncedPads
 //       and TouchGesture::update. Restores mHidSyncState=5 (isSyncReady() == 1),
 //       translates Switch P2 input (StarboardCtr::ReadCoopPort(1U)) into NSMB2's
@@ -21,7 +23,7 @@
 //       into P1 (+0x118) and P2 (+0x158), and injects independent per-player
 //       Reserve Item (packet[4]) and Co-op Bubble (packet[5]) triggers.
 //
-// Safely disabled (no-op, zero patches) on unverified builds.
+// Safely disabled (fail-closed no-op, zero patches) on unverified builds.
 
 #include "nsmb2_coop_signatures.h"
 #include "starboard_coop.h"
@@ -80,6 +82,7 @@ class Nsmb2CoopHooks {
     struct Stats {
         bool Enabled = false;
         BuildSupport Support = BuildSupport::NotChecked;
+        Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
         bool RootTaskPatched = false;
         bool WipeMgrPatched = false;
         bool TitleMatchPatched = false;
@@ -252,6 +255,8 @@ class Nsmb2CoopHooks {
         return mWorldMapCoopSelected.load(std::memory_order_acquire);
     }
     [[nodiscard]] BuildSupport Support() const noexcept { return mSupport; }
+    [[nodiscard]] Nsmb2BuildRegion Region() const noexcept { return mStats.Region; }
+    [[nodiscard]] const nsmb2_coop::Nsmb2CoopBuild* Build() const noexcept { return mBuild; }
     [[nodiscard]] bool HooksPatched() const noexcept {
         return mStats.RootTaskPatched && mStats.WipeMgrPatched;
     }
@@ -390,8 +395,10 @@ class Nsmb2CoopHooks {
         mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
         mLiveCollisionPatched = false;
+        mBuild = nullptr;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
+        mStats.Region = Nsmb2BuildRegion::Unknown;
         mStats.Enabled = EffectiveEnabled();
         mStats.RootTaskPatched = false;
         mStats.WipeMgrPatched = false;
@@ -410,22 +417,29 @@ class Nsmb2CoopHooks {
         const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
 
         if (mSupport == BuildSupport::NotChecked) {
-            const auto probe = nsmb2_coop::ProbeEurV0CoopSignatures(memory);
-            if (probe == nsmb2_coop::CoopSigProbe::Unreadable) {
+            const auto probe = nsmb2_coop::ProbeNsmb2CoopBuild(memory);
+            if (probe.Status == nsmb2_coop::CoopSigProbe::Unreadable) {
                 ++mStats.UnreadableChecks;
                 return false;
             }
-            mSupport = (probe == nsmb2_coop::CoopSigProbe::Matched) ? BuildSupport::Supported
-                                                                    : BuildSupport::Unsupported;
+            if (probe.Status == nsmb2_coop::CoopSigProbe::Matched && probe.Build != nullptr) {
+                mBuild = probe.Build;
+                mSupport = BuildSupport::Supported;
+                mStats.Region = mBuild->Region;
+            } else {
+                mBuild = nullptr;
+                mSupport = BuildSupport::Unsupported;
+                mStats.Region = Nsmb2BuildRegion::Unknown;
+            }
             mStats.Support = mSupport;
         }
 
-        if (mSupport != BuildSupport::Supported) {
+        if (mSupport != BuildSupport::Supported || mBuild == nullptr) {
             return mSupport != prevSupport;
         }
 
         // Always intercept Title Menu "Co-op Play" (ScTitleMenu::State_EnterMatching)
-        // on verified EUR v0 so clicking it never enters ScMatching / nwm::UDS thread 16,
+        // on verified builds so clicking it never enters ScMatching / nwm::UDS thread 16,
         // and instead enables local 2P Couch Co-op and routes cleanly into File Select.
         // Skip redundant reads once immutable .rodata vtable slots are latched (cleared
         // cleanly by NoteStateRestored on any savestate load).
@@ -447,7 +461,7 @@ class Nsmb2CoopHooks {
         }
 
         // Always intercept ScTitleMenu::State_TitleModeSelect::exec on verified
-        // EUR v0 so selecting Solo Play when 2+ controllers are connected prompts
+        // builds so selecting Solo Play when 2+ controllers are connected prompts
         // Switch's 1P Controller Support Applet (zero overhead passthrough when <= 1).
         if (!mStats.TitleModePatched) {
             const auto modeExecSpec = TitleModeExecSlotSpec();
@@ -457,7 +471,7 @@ class Nsmb2CoopHooks {
 
         const auto rootSpec = RootTaskSlotSpec();
 
-        // Keep WipeMgr::calc patched on verified EUR v0 so 1P solo mode also gets
+        // Keep WipeMgr::calc patched on verified builds so 1P solo mode also gets
         // NSMBUD controls (ZL Ground Pound / Crouch, ZR Spin / World Next).
         if (!mStats.WipeMgrPatched) {
             const auto wipeSpec = WipeMgrSlotSpec();
@@ -534,7 +548,7 @@ class Nsmb2CoopHooks {
 
     template <typename GuestState, typename Memory>
     bool ExecuteHook(uint32_t pc, GuestState& state, Memory& memory, uint32_t* nextPc) noexcept {
-        if (!HandlesPc(pc) || state.r == nullptr) {
+        if (!HandlesPc(pc) || state.r == nullptr || mBuild == nullptr) {
             return false;
         }
         uint32_t target = 0U;
@@ -560,10 +574,10 @@ class Nsmb2CoopHooks {
             target = OnTitleModeFinish(state.r, memory);
         } else if (pc == nsmb2_coop::kCoopPlayerBodyCollideHookPc) {
             target = OnPlayerCollideHook(
-                state.r, memory, nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideOrigPc);
+                state.r, memory, mBuild->Addresses.PlayerBodyCollideOrigPc);
         } else if (pc == nsmb2_coop::kCoopPlayerAttackCollideHookPc) {
             target = OnPlayerCollideHook(
-                state.r, memory, nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideOrigPc);
+                state.r, memory, mBuild->Addresses.PlayerAttackCollideOrigPc);
         }
         if (target == 0U) {
             return false;
@@ -611,74 +625,77 @@ class Nsmb2CoopHooks {
     }
 
   private:
-    static constexpr starboard::coop::SlotPatchSpec RootTaskSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec RootTaskSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.RootTaskCalcVtableSlot,
-            nsmb2_coop::kEurV0CoopAddresses.RootTaskCalcOrigPc,
+            mBuild->Addresses.RootTaskCalcVtableSlot,
+            mBuild->Addresses.RootTaskCalcOrigPc,
             nsmb2_coop::kCoopMainLoopPreHookPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec WipeMgrSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec WipeMgrSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.WipeMgrCalcVtableSlot,
-            nsmb2_coop::kEurV0CoopAddresses.WipeMgrCalcOrigPc,
+            mBuild->Addresses.WipeMgrCalcVtableSlot,
+            mBuild->Addresses.WipeMgrCalcOrigPc,
             nsmb2_coop::kCoopMidFramePreHookPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec TitleMatchBeginSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec TitleMatchBeginSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.TitleMatchBeginSlot,
-            nsmb2_coop::kEurV0CoopAddresses.TitleMatchBeginOrigPc,
+            mBuild->Addresses.TitleMatchBeginSlot,
+            mBuild->Addresses.TitleMatchBeginOrigPc,
             nsmb2_coop::kCoopTitleMatchBeginPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec TitleMatchExecSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec TitleMatchExecSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecSlot,
-            nsmb2_coop::kEurV0CoopAddresses.TitleMatchExecOrigPc,
+            mBuild->Addresses.TitleMatchExecSlot,
+            mBuild->Addresses.TitleMatchExecOrigPc,
             nsmb2_coop::kCoopTitleMatchExecPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec TitleModeExecSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec TitleModeExecSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.TitleModeExecSlot,
-            nsmb2_coop::kEurV0CoopAddresses.TitleModeExecOrigPc,
+            mBuild->Addresses.TitleModeExecSlot,
+            mBuild->Addresses.TitleModeExecOrigPc,
             nsmb2_coop::kCoopTitleModeExecPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec PlayerBodyCollideSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec PlayerBodyCollideSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideSlot,
-            nsmb2_coop::kEurV0CoopAddresses.PlayerBodyCollideOrigPc,
+            mBuild->Addresses.PlayerBodyCollideSlot,
+            mBuild->Addresses.PlayerBodyCollideOrigPc,
             nsmb2_coop::kCoopPlayerBodyCollideHookPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec PlayerAttackCollideSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec PlayerAttackCollideSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideSlot,
-            nsmb2_coop::kEurV0CoopAddresses.PlayerAttackCollideOrigPc,
+            mBuild->Addresses.PlayerAttackCollideSlot,
+            mBuild->Addresses.PlayerAttackCollideOrigPc,
             nsmb2_coop::kCoopPlayerAttackCollideHookPc,
         };
     }
 
-    static constexpr starboard::coop::SlotPatchSpec PlayerBubbleCollideSlotSpec() noexcept {
+    [[nodiscard]] starboard::coop::SlotPatchSpec PlayerBubbleCollideSlotSpec() const noexcept {
         return {
-            nsmb2_coop::kEurV0CoopAddresses.PlayerBubbleCollideSlot,
-            nsmb2_coop::kEurV0CoopAddresses.PlayerBubbleCollideOrigPc,
+            mBuild->Addresses.PlayerBubbleCollideSlot,
+            mBuild->Addresses.PlayerBubbleCollideOrigPc,
             nsmb2_coop::kCoopPlayerBodyCollideHookPc,
         };
     }
 
     template <typename Memory>
-    static void SyncLivePlayerCollisionCallbacks(Memory& mem, bool hookActive) noexcept {
+    void SyncLivePlayerCollisionCallbacks(Memory& mem, bool hookActive) const noexcept {
+        if (mBuild == nullptr) {
+            return;
+        }
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         uint32_t playerMgr = 0U;
         if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr)) {
             return;
@@ -688,7 +705,7 @@ class Nsmb2CoopHooks {
             uint32_t OrigPc;
             uint32_t HookPc;
         };
-        constexpr std::array<SlotPair, 4U> kSlots{{
+        const std::array<SlotPair, 4U> kSlots{{
             {Off::kPlayerMainActivePhysicsOff,    kAddr.PlayerBodyCollideOrigPc,   nsmb2_coop::kCoopPlayerBodyCollideHookPc},
             {Off::kPlayerAttackActivePhysics0Off, kAddr.PlayerAttackCollideOrigPc, nsmb2_coop::kCoopPlayerAttackCollideHookPc},
             {Off::kPlayerAttackActivePhysics1Off, kAddr.PlayerAttackCollideOrigPc, nsmb2_coop::kCoopPlayerAttackCollideHookPc},
@@ -720,7 +737,7 @@ class Nsmb2CoopHooks {
     template <typename Memory>
     uint32_t OnPlayerCollideHook(uint32_t* r, Memory& mem, uint32_t origPc) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (PlayerCollisionEnabled()) {
             return origPc;
         }
@@ -790,7 +807,7 @@ class Nsmb2CoopHooks {
     template <typename Memory>
     void FilterMenuDiagonalStick(Memory& mem, nsmb2_coop::Nsmb2SceneId scene) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (!IsMenuDiagonalFilterScene(scene) && !IsCoursePaused()) {
             return;
         }
@@ -838,7 +855,7 @@ class Nsmb2CoopHooks {
     // so Solo/Co-op/Options buttons cleanly animate out before File Select opens.
     template <typename Memory>
     uint32_t OnTitleMatchBegin(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         uint32_t layout = 0U;
         uint32_t vtable = 0U;
         uint32_t closeFn = 0U;
@@ -857,7 +874,7 @@ class Nsmb2CoopHooks {
     // transition cleanly to State_FileSelect (0x0061BB58).
     template <typename Memory>
     uint32_t OnTitleMatchExec(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         uint32_t layout = 0U;
         if (ReadGuestPtr(mem, kAddr.TitleModeLayoutPtr, &layout) &&
             mTitleMatchChain.Begin(r, r[14], 0U)) {
@@ -876,7 +893,7 @@ class Nsmb2CoopHooks {
     }
 
     uint32_t OnTitleMatchCheck(uint32_t* r) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (!mTitleMatchChain.Active()) {
             ++mStats.ChainFaults;
             return 0U;
@@ -895,7 +912,7 @@ class Nsmb2CoopHooks {
 
     template <typename Memory>
     uint32_t OnTitleMatchFinish(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (!mTitleMatchChain.Active()) {
             ++mStats.ChainFaults;
             return 0U;
@@ -964,7 +981,7 @@ class Nsmb2CoopHooks {
     // which controller plays as Player 1.
     template <typename Memory>
     uint32_t OnTitleModeExec(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         const PairingState soloState = mSoloPairingState.load(std::memory_order_acquire);
         if (soloState == PairingState::Requested) {
             return r[14];
@@ -1010,7 +1027,7 @@ class Nsmb2CoopHooks {
     }
 
     uint32_t OnTitleModeTickDone(uint32_t* r) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (!mTitleModeChain.Active()) {
             ++mStats.ChainFaults;
             return 0U;
@@ -1030,7 +1047,7 @@ class Nsmb2CoopHooks {
 
     template <typename Memory>
     uint32_t OnTitleModeFinish(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         if (!mTitleModeChain.Active()) {
             ++mStats.ChainFaults;
             return 0U;
@@ -1065,7 +1082,7 @@ class Nsmb2CoopHooks {
 
     template <typename Memory>
     uint32_t FinishTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         ++mStats.TitleCoopRedirects;
         mTitleCoopSelected.store(true, std::memory_order_release);
         mStats.Enabled = EffectiveEnabled();
@@ -1085,7 +1102,7 @@ class Nsmb2CoopHooks {
 
     template <typename Memory>
     uint32_t CancelTitleCoopRedirect(uint32_t* r, Memory& mem) noexcept {
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
         ++mStats.TitleCoopCancellations;
         mTitleCoopSelected.store(false, std::memory_order_release);
         mStats.Enabled = EffectiveEnabled();
@@ -1164,9 +1181,8 @@ class Nsmb2CoopHooks {
     // Hook 1: RootTask::calc pre-hook (fires once at start of each main loop frame).
     template <typename Memory>
     uint32_t OnMainLoopPre(Memory& mem) noexcept {
-        using Addr = nsmb2_coop::Nsmb2CoopAddresses;
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        constexpr Addr kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
 
         ++mStats.MainLoopHooks;
         mPendingMidFrameSync = false;
@@ -1296,7 +1312,7 @@ class Nsmb2CoopHooks {
     template <typename Memory>
     uint32_t OnMidFramePre(uint32_t* r, Memory& mem) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        constexpr auto kAddr = nsmb2_coop::kEurV0CoopAddresses;
+        const auto& kAddr = mBuild->Addresses;
 
         if (mPackChain.Active()) {
             return kAddr.WipeMgrCalcOrigPc;
@@ -1651,6 +1667,7 @@ class Nsmb2CoopHooks {
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
     std::atomic<PairingState> mPairingState{PairingState::Idle};
     std::atomic<PairingState> mSoloPairingState{PairingState::Idle};
+    const nsmb2_coop::Nsmb2CoopBuild* mBuild = nullptr;
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mLiveCollisionPatched = false;

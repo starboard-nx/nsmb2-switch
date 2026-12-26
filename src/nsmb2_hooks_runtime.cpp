@@ -572,15 +572,18 @@ void LogBuildSignature(const Nsmb2RuntimeHooks& hooks) noexcept {
 
 void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
     const Nsmb2CoopHooks::Stats& s = coop.GetStats();
+    const std::string_view regionName = Nsmb2BuildRegionName(s.Region);
     std::fprintf(stderr,
-                 "NSMB2_COOP_HOOKS enabled=%d support=%u root_hook=%d wipe_hook=%d "
-                 "title_match_hook=%d player_collision=%d collision_hook=%d "
+                 "NSMB2_COOP_HOOKS enabled=%d support=%u region=%.*s root_hook=%d wipe_hook=%d "
+                 "title_match_hook=%d title_mode_hook=%d player_collision=%d collision_hook=%d "
                  "npad_players=%u unreadable_checks=%u\n",
                  s.Enabled ? 1 : 0,
                  static_cast<unsigned>(s.Support),
+                 static_cast<int>(regionName.size()), regionName.data(),
                  s.RootTaskPatched ? 1 : 0,
                  s.WipeMgrPatched ? 1 : 0,
                  s.TitleMatchPatched ? 1 : 0,
+                 s.TitleModePatched ? 1 : 0,
                  coop.PlayerCollisionEnabled() ? 1 : 0,
                  s.PlayerCollisionHookPatched ? 1 : 0,
                  StarboardCtr::CoopSupportedNpadPlayers(coop.WantExtraPorts()),
@@ -598,20 +601,22 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     }
     Nsmb2CoopHooks& coop = CoopHooks();
     const Nsmb2BuildInfo* build = hooks.Build();
-    if (build != nullptr && build->Region == Nsmb2BuildRegion::Europe) {
+    const Nsmb2UiAddressTable* uiAddrs =
+        (build != nullptr) ? FindNsmb2UiAddresses(build->Region) : nullptr;
+    if (uiAddrs != nullptr && uiAddrs->Supported) {
         if (OpeningSkipPending().load(std::memory_order_acquire)) {
-            const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, kNsmb2UiAddrsEurV0);
+            const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, *uiAddrs);
             if (triggered) {
                 OpeningSkipPending().store(false, std::memory_order_release);
             }
         }
         if (TitleAttractSkipPending().load(std::memory_order_acquire)) {
-            const bool triggered = TryTriggerNsmb2TitleAttractSkip(memory, kNsmb2UiAddrsEurV0);
+            const bool triggered = TryTriggerNsmb2TitleAttractSkip(memory, *uiAddrs);
             if (triggered) {
                 TitleAttractSkipPending().store(false, std::memory_order_release);
             }
         }
-        const auto snap = ReadNsmb2UiGuestSnapshot(memory, kNsmb2UiAddrsEurV0);
+        const auto snap = ReadNsmb2UiGuestSnapshot(memory, *uiAddrs);
         if (const int32_t pauseBtnId = PendingPauseButtonId().load(std::memory_order_acquire);
             pauseBtnId >= 0) {
             if (!snap.Valid || snap.Scene != Nsmb2SceneId::CourseSelect ||
@@ -620,7 +625,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
                 snap.CommonWindowState == Nsmb2PanelLifecycle::Closing) {
                 PendingPauseButtonId().store(-1, std::memory_order_release);
             } else if (snap.CommonWindowState == Nsmb2PanelLifecycle::Active) {
-                if (TryConfirmNsmb2CommonWindowButton(memory, kNsmb2UiAddrsEurV0, pauseBtnId)) {
+                if (TryConfirmNsmb2CommonWindowButton(memory, *uiAddrs, pauseBtnId)) {
                     PendingPauseButtonId().store(-1, std::memory_order_release);
                 }
             }
@@ -641,7 +646,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
         // Only inspect/lift PauseTop_00 N_Pause_00 when PauseTop_00 is actually
         // visible (saves 5 guest RAM reads on every unpaused gameplay/map frame).
         if (IsPanelVisible(snap.CoursePauseTopState)) {
-            (void)TryLiftNsmb2PauseBanner(memory, kNsmb2UiAddrsEurV0, snap);
+            (void)TryLiftNsmb2PauseBanner(memory, *uiAddrs, snap);
         }
         PublishNsmb2UiGuestSnapshot(snap);
     }

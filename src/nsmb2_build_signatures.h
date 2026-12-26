@@ -45,10 +45,10 @@ struct Nsmb2BuildInfo {
     uint32_t CourseSceneDrawOrigPc = 0U;
     uint32_t CourseViewRectPtr = 0U;
 
-    // Optional Title Screen 3D logo scaling hook (ScTitleMenu::execute vtable slot ->
+    // Title Screen 3D logo scaling hook (ScTitleMenu::execute vtable slot ->
     // scales OpeningDemoMgr::sInstance + 0x2650 [slot 22 = title_logo.bcres] smoothly
-    // to 0.75x BEFORE OpeningDemoMgr::calc evaluates bone matrices from frame 0!).
-    // Zero on unverified regions.
+    // BEFORE OpeningDemoMgr::calc evaluates bone matrices from frame 0; verified
+    // across all 5 regional code.bin dumps).
     uint32_t TitleMenuDrawVtableSlot = 0U;
     uint32_t TitleMenuDrawOrigPc = 0U;
     uint32_t OpeningDemoMgrPtr = 0U;
@@ -103,6 +103,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         }},
         {0x00100000U, 0x00469454U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
         0x005C4CACU, 0x003CE42CU, 0x005E64C0U,
+        0x005A731CU, 0x0024AE70U, 0x005E5080U,
     },
     // Japan v0 (CTR-P-ABEJ, title 000400000007AD00)
     {
@@ -123,6 +124,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         }},
         {0x00100000U, 0x004693C4U, 0x0056A000U, 0x0006F5CCU, 0x005DA000U, 0x00028F40U},
         0x005C4CACU, 0x003CE39CU, 0x005E64C0U,
+        0x005A731CU, 0x0024AE60U, 0x005E5080U,
     },
     // Korea v0 (CTR-P-ABEK, title 00040000000B8900)
     {
@@ -143,6 +145,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         }},
         {0x00100000U, 0x00469D84U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
         0x005C4E2CU, 0x003CEB50U, 0x005E64C0U,
+        0x005A749CU, 0x0024B038U, 0x005E5080U,
     },
     // Taiwan v0 (CTR-P-ABEW, title 00040000000B8A00)
     {
@@ -163,6 +166,7 @@ inline constexpr std::array<Nsmb2BuildInfo, 5> kNsmb2KnownBuilds{{
         }},
         {0x00100000U, 0x00469EF4U, 0x0056A000U, 0x0006F754U, 0x005DA000U, 0x00028F78U},
         0x005C4E2CU, 0x003CEB88U, 0x005E64C0U,
+        0x005A749CU, 0x0024B068U, 0x005E5080U,
     },
 }};
 
@@ -214,10 +218,9 @@ static_assert([]() constexpr {
             !b.IsDataAddress(b.CourseViewRectPtr)) {
             return false;
         }
-        if (b.TitleMenuDrawVtableSlot != 0U &&
-            (!b.IsImmutableAddress(b.TitleMenuDrawVtableSlot) ||
-             !b.IsImmutableAddress(b.TitleMenuDrawOrigPc) ||
-             !b.IsDataAddress(b.OpeningDemoMgrPtr))) {
+        if (!b.IsImmutableAddress(b.TitleMenuDrawVtableSlot) ||
+            !b.IsImmutableAddress(b.TitleMenuDrawOrigPc) ||
+            !b.IsDataAddress(b.OpeningDemoMgrPtr)) {
             return false;
         }
         for (size_t j = i + 1U; j < kNsmb2KnownBuilds.size(); ++j) {

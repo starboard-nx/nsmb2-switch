@@ -1,10 +1,12 @@
 #include "fast/backends/gfx_deko3d_pica_pipeline.h"
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
+#include "nsmb2_coop_signatures.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
+#include "nsmb2_ui_guest_state.h"
 #include "starboard_config_defaults.h"
 
 #include <array>
@@ -12,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1176,63 +1179,345 @@ void TestStarCoinSlotsOverlayAndDecoders() {
 }
 
 void TestTitleLogoScaleHook() {
-    const auto& eur = kNsmb2KnownBuilds[0];
-    Require(eur.TitleMenuDrawVtableSlot == 0x005A731CU &&
-                eur.TitleMenuDrawOrigPc == 0x0024AEA0U &&
-                eur.OpeningDemoMgrPtr == 0x005E5080U,
-            "EUR v0 build info must expose verified ScTitleMenu::execute title logo hook targets");
+    for (const auto& build : kNsmb2KnownBuilds) {
+        Require(build.TitleMenuDrawVtableSlot != 0U &&
+                    build.TitleMenuDrawOrigPc != 0U &&
+                    build.OpeningDemoMgrPtr != 0U,
+                "All 5 regional builds must expose verified ScTitleMenu::execute title logo hook targets");
 
-    FakeHookMemory mem;
-    for (const auto& [addr, word] : eur.Words) {
-        mem.Words[addr] = word;
-    }
-    mem.Words[eur.CourseSceneDrawVtableSlot] = eur.CourseSceneDrawOrigPc;
-    mem.Words[eur.TitleMenuDrawVtableSlot] = eur.TitleMenuDrawOrigPc;
+        FakeHookMemory mem;
+        for (const auto& [addr, word] : build.Words) {
+            mem.Words[addr] = word;
+        }
+        mem.Words[build.CourseSceneDrawVtableSlot] = build.CourseSceneDrawOrigPc;
+        mem.Words[build.TitleMenuDrawVtableSlot] = build.TitleMenuDrawOrigPc;
 
-    constexpr uint32_t kDemoPtr = 0x14001000U;
-    constexpr uint32_t kAnimPtr = 0x14005000U;
-    constexpr uint32_t kNwModel = 0x14006000U;
-    mem.Words[eur.OpeningDemoMgrPtr] = kDemoPtr;
-    mem.Words[kDemoPtr + Nsmb2RuntimeHooks::kOpeningDemoTitleLogoOff] = kAnimPtr;
-    mem.Words[kAnimPtr + Nsmb2RuntimeHooks::kAnimModelNwModelOff] = kNwModel;
-    // Populate 3x4 identity transform matrix + ty = 10.0F + dirtyFlags = 0.
-    for (uint32_t off = 0U; off < 0x40U; off += 4U) {
-        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + off] = 0U;
-    }
-    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U] = std::bit_cast<uint32_t>(1.0F);
-    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U] = std::bit_cast<uint32_t>(1.0F);
-    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U] = std::bit_cast<uint32_t>(1.0F);
-    mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU] = std::bit_cast<uint32_t>(10.0F);
+        constexpr uint32_t kDemoPtr = 0x14001000U;
+        constexpr uint32_t kAnimPtr = 0x14005000U;
+        constexpr uint32_t kNwModel = 0x14006000U;
+        mem.Words[build.OpeningDemoMgrPtr] = kDemoPtr;
+        mem.Words[kDemoPtr + Nsmb2RuntimeHooks::kOpeningDemoTitleLogoOff] = kAnimPtr;
+        mem.Words[kAnimPtr + Nsmb2RuntimeHooks::kAnimModelNwModelOff] = kNwModel;
+        // Populate 3x4 identity transform matrix + ty = 10.0F + dirtyFlags = 0.
+        for (uint32_t off = 0U; off < 0x40U; off += 4U) {
+            mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + off] = 0U;
+        }
+        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U] = std::bit_cast<uint32_t>(1.0F);
+        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U] = std::bit_cast<uint32_t>(1.0F);
+        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U] = std::bit_cast<uint32_t>(1.0F);
+        mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU] = std::bit_cast<uint32_t>(10.0F);
 
-    Nsmb2RuntimeHooks hooks;
-    Require(hooks.Update(mem) && hooks.GetStats().TitleLogoHookPatched,
-            "Update() must patch ScTitleMenu::draw vtable slot on EUR v0");
-    Require(mem.Words[eur.TitleMenuDrawVtableSlot] == Nsmb2RuntimeHooks::kTitleDrawPreHookPc,
-            "ScTitleMenu::draw vtable slot must hold kTitleDrawPreHookPc");
+        Nsmb2RuntimeHooks hooks;
+        Require(hooks.Update(mem) && hooks.GetStats().Region == build.Region &&
+                    hooks.GetStats().TitleLogoHookPatched,
+                "Update() must patch ScTitleMenu::execute vtable slot on every regional build");
+        Require(mem.Words[build.TitleMenuDrawVtableSlot] == Nsmb2RuntimeHooks::kTitleDrawPreHookPc,
+                "ScTitleMenu::execute vtable slot must hold kTitleDrawPreHookPc");
 
-    uint32_t regs[16]{};
-    StarboardCtr::TitleCheatGuestState st{regs};
-    uint32_t nextPc = 0U;
-    Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
-                nextPc == eur.TitleMenuDrawOrigPc,
-            "TitleLogo pre-hook must branch cleanly to ScTitleMenu::draw");
-    Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U]) -
-                      Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
-                std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U]) -
+        uint32_t regs[16]{};
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+        Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
+                    nextPc == build.TitleMenuDrawOrigPc,
+                "TitleLogo pre-hook must branch cleanly to regional ScTitleMenu::execute");
+        Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x00U]) -
                           Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
-                std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U]) -
-                          Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F,
-            "TitleLogo pre-hook must smoothly scale title_logo.bcres to kTitleLogoScale on Frame 0");
-    Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU]) -
-                      (10.0F + Nsmb2RuntimeHooks::kTitleLogoLiftY)) < 1e-5F &&
-                (mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelDirtyFlagsOff] &
-                 Nsmb2RuntimeHooks::kNwModelDirtyBit) != 0U,
-            "TitleLogo pre-hook must lift Y and mark nw::gfx::Model dirty bit 0x800");
+                    std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x14U]) -
+                              Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F &&
+                    std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x28U]) -
+                              Nsmb2RuntimeHooks::kTitleLogoScale) < 1e-5F,
+                "TitleLogo pre-hook must smoothly scale title_logo.bcres to kTitleLogoScale on Frame 0");
+        Require(std::fabs(std::bit_cast<float>(mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelMatrixOff + 0x1CU]) -
+                          (10.0F + Nsmb2RuntimeHooks::kTitleLogoLiftY)) < 1e-5F &&
+                    (mem.Words[kNwModel + Nsmb2RuntimeHooks::kNwModelDirtyFlagsOff] &
+                     Nsmb2RuntimeHooks::kNwModelDirtyBit) != 0U,
+                "TitleLogo pre-hook must lift Y and mark nw::gfx::Model dirty bit 0x800");
 
-    // Second frame with matrix already at 0.75x must NOT compound scale or Y lift!
-    Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
-                hooks.GetStats().TitleLogoScaledCalls == 1U,
-            "TitleLogo pre-hook must stay idempotent and never compound scale across frames");
+        // Second frame with matrix already scaled must NOT compound scale or Y lift!
+        Require(hooks.ExecuteHook(Nsmb2RuntimeHooks::kTitleDrawPreHookPc, st, mem, &nextPc) &&
+                    hooks.GetStats().TitleLogoScaledCalls == 1U,
+                "TitleLogo pre-hook must stay idempotent and never compound scale across frames");
+    }
+}
+
+void TestUiGuestStateAndRealCodeBinsAllRegions() {
+    // 1. Fail-closed Unknown lookup + all 5 regions resolve cleanly and stay
+    //    100% consistent with kNsmb2KnownBuilds & kNsmb2CoopBuilds.
+    Require(FindNsmb2UiAddresses(Nsmb2BuildRegion::Unknown) == nullptr,
+            "FindNsmb2UiAddresses(Unknown) must fail closed with nullptr");
+    Require(nsmb2_coop::FindNsmb2CoopBuild(Nsmb2BuildRegion::Unknown) == nullptr,
+            "FindNsmb2CoopBuild(Unknown) must fail closed with nullptr");
+
+    for (const auto& build : kNsmb2KnownBuilds) {
+        const Nsmb2UiAddressTable* ui = FindNsmb2UiAddresses(build.Region);
+        const nsmb2_coop::Nsmb2CoopBuild* coop = nsmb2_coop::FindNsmb2CoopBuild(build.Region);
+        Require(ui != nullptr && ui->Supported && coop != nullptr,
+                "All 5 regions must resolve non-null UI and Co-op address tables");
+        if (ui == nullptr || coop == nullptr) {
+            continue;
+        }
+        Require(ui->SceneMgrStateAddr == coop->Addresses.SceneMgrStateAddr &&
+                    ui->StateIdHidden == coop->Addresses.TitleLayoutClosedStateId &&
+                    ui->TitleModeSelectInstance == coop->Addresses.TitleModeLayoutPtr &&
+                    ui->ScCourseInstance == coop->Addresses.ScCoursePtr &&
+                    ui->NetGameMgrInstance == coop->Addresses.NetGameMgrPtr &&
+                    ui->WipeMgrTopInstance == coop->Addresses.WipeMgrTopPtr &&
+                    ui->WipeMgrBottomInstance == coop->Addresses.WipeMgrBottomPtr &&
+                    ui->GameInfoInstance == coop->Addresses.GameInfoPtr &&
+                    ui->OpeningDemoMgrInstance == build.OpeningDemoMgrPtr,
+                "Shared singletons across UI, Co-op, and Build tables must agree bit-for-bit");
+    }
+
+    // Verify KOR/TWN carry their verified shifted .data/.bss addresses vs EUR/USA/JPN.
+    const auto* eurUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Europe);
+    const auto* usaUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::NorthAmerica);
+    const auto* jpnUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Japan);
+    const auto* korUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Korea);
+    const auto* twnUi = FindNsmb2UiAddresses(Nsmb2BuildRegion::Taiwan);
+    Require(eurUi != nullptr && usaUi != nullptr && jpnUi != nullptr &&
+                korUi != nullptr && twnUi != nullptr,
+            "All 5 regional UI address pointers must be non-null");
+    if (eurUi != nullptr && korUi != nullptr && twnUi != nullptr) {
+        Require(korUi->SceneMgrStateAddr == eurUi->SceneMgrStateAddr + 0x40U &&
+                    korUi->StateIdHidden == eurUi->StateIdHidden + 0x78U &&
+                    korUi->NetGameMgrInstance == eurUi->NetGameMgrInstance + 0x38U &&
+                    korUi->WipeMgrTopInstance == eurUi->WipeMgrTopInstance + 0x40U &&
+                    korUi->ScCourseInstance == eurUi->ScCourseInstance &&
+                    korUi->OpeningDemoMgrInstance == eurUi->OpeningDemoMgrInstance &&
+                    twnUi->SceneMgrStateAddr == korUi->SceneMgrStateAddr &&
+                    twnUi->StateIdHidden == korUi->StateIdHidden &&
+                    twnUi->NetGameMgrInstance == korUi->NetGameMgrInstance,
+                "KOR/TWN shifted .data (+0x40/+0x38) and .bss (+0x78) UI addresses must match verified dumps");
+    }
+
+    // 2. End-to-end Nsmb2CheatsUpdate() across ALL 5 regions (including KOR/TWN
+    //    shifted UI & Pause banner addresses) + Unknown fail-closed!
+    struct ByteCheatMemory {
+        std::unordered_map<uint32_t, uint8_t> Bytes;
+
+        void PutU8(uint32_t addr, uint8_t val) { Bytes[addr] = val; }
+        void PutU16(uint32_t addr, uint16_t val) {
+            Bytes[addr] = static_cast<uint8_t>(val & 0xFFU);
+            Bytes[addr + 1U] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+        }
+        void PutU32(uint32_t addr, uint32_t val) {
+            for (uint32_t i = 0U; i < 4U; ++i) {
+                Bytes[addr + i] = static_cast<uint8_t>((val >> (i * 8U)) & 0xFFU);
+            }
+        }
+        [[nodiscard]] uint32_t GetU32(uint32_t addr) const noexcept {
+            uint32_t out = 0U;
+            for (uint32_t i = 0U; i < 4U; ++i) {
+                const auto it = Bytes.find(addr + i);
+                if (it == Bytes.end()) return 0U;
+                out |= static_cast<uint32_t>(it->second) << (i * 8U);
+            }
+            return out;
+        }
+        [[nodiscard]] StarboardCtr::TitleCheatMemory Bridge() noexcept {
+            StarboardCtr::TitleCheatMemory m{};
+            m.Context = this;
+            m.IsMappedFn = [](void* ctx, uint32_t addr, size_t size) noexcept {
+                const auto* self = static_cast<const ByteCheatMemory*>(ctx);
+                for (size_t i = 0U; i < size; ++i) {
+                    if (self->Bytes.find(addr + static_cast<uint32_t>(i)) == self->Bytes.end()) {
+                        return false;
+                    }
+                }
+                return size > 0U;
+            };
+            m.Read8Fn = [](void* ctx, uint32_t addr, uint8_t* out) noexcept {
+                const auto* self = static_cast<const ByteCheatMemory*>(ctx);
+                const auto it = self->Bytes.find(addr);
+                if (it == self->Bytes.end()) return false;
+                if (out != nullptr) *out = it->second;
+                return true;
+            };
+            m.Read16Fn = [](void* ctx, uint32_t addr, uint16_t* out) noexcept {
+                const auto* self = static_cast<const ByteCheatMemory*>(ctx);
+                const auto i0 = self->Bytes.find(addr);
+                const auto i1 = self->Bytes.find(addr + 1U);
+                if (i0 == self->Bytes.end() || i1 == self->Bytes.end()) return false;
+                if (out != nullptr) {
+                    *out = static_cast<uint16_t>(i0->second | (static_cast<uint16_t>(i1->second) << 8U));
+                }
+                return true;
+            };
+            m.Read32Fn = [](void* ctx, uint32_t addr, uint32_t* out) noexcept {
+                const auto* self = static_cast<const ByteCheatMemory*>(ctx);
+                uint32_t val = 0U;
+                for (uint32_t i = 0U; i < 4U; ++i) {
+                    const auto it = self->Bytes.find(addr + i);
+                    if (it == self->Bytes.end()) return false;
+                    val |= static_cast<uint32_t>(it->second) << (i * 8U);
+                }
+                if (out != nullptr) *out = val;
+                return true;
+            };
+            m.Write8Fn = [](void* ctx, uint32_t addr, uint8_t val) noexcept {
+                auto* self = static_cast<ByteCheatMemory*>(ctx);
+                if (self->Bytes.find(addr) == self->Bytes.end()) return false;
+                self->Bytes[addr] = val;
+                return true;
+            };
+            m.Write32Fn = [](void* ctx, uint32_t addr, uint32_t val) noexcept {
+                auto* self = static_cast<ByteCheatMemory*>(ctx);
+                for (uint32_t i = 0U; i < 4U; ++i) {
+                    if (self->Bytes.find(addr + i) == self->Bytes.end()) return false;
+                }
+                self->PutU32(addr, val);
+                return true;
+            };
+            return m;
+        }
+    };
+
+    const auto& cheats = StarboardCtr::GetTitleHooks().Cheats;
+    Require(cheats.Update != nullptr && cheats.NoteStateRestored != nullptr,
+            "NSMB2 cheats provider must expose Update and NoteStateRestored");
+    for (const auto& build : kNsmb2KnownBuilds) {
+        const Nsmb2UiAddressTable* ui = FindNsmb2UiAddresses(build.Region);
+        if (ui == nullptr) continue;
+
+        ByteCheatMemory mem;
+        for (const auto& [addr, word] : build.Words) {
+            mem.PutU32(addr, word);
+        }
+        mem.PutU32(build.CourseSceneDrawVtableSlot, build.CourseSceneDrawOrigPc);
+        mem.PutU32(build.TitleMenuDrawVtableSlot, build.TitleMenuDrawOrigPc);
+
+        constexpr uint32_t kScCourseObj = 0x14100000U;
+        constexpr uint32_t kPauseMgrObj = 0x14110000U;
+        constexpr uint32_t kPauseTopObj = 0x14111000U;
+        constexpr uint32_t kPauseStateObj = 0x14112000U;
+        constexpr uint32_t kPausePaneObj = 0x14113000U;
+
+        mem.PutU16(ui->SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.PutU16(ui->SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrPrevId,
+                   static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        mem.PutU32(ui->ScCourseInstance, kScCourseObj);
+        mem.PutU8(kScCourseObj + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 0U, 0U);
+        mem.PutU8(kScCourseObj + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 1U, 0xFFU);
+        mem.PutU8(kScCourseObj + Nsmb2UiOffsets::kScCourseStarCoinCollectors + 2U, 1U);
+        mem.PutU8(kScCourseObj + Nsmb2UiOffsets::kScCourseReserveP1Off, 1U); // Fire Flower
+        mem.PutU8(kScCourseObj + Nsmb2UiOffsets::kScCourseReserveP2Off, 6U); // Super Leaf
+
+        mem.PutU32(ui->CoursePauseMgrInstance, kPauseMgrObj);
+        mem.PutU32(kPauseMgrObj + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kPauseTopObj);
+        mem.PutU32(kPauseTopObj + Nsmb2UiOffsets::kStateMgrCurrentState, kPauseStateObj);
+        mem.PutU32(kPauseStateObj + Nsmb2UiOffsets::kStateObjectStateId, ui->StateIdActive);
+        mem.PutU32(kPauseTopObj + Nsmb2UiOffsets::kPauseTopNullPaneArrayOff, kPausePaneObj);
+        mem.PutU32(kPausePaneObj + Nsmb2UiOffsets::kLytPaneTranslateYOff, 0U);
+
+        cheats.NoteStateRestored();
+        cheats.Update(mem.Bridge());
+
+        const auto snap = LoadNsmb2UiGuestSnapshot();
+        Require(snap.Valid && snap.Scene == Nsmb2SceneId::Course &&
+                    snap.CourseStarCoinsValid && snap.CourseStarCoinsLiveMask == 0x05U &&
+                    snap.ReserveItemValid && snap.ReserveItemP1 == 1U && snap.ReserveItemP2 == 6U &&
+                    snap.CoursePauseTopState == Nsmb2PanelLifecycle::Active,
+                "Nsmb2CheatsUpdate must publish valid live UI snapshot on all 5 regions");
+        Require(mem.GetU32(kPausePaneObj + Nsmb2UiOffsets::kLytPaneTranslateYOff) ==
+                    Nsmb2UiOffsets::kCoursePauseBannerLiftYBits,
+                "Nsmb2CheatsUpdate must lift PauseTop_00 N_Pause_00 on all 5 regions");
+    }
+
+    // Fail-closed on Unknown build: snapshot stays invalid and Pause banner is untouched!
+    {
+        ByteCheatMemory badMem;
+        for (const auto& [addr, word] : kNsmb2KnownBuilds[0].Words) {
+            badMem.PutU32(addr, word ^ 0x55AA55AAU);
+        }
+        cheats.NoteStateRestored();
+        cheats.Update(badMem.Bridge());
+        const auto snap = LoadNsmb2UiGuestSnapshot();
+        Require(!snap.Valid, "Unknown build must fail closed and never publish a UI guest snapshot");
+    }
+    cheats.NoteStateRestored();
+
+    // 3. Optional real-binary bit-for-bit verification against all 5 regional code.bin dumps
+    //    when NSMB2_TEST_CODE_DIR is set (never hardcodes local host paths).
+    const char* codeDirEnv = std::getenv("NSMB2_TEST_CODE_DIR");
+    if (codeDirEnv != nullptr && codeDirEnv[0] != '\0') {
+        struct RegionalBinSpec {
+            Nsmb2BuildRegion Region;
+            const char* Filename;
+        };
+        constexpr std::array<RegionalBinSpec, 5U> kBinSpecs{{
+            {Nsmb2BuildRegion::Europe,       "EUR_code.bin"},
+            {Nsmb2BuildRegion::NorthAmerica, "USA_code.bin"},
+            {Nsmb2BuildRegion::Japan,        "JPN_code.bin"},
+            {Nsmb2BuildRegion::Korea,        "KOR_code.bin"},
+            {Nsmb2BuildRegion::Taiwan,       "TWN_code.bin"},
+        }};
+
+        struct CodeBinView {
+            std::vector<uint8_t> Data;
+            [[nodiscard]] bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+                if (addr < 0x00100000U || (addr & 3U) != 0U) return false;
+                const size_t off = static_cast<size_t>(addr - 0x00100000U);
+                if (off + 4U > Data.size()) return false;
+                if (out != nullptr) {
+                    *out = StarboardCtr::ReadLe32(Data.data() + off);
+                }
+                return true;
+            }
+        };
+
+        const std::filesystem::path dir(codeDirEnv);
+        for (size_t i = 0U; i < kBinSpecs.size(); ++i) {
+            const auto& spec = kBinSpecs[i];
+            const auto& build = kNsmb2KnownBuilds[i];
+            const std::filesystem::path binPath = dir / spec.Filename;
+            std::ifstream in(binPath, std::ios::binary);
+            Require(in.good(), "NSMB2_TEST_CODE_DIR must contain all 5 regional code.bin files");
+            if (!in.good()) continue;
+
+            CodeBinView view;
+            view.Data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            Require(view.Data.size() == 5255168U, "Regional code.bin size must match 5,255,168 bytes");
+
+            const auto outcome = ProbeNsmb2Build(view);
+            Require(outcome.Status == StarboardCtr::SignatureProbeStatus::Match &&
+                        outcome.Build == &build && outcome.Build->Region == spec.Region,
+                    "Real code.bin must match its exact 10-word build signature");
+
+            // Verify CourseScene::draw & ScTitleMenu::execute .rodata vtable slots and ARM32 prologues!
+            uint32_t courseSlotWord = 0U;
+            uint32_t coursePrologue = 0U;
+            uint32_t titleSlotWord = 0U;
+            uint32_t titlePrologue = 0U;
+            Require(view.Read32(build.CourseSceneDrawVtableSlot, &courseSlotWord) &&
+                        courseSlotWord == build.CourseSceneDrawOrigPc,
+                    "Real code.bin CourseScene::draw vtable slot must match CourseSceneDrawOrigPc bit-for-bit");
+            Require(view.Read32(build.CourseSceneDrawOrigPc, &coursePrologue) &&
+                        (coursePrologue & 0xFFFF0000U) == 0xE92D0000U,
+                    "Real code.bin CourseScene::draw must start with valid ARM32 push prologue");
+            Require(view.Read32(build.TitleMenuDrawVtableSlot, &titleSlotWord) &&
+                        titleSlotWord == build.TitleMenuDrawOrigPc,
+                    "Real code.bin ScTitleMenu::execute vtable slot must match TitleMenuDrawOrigPc bit-for-bit");
+            Require(view.Read32(build.TitleMenuDrawOrigPc, &titlePrologue) &&
+                        (titlePrologue & 0xFFFF0000U) == 0xE92D0000U,
+                    "Real code.bin ScTitleMenu::execute must start with valid ARM32 push prologue");
+
+            // Confirm zero cross-region signature matches on real binaries.
+            for (size_t j = 0U; j < kNsmb2KnownBuilds.size(); ++j) {
+                if (i == j) continue;
+                size_t matchedWords = 0U;
+                for (const auto& [addr, expected] : kNsmb2KnownBuilds[j].Words) {
+                    uint32_t actual = 0U;
+                    if (view.Read32(addr, &actual) && actual == expected) {
+                        ++matchedWords;
+                    }
+                }
+                Require(matchedWords == 0U,
+                        "Real code.bin must have 0/10 cross-region signature collisions");
+            }
+        }
+        std::printf("nsmb2_hooks_tests: verified 5/5 real regional code.bin binaries via NSMB2_TEST_CODE_DIR\n");
+    }
 }
 
 void TestGraphicsDefaultsAndMigration() {
@@ -2057,6 +2342,7 @@ int main() {
     TestProfileAndLayoutBounds();
     TestRuntimeTileCullHook();
     TestTitleLogoScaleHook();
+    TestUiGuestStateAndRealCodeBinsAllRegions();
     TestGraphicsDefaultsAndMigration();
     TestDynamicAtlasCoinSubTileRules();
     TestStarCoinSlotsOverlayAndDecoders();

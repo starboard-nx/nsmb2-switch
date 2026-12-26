@@ -9,6 +9,7 @@
 //   - Host frame thread reads the latest lock-free snapshot via
 //     LoadNsmb2UiGuestSnapshot() inside HandleInput() / Draw().
 
+#include "nsmb2_build_signatures.h"
 #include "starboard_guest_channel.h"
 
 #include <algorithm>
@@ -19,7 +20,8 @@
 
 namespace StarboardTitle {
 
-// Verified NSMB2 ActorProfileId scene identifiers (EUR v0 profile table 0x005EF06C).
+// Verified NSMB2 ActorProfileId scene identifiers (identical across all 5 regional
+// builds: EUR/USA/JPN profile table 0x005EF06C, KOR/TWN profile table 0x005EF0A4).
 enum class Nsmb2SceneId : uint16_t {
     Unknown = 0xFFFFU,
     Boot = 1U,
@@ -55,7 +57,7 @@ enum class Nsmb2PanelLifecycle : uint8_t {
     return state != Nsmb2PanelLifecycle::Hidden;
 }
 
-// Verified EUR v0 (CTR-P-ABEP, 000400000007AF00) UI state addresses.
+// Verified per-region (EUR / USA / JPN / KOR / TWN) UI state addresses.
 struct Nsmb2UiAddressTable {
     bool Supported = false;
 
@@ -122,36 +124,142 @@ struct Nsmb2UiAddressTable {
     uint32_t GameInfoInstance = 0U;
 };
 
+// Verified across EUR (CTR-P-ABEP), USA (CTR-P-ABEE), and JPN (CTR-P-ABEJ) code.bin
+// builds (identical .data and .bss singleton / StateID addresses across all three).
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     true,
     0x005EE928U, // SceneMgr::sState
-    0x005EC238U, // sead::StateID::cNull (verified 0x00485144)
-    0x00628BB4U, // LayoutWindow::State_Hidden / Wait (verified 0x0038F650, 0x003672DC)
+    0x005EC238U, // sead::StateID::cNull (verified EUR 0x00485144)
+    0x00628BB4U, // LayoutWindow::State_Hidden / Wait (verified EUR 0x0038F650, 0x003672DC)
     0x00628BD8U, // LayoutWindow::State_Opening
     0x00628BFCU, // LayoutWindow::State_Active
     0x00628C20U, // LayoutWindow::State_Closing
-    0x00628C44U, // LayoutWindow::State_End (CommonWindowA hidden/idle at 0x003672E0)
-    0x00628C68U, // LayoutWindow::State_Init (PlaySceneInfoMeter hidden/idle at 0x0037B4EC)
-    0x005EE008U, // TitleModeSelect::sInstance (ScTitleMenu Solo/Co-op/Options, verified 0x0024AE7C)
+    0x00628C44U, // LayoutWindow::State_End (CommonWindowA hidden/idle)
+    0x00628C68U, // LayoutWindow::State_Init (PlaySceneInfoMeter hidden/idle)
+    0x005EE008U, // TitleModeSelect::sInstance (ScTitleMenu Solo/Co-op/Options)
     0x005EE300U, // PlayerSelect::sInstance
     0x005EDF98U, // MarioSelect::sInstance
     0x005EDE58U, // FileSelect::sInstance
     0x005EE038U, // Option::sInstance
     0x005EC808U, // CommonWindowA::sInstance
-    0x005ECAA0U, // CourseSelect::sInstance (verified 0x0036084C)
-    0x005E61E8U, // ScCourse::sInstance (+0xB8 + i = live Star Coin collector ID, verified 0x0034E8E4)
-    0x005E6288U, // CourseInfo::sInstance (+0x11 = world, +0x12 = course, verified 0x0034E8B8)
+    0x005ECAA0U, // CourseSelect::sInstance
+    0x005E61E8U, // ScCourse::sInstance (+0xB8 + i = live Star Coin collector ID, +0xDF/+0xE0 = Reserve)
+    0x005E6288U, // CourseInfo::sInstance (+0x11 = world, +0x12 = course)
     0x005EEF50U, // dNetGameMgr::sInstance
-    0x005EC298U, // GameData::sInstance (+0x4C0 unlocked worlds bitmask, verified 0x0035FE44)
+    0x005EC298U, // GameData::sInstance (+0x4C0 unlocked worlds bitmask, +0x31A Bowser clear)
     0x005EC33CU, // SaveMgr::sInstance
     0x005EC320U, // SaveBufferPtr
-    0x005E5080U, // OpeningDemoMgr::sInstance (verified 0x002A6FB0, 0x003A5520)
-    0x005EC250U, // Scene-transition WipeMgr (+0x04 Top fader, +0x08 Bottom fader; verified 0x002554D8)
+    0x005E5080U, // OpeningDemoMgr::sInstance
+    0x005EC250U, // Scene-transition WipeMgr (+0x04 Top fader, +0x08 Bottom fader)
     0x005EC254U, // In-course Area/Pipe/Door WipeMgr (+0x04 Top fader, +0x08 Bottom fader; WipeWave_00)
-    0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*, verified 0x003CE4C0, 0x003CE90C)
-    0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*, verified 0x002CF7EC, 0x002D0F0C)
+    0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*)
+    0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*)
     0x005E6130U, // GameInfo::sInstance (+0x93 P1 Reserve Item, +0x94 P2 Reserve Item)
 };
+
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsUsaV0 = kNsmb2UiAddrsEurV0;
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsJpnV0 = kNsmb2UiAddrsEurV0;
+
+// Verified across KOR (CTR-P-ABEK, 00040000000B8900) and TWN (CTR-P-ABEW, 00040000000B8A00)
+// code.bin builds (identical .data and .bss singleton / StateID addresses across both).
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsKorV0{
+    true,
+    0x005EE968U, // SceneMgr::sState (+0x40 vs EUR)
+    0x005EC278U, // sead::StateID::cNull (+0x40 vs EUR)
+    0x00628C2CU, // LayoutWindow::State_Hidden / Wait (+0x78 vs EUR)
+    0x00628C50U, // LayoutWindow::State_Opening (+0x78 vs EUR)
+    0x00628C74U, // LayoutWindow::State_Active (+0x78 vs EUR)
+    0x00628C98U, // LayoutWindow::State_Closing (+0x78 vs EUR)
+    0x00628CBCU, // LayoutWindow::State_End (+0x78 vs EUR)
+    0x00628CE0U, // LayoutWindow::State_Init (+0x78 vs EUR)
+    0x005EE048U, // TitleModeSelect::sInstance (+0x40 vs EUR)
+    0x005EE340U, // PlayerSelect::sInstance (+0x40 vs EUR)
+    0x005EDFD8U, // MarioSelect::sInstance (+0x40 vs EUR)
+    0x005EDE98U, // FileSelect::sInstance (+0x40 vs EUR)
+    0x005EE078U, // Option::sInstance (+0x40 vs EUR)
+    0x005EC848U, // CommonWindowA::sInstance (+0x40 vs EUR)
+    0x005ECAE0U, // CourseSelect::sInstance (+0x40 vs EUR)
+    0x005E61E8U, // ScCourse::sInstance (+0x00 vs EUR)
+    0x005E6288U, // CourseInfo::sInstance (+0x00 vs EUR)
+    0x005EEF88U, // dNetGameMgr::sInstance (+0x38 vs EUR)
+    0x005EC2D8U, // GameData::sInstance (+0x40 vs EUR)
+    0x005EC37CU, // SaveMgr::sInstance (+0x40 vs EUR)
+    0x005EC360U, // SaveBufferPtr (+0x40 vs EUR)
+    0x005E5080U, // OpeningDemoMgr::sInstance (+0x00 vs EUR)
+    0x005EC290U, // Scene-transition WipeMgr (+0x40 vs EUR)
+    0x005EC294U, // In-course Area/Pipe/Door WipeMgr (+0x40 vs EUR)
+    0x005E6048U, // CoursePauseActor::sInstance (+0x00 vs EUR)
+    0x005E47D8U, // MapPauseMgr::sInstance (+0x00 vs EUR)
+    0x005E6130U, // GameInfo::sInstance (+0x00 vs EUR)
+};
+
+inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsTwnV0 = kNsmb2UiAddrsKorV0;
+
+struct Nsmb2UiRegionEntry {
+    Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
+    Nsmb2UiAddressTable Addrs{};
+};
+
+inline constexpr std::array<Nsmb2UiRegionEntry, 5U> kNsmb2UiAddressTables{{
+    {Nsmb2BuildRegion::Europe,       kNsmb2UiAddrsEurV0},
+    {Nsmb2BuildRegion::NorthAmerica, kNsmb2UiAddrsUsaV0},
+    {Nsmb2BuildRegion::Japan,        kNsmb2UiAddrsJpnV0},
+    {Nsmb2BuildRegion::Korea,        kNsmb2UiAddrsKorV0},
+    {Nsmb2BuildRegion::Taiwan,       kNsmb2UiAddrsTwnV0},
+}};
+
+// Fail-closed regional UI address lookup (returns nullptr for Unknown or unverified builds).
+[[nodiscard]] constexpr const Nsmb2UiAddressTable* FindNsmb2UiAddresses(
+    Nsmb2BuildRegion region) noexcept {
+    if (region == Nsmb2BuildRegion::Unknown) {
+        return nullptr;
+    }
+    for (const auto& entry : kNsmb2UiAddressTables) {
+        if (entry.Region == region && entry.Addrs.Supported) {
+            return &entry.Addrs;
+        }
+    }
+    return nullptr;
+}
+
+static_assert([]() constexpr {
+    if (FindNsmb2UiAddresses(Nsmb2BuildRegion::Unknown) != nullptr) {
+        return false;
+    }
+    for (const auto& build : kNsmb2KnownBuilds) {
+        const Nsmb2UiAddressTable* a = FindNsmb2UiAddresses(build.Region);
+        if (a == nullptr || !a->Supported) {
+            return false;
+        }
+        const std::array<uint32_t, 21U> dataPtrs{{
+            a->SceneMgrStateAddr, a->StateIdNull, a->TitleModeSelectInstance,
+            a->PlayerSelectInstance, a->MarioSelectInstance, a->FileSelectInstance,
+            a->OptionInstance, a->CommonWindowAInstance, a->CourseSelectInstance,
+            a->ScCourseInstance, a->CourseInfoInstance, a->NetGameMgrInstance,
+            a->GameDataInstance, a->SaveMgrInstance, a->SaveBufferPtr,
+            a->OpeningDemoMgrInstance, a->WipeMgrTopInstance, a->WipeMgrBottomInstance,
+            a->CoursePauseMgrInstance, a->MapPauseMgrInstance, a->GameInfoInstance,
+        }};
+        for (const uint32_t ptr : dataPtrs) {
+            if (!build.IsDataAddress(ptr)) {
+                return false;
+            }
+        }
+        const std::array<uint32_t, 6U> bssStates{{
+            a->StateIdHidden, a->StateIdOpening, a->StateIdActive,
+            a->StateIdClosing, a->StateIdEnd, a->StateIdInit,
+        }};
+        for (const uint32_t ptr : bssStates) {
+            if ((ptr & 3U) != 0U || ptr < 0x00603000U || ptr >= 0x006C2000U) {
+                return false;
+            }
+        }
+        if (a->OpeningDemoMgrInstance != build.OpeningDemoMgrPtr) {
+            return false;
+        }
+    }
+    return true;
+}(), "All 5 regional Nsmb2UiAddressTable entries must have valid .data/.bss addresses");
 
 // Verified struct member offsets (common across regions for identical BIGRED layout classes).
 namespace Nsmb2UiOffsets {
