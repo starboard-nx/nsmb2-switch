@@ -52,7 +52,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
         "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
     target_include_directories(nsmb2_hooks_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/runtime/three_ds_recomp/include")
     target_compile_features(nsmb2_hooks_tests PRIVATE cxx_std_20)
     target_link_libraries(nsmb2_hooks_tests PRIVATE Threads::Threads)
     add_test(NAME nsmb2_hooks_tests COMMAND nsmb2_hooks_tests)
@@ -63,7 +64,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
         "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
     target_include_directories(nsmb2_coop_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/runtime/three_ds_recomp/include")
     target_compile_features(nsmb2_coop_tests PRIVATE cxx_std_20)
     target_link_libraries(nsmb2_coop_tests PRIVATE Threads::Threads)
     add_test(NAME nsmb2_coop_tests COMMAND nsmb2_coop_tests)
@@ -74,7 +76,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
         "${CMAKE_CURRENT_SOURCE_DIR}/src/nsmb2_nsmbud_overlay.cpp")
     target_include_directories(nsmb2_nsmbud_ui_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/runtime/three_ds_recomp/include")
     target_compile_features(nsmb2_nsmbud_ui_tests PRIVATE cxx_std_20)
     target_link_libraries(nsmb2_nsmbud_ui_tests PRIVATE Threads::Threads)
     add_test(NAME nsmb2_nsmbud_ui_tests COMMAND nsmb2_nsmbud_ui_tests)

@@ -1,6 +1,7 @@
 #include "nsmb2_hooks_entry.h"
 
 #include "nsmb2_coop_hooks.h"
+#include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_ui_guest_state.h"
@@ -806,6 +807,19 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
         Fast::Deko3d::InvalidateConfigDirIndex();
     }
 #endif
+}
+
+void BuildNsmb2VirtualRomFsAndSubTileRules(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
+    (void)outFiles;
+    const auto rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
+#if defined(__SWITCH__)
+    if (!rules.empty()) {
+        Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+    }
+#endif
+    std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
 }
 
 } // namespace StarboardTitle

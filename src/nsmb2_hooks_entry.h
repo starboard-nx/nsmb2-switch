@@ -108,4 +108,11 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 
+// Boot-time RomFS inspection hook: registers NSMB2's 16-frame 4x AI gold coin
+// dynamic-atlas sub-tile replacement rules from the player's own /Unit/J_*.sarc
+// without emitting any virtual RomFS overrides.
+void BuildNsmb2VirtualRomFsAndSubTileRules(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
+
 } // namespace StarboardTitle

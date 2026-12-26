@@ -1,4 +1,5 @@
 #include "nsmb2_build_signatures.h"
+#include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
@@ -16,6 +17,7 @@
 #include <string_view>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -1257,6 +1259,246 @@ void TestGraphicsDefaultsAndMigration() {
     std::filesystem::remove_all(dir, ec);
 }
 
+std::vector<uint8_t> MakeSyntheticCoinCtpk(uint16_t width, uint16_t height, uint32_t format,
+                                           std::vector<uint8_t>* outRawBlocks = nullptr) {
+    const auto putLe16 = [](std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+        buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+    };
+    const auto putLe32 = [](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+        buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        buf[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        buf[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    };
+    const size_t rawBytes = Fast::Deko3d::DirtyTileBaseLevelBytes(static_cast<uint8_t>(format), width, height);
+    const size_t texSecOff = 0x80U;
+    std::vector<uint8_t> ctpk(texSecOff + rawBytes, 0U);
+    std::memcpy(ctpk.data(), "CTPK", 4U);
+    putLe16(ctpk, 0x04U, 1U);                                // version
+    putLe16(ctpk, 0x06U, 1U);                                // texCount
+    putLe32(ctpk, 0x08U, static_cast<uint32_t>(texSecOff));  // texSectionOffset
+    putLe32(ctpk, 0x0CU, static_cast<uint32_t>(rawBytes));   // texSectionSize
+    putLe32(ctpk, 0x20U, 0x50U);                             // nameOffset
+    putLe32(ctpk, 0x24U, static_cast<uint32_t>(rawBytes));   // dataSize
+    putLe32(ctpk, 0x28U, 0U);                                // dataOffsetRel
+    putLe32(ctpk, 0x2CU, format);                            // format
+    putLe16(ctpk, 0x30U, width);                             // width
+    putLe16(ctpk, 0x32U, height);                            // height
+    ctpk[0x34U] = 1U;                                        // mipLevels
+    std::memcpy(ctpk.data() + 0x50U, "coin.tga", 9U);
+
+    // Populate each of the 16 24x24 frames (3x3 8x8 ETC1A4 tiles) deterministically.
+    const uint32_t tilesX = width / 8U;
+    for (uint32_t fr = 0U; fr < kNsmb2CoinFrameCount; ++fr) {
+        for (uint32_t dy = 0U; dy < 3U; ++dy) {
+            const uint32_t ty = fr * 3U + dy;
+            if (ty * 8U >= height) {
+                continue;
+            }
+            for (uint32_t dx = 0U; dx < 3U; ++dx) {
+                if (dx >= tilesX) {
+                    continue;
+                }
+                const size_t tileOff = texSecOff + (static_cast<size_t>(ty) * tilesX + dx) * 64U;
+                for (size_t b = 0U; b < 64U; ++b) {
+                    ctpk[tileOff + b] = static_cast<uint8_t>((fr * 19U + dy * 7U + dx * 3U + b) & 0xFFU);
+                }
+            }
+        }
+    }
+    if (outRawBlocks != nullptr) {
+        outRawBlocks->assign(ctpk.begin() + static_cast<std::ptrdiff_t>(texSecOff), ctpk.end());
+    }
+    return ctpk;
+}
+
+std::vector<uint8_t> MakeSyntheticSarc(std::string_view entryName, std::span<const uint8_t> entryPayload) {
+    const auto putLe16 = [](std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+        buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+    };
+    const auto putLe32 = [](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+        buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        buf[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        buf[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    };
+    const size_t namePadded = ((entryName.size() + 1U) + 3U) & ~size_t{3U};
+    const size_t sfatOff = 0x14U;
+    const size_t sfntOff = sfatOff + 0x0CU + 16U;
+    const size_t rawDataOff = sfntOff + 0x08U + namePadded;
+    const size_t dataOff = (rawDataOff + 0x7FU) & ~size_t{0x7FU};
+    const size_t totalSize = dataOff + entryPayload.size();
+
+    std::vector<uint8_t> sarc(totalSize, 0U);
+    std::memcpy(sarc.data(), "SARC", 4U);
+    putLe16(sarc, 0x04U, 0x14U);
+    putLe16(sarc, 0x06U, 0xFEFFU);
+    putLe32(sarc, 0x08U, static_cast<uint32_t>(totalSize));
+    putLe32(sarc, 0x0CU, static_cast<uint32_t>(dataOff));
+    putLe16(sarc, 0x10U, 0x0100U);
+
+    std::memcpy(sarc.data() + sfatOff, "SFAT", 4U);
+    putLe16(sarc, sfatOff + 0x04U, 0x0CU);
+    putLe16(sarc, sfatOff + 0x06U, 1U);
+    putLe32(sarc, sfatOff + 0x08U, 0x65U);
+    const size_t nodeOff = sfatOff + 0x0CU;
+    putLe32(sarc, nodeOff + 0x00U, subtile_detail::CalcSarcNameHash(entryName, 0x65U));
+    putLe32(sarc, nodeOff + 0x04U, 0x01000000U);
+    putLe32(sarc, nodeOff + 0x08U, 0U);
+    putLe32(sarc, nodeOff + 0x0CU, static_cast<uint32_t>(entryPayload.size()));
+
+    std::memcpy(sarc.data() + sfntOff, "SFNT", 4U);
+    putLe16(sarc, sfntOff + 0x04U, 0x08U);
+    std::memcpy(sarc.data() + sfntOff + 0x08U, entryName.data(), entryName.size());
+    std::memcpy(sarc.data() + dataOff, entryPayload.data(), entryPayload.size());
+    return sarc;
+}
+
+void TestDynamicAtlasCoinSubTileRules() {
+    RegisterTitleHooks();
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    Require(hooks.GpuScaleForceWorldTextures,
+            "NSMB2 must keep GpuScaleForceWorldTextures enabled for xBRZ + sub-tile compositing");
+    Require(hooks.BuildVirtualRomFsFiles != nullptr,
+            "NSMB2 must register BuildVirtualRomFsFiles for boot-time RomFS sub-tile discovery");
+
+    std::vector<uint8_t> coinRaw;
+    const std::vector<uint8_t> coinCtpk = MakeSyntheticCoinCtpk(32U, 512U, 13U, &coinRaw);
+    const std::vector<uint8_t> kihonSarc = MakeSyntheticSarc("BG_tex/coin.ctpk", coinCtpk);
+
+    struct FakeRomFs {
+        std::unordered_map<std::string, std::vector<uint8_t>> Files;
+        std::vector<uint8_t> Backing;
+        std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> Extents;
+
+        void Add(const std::string& path, const std::vector<uint8_t>& bytes) {
+            const uint64_t off = Backing.size();
+            Backing.insert(Backing.end(), bytes.begin(), bytes.end());
+            Extents[path] = {off, bytes.size()};
+            Files[path] = bytes;
+        }
+
+        StarboardCtr::TitleRomFsReader Reader() noexcept {
+            StarboardCtr::TitleRomFsReader r{};
+            r.Context = this;
+            r.LocateFile = [](void* ctx, std::string_view path, uint64_t* outOff, uint64_t* outSz) -> bool {
+                auto* self = static_cast<FakeRomFs*>(ctx);
+                const auto it = self->Extents.find(std::string(path));
+                if (it == self->Extents.end()) {
+                    return false;
+                }
+                if (outOff != nullptr) *outOff = it->second.first;
+                if (outSz != nullptr) *outSz = it->second.second;
+                return true;
+            };
+            r.ReadRange = [](void* ctx, uint64_t absOff, std::span<uint8_t> dst) -> bool {
+                auto* self = static_cast<FakeRomFs*>(ctx);
+                if (absOff > self->Backing.size() || dst.size() > self->Backing.size() - absOff) {
+                    return false;
+                }
+                std::memcpy(dst.data(), self->Backing.data() + absOff, dst.size());
+                return true;
+            };
+            return r;
+        }
+    };
+
+    // 1. Primary path: /Unit/J_Kihon.sarc -> BG_tex/coin.ctpk produces 16 distinct valid rules.
+    FakeRomFs romFs;
+    romFs.Add("/Unit/J_Kihon.sarc", kihonSarc);
+    const auto rules = BuildNsmb2CoinSubTileRulesFromRomFs(romFs.Reader());
+    Require(rules.size() == 16U, "J_Kihon.sarc -> BG_tex/coin.ctpk must register exactly 16 coin rules");
+
+    std::unordered_set<uint64_t> seenHashes;
+    for (uint32_t fr = 0U; fr < 16U && fr < rules.size(); ++fr) {
+        const auto& r = rules[fr];
+        Require(r.AtlasWidth == 1024U && r.AtlasHeight == 1024U && r.AtlasFormat == 13U,
+                "coin sub-tile rule must target 1024x1024 ETC1A4 Pa0 atlas");
+        Require(r.CellX == 360U && r.CellY == 0U && r.CellW == 24U && r.CellH == 24U,
+                "coin sub-tile rule must target Pa0 cell (15,0) = (360,0,24,24)");
+        Require(r.PackSourceWidth == 32U && r.PackSourceHeight == 512U && r.PackSourceFormat == 13U &&
+                    r.PackSourceHash == 0x89F2E13743A47619ULL,
+                "coin sub-tile rule must point to 32x512 fmt=13 pack hash 89F2E13743A47619");
+        Require(r.PackSrcX == 0U && r.PackSrcY == fr * 24U && r.PackSrcW == 24U && r.PackSrcH == 24U,
+                "coin sub-tile rule PackSrc rect must align to upright frame y = fr * 24");
+        Require(r.RawTileHash != 0U && seenHashes.insert(r.RawTileHash).second,
+                "each of the 16 coin frames must produce a non-zero distinct FNV-1a tile hash");
+    }
+
+    // 2. End-to-end match in DynamicAtlasSubTileIndex + ComputeSubTileBlitPlan at 4x and 2x.
+    Fast::Deko3d::DynamicAtlasSubTileIndex index;
+    index.Build(rules);
+    Require(index.RuleCount() == 16U && index.HasRulesForAtlas(1024U, 1024U, 13U),
+            "DynamicAtlasSubTileIndex must index all 16 coin rules for 1024x1024 ETC1A4");
+
+    std::vector<uint8_t> atlas1024(1024U * 1024U, 0U);
+    std::vector<const Fast::Deko3d::DynamicAtlasSubTileReplacement*> matches;
+    for (uint32_t fr = 0U; fr < 16U; ++fr) {
+        // Copy frame fr's 3x3 8x8 ETC1A4 blocks from coin.ctpk into Pa0 (360, 0) = tile (45, 0).
+        for (uint32_t dy = 0U; dy < 3U; ++dy) {
+            const size_t srcOff = (static_cast<size_t>(fr * 3U + dy) * 4U) * 64U;
+            const size_t dstOff = (static_cast<size_t>(dy) * 128U + 45U) * 64U;
+            std::memcpy(atlas1024.data() + dstOff, coinRaw.data() + srcOff, 3U * 64U);
+        }
+        const std::array<Fast::Deko3d::DirtyAtlasRect, 1U> touched{{{358U, 0U, 28U, 26U}}};
+        index.MatchTouchedCells(1024U, 1024U, 13U, atlas1024, touched, matches);
+        Require(matches.size() == 1U && matches[0]->PackSrcY == fr * 24U,
+                "live 1024x1024 atlas cell (360,0) must match exact coin frame rule");
+
+        Fast::Deko3d::SubTileBlitPlan plan4x{};
+        Require(Fast::Deko3d::ComputeSubTileBlitPlan(*matches[0], 128U, 2048U, 4U, 4096U, 4096U, plan4x) &&
+                    plan4x.SrcRect == Fast::Deko3d::DirtyAtlasRect{0U, fr * 96U, 96U, 96U} &&
+                    plan4x.DstRect == Fast::Deko3d::DirtyAtlasRect{1440U, 0U, 96U, 96U} &&
+                    !plan4x.UseLinearFilter,
+                "4x docked coin blit must map 1:1 nearest from 128x2048 pack strip into 4096x4096 atlas");
+
+        Fast::Deko3d::SubTileBlitPlan plan2x{};
+        Require(Fast::Deko3d::ComputeSubTileBlitPlan(*matches[0], 128U, 2048U, 2U, 2048U, 2048U, plan2x) &&
+                    plan2x.SrcRect == Fast::Deko3d::DirtyAtlasRect{0U, fr * 96U, 96U, 96U} &&
+                    plan2x.DstRect == Fast::Deko3d::DirtyAtlasRect{720U, 0U, 48U, 48U} &&
+                    plan2x.UseLinearFilter,
+                "2x handheld coin blit must downscale linearly into 2048x2048 atlas");
+    }
+
+    // Untouched cell region must produce 0 matches.
+    const std::array<Fast::Deko3d::DirtyAtlasRect, 1U> untouched{{{0U, 0U, 64U, 64U}}};
+    index.MatchTouchedCells(1024U, 1024U, 13U, atlas1024, untouched, matches);
+    Require(matches.empty(), "untouched dirty rect must not match coin cell (360,0)");
+
+    // 3. BuildVirtualRomFsFiles hook must emit 0 virtual RomFS files (zero layered RomFS overhead).
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> virtualFiles;
+    hooks.BuildVirtualRomFsFiles(romFs.Reader(), virtualFiles);
+    Require(virtualFiles.empty(), "BuildNsmb2VirtualRomFsAndSubTileRules must not add virtual RomFS files");
+
+    // 4. Fallback archive (/Unit/J_Chika.sarc when J_Kihon.sarc is absent).
+    FakeRomFs fallbackRomFs;
+    fallbackRomFs.Add("/Unit/J_Chika.sarc", kihonSarc);
+    Require(BuildNsmb2CoinSubTileRulesFromRomFs(fallbackRomFs.Reader()).size() == 16U,
+            "fallback to /Unit/J_Chika.sarc must still produce 16 coin rules");
+
+    // 5. Graceful failure on missing RomFS, bad magic, wrong format/size, truncated payloads.
+    StarboardCtr::TitleRomFsReader emptyReader{};
+    Require(BuildNsmb2CoinSubTileRulesFromRomFs(emptyReader).empty(),
+            "null RomFS reader must gracefully return 0 rules");
+    FakeRomFs missingRomFs;
+    Require(BuildNsmb2CoinSubTileRulesFromRomFs(missingRomFs.Reader()).empty(),
+            "RomFS without Unit/J_*.sarc must gracefully return 0 rules");
+    const std::vector<uint8_t> badFmtCtpk = MakeSyntheticCoinCtpk(32U, 512U, 12U);
+    Require(BuildNsmb2CoinSubTileRulesFromCtpk(badFmtCtpk).empty(),
+            "non-ETC1A4 coin.ctpk must gracefully return 0 rules");
+    const std::vector<uint8_t> badDimCtpk = MakeSyntheticCoinCtpk(32U, 256U, 13U);
+    Require(BuildNsmb2CoinSubTileRulesFromCtpk(badDimCtpk).empty(),
+            "wrong-dimension coin.ctpk must gracefully return 0 rules");
+    std::vector<uint8_t> truncCtpk(coinCtpk.begin(), coinCtpk.begin() + 1024);
+    Require(BuildNsmb2CoinSubTileRulesFromCtpk(truncCtpk).empty(),
+            "truncated coin.ctpk must gracefully return 0 rules");
+    const std::vector<uint8_t> wrongEntrySarc = MakeSyntheticSarc("BG_tex/other.ctpk", coinCtpk);
+    Require(BuildNsmb2CoinSubTileRulesFromSarc(wrongEntrySarc).empty(),
+            "SARC missing BG_tex/coin.ctpk must gracefully return 0 rules");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -1279,6 +1521,7 @@ int main() {
     TestRuntimeTileCullHook();
     TestTitleLogoScaleHook();
     TestGraphicsDefaultsAndMigration();
+    TestDynamicAtlasCoinSubTileRules();
     TestStarCoinSlotsOverlayAndDecoders();
 
     if (gFailures != 0) {

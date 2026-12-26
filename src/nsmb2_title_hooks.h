@@ -997,6 +997,7 @@ inline void RegisterTitleHooks() noexcept {
 
     h.SelectProfile = &SelectProfile;
     h.InstallGraphicsDefaults = &Nsmb2InstallGraphicsDefaultsOutOfLine;
+    h.BuildVirtualRomFsFiles = &BuildNsmb2VirtualRomFsAndSubTileRules;
     h.EnableRightEyeSkip = false;
     h.EnableWidescreenFrustum = false;
     h.Native60Hz = true;
