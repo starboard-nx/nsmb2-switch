@@ -1668,7 +1668,7 @@ void TestOverlayModesAndRendering() {
         //    zero 0.27s delay, direct guest dispatch with zero timed button presses!).
         {
             // Geometry & optical vertical centering at both 1080p and 720p!
-            for (const auto [cw, ch] : std::array<std::pair<float, float>, 2>{{{1920.0F, 1080.0F}, {1280.0F, 720.0F}}}) {
+            for (const auto& [cw, ch] : std::array<std::pair<float, float>, 2>{{{1920.0F, 1080.0F}, {1280.0F, 720.0F}}}) {
                 const auto lay = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(cw, ch);
                 Require(lay.PauseCardRect.Valid(), "Unified Pause card rect must be valid");
                 const float cardCenterX = lay.PauseCardRect.X + lay.PauseCardRect.W * 0.5F;
