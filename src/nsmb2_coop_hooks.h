@@ -959,7 +959,7 @@ class Nsmb2CoopHooks {
         mStats.LastCameraSuspendReason = camOut.SuspendReason;
         if (camOut.ApplyWrite &&
             mDynamicCamera.WriteStageCameraDynamicRect(
-                mem, camIn.StageCameraAddr, camIn.ZoneMaxZoom, camOut)) {
+                mem, camIn.StageCameraAddr, camIn.ZoneMaxZoom, camIn.NativeZoom, camOut)) {
             ++mStats.DynamicCameraFrames;
         }
         return origPc;

@@ -668,6 +668,7 @@ class Nsmb2DynamicCoopCamera {
     bool WriteStageCameraDynamicRect(Memory& mem,
                                      uint32_t stageCam,
                                      float zoneMaxZoom,
+                                     float nativeZoom,
                                      const Nsmb2DynamicCameraOutput& out) noexcept {
         using Off = Nsmb2CoopOffsets;
         if (!out.ApplyWrite || stageCam < 0x00100000U || (stageCam & 3U) != 0U ||
@@ -710,6 +711,14 @@ class Nsmb2DynamicCoopCamera {
             out.PrevRect.IsFiniteAndValid() ? out.PrevRect : out.Rect;
         const float prevZoom = std::isfinite(out.PrevZoom) ? out.PrevZoom : out.Zoom;
 
+        const float baseHalfH =
+            0.5F * Tuning::kBaseViewHeight *
+            ((std::isfinite(nativeZoom) && nativeZoom > 0.1F) ? nativeZoom : 1.0F);
+        // Anchor DistantView parallax Y to the ground-referenced native half-height
+        // (equals cy at native zoom, and keeps midground hills grounded on the
+        // stage floor during dynamic zoom-out instead of lifting their bottom skirt).
+        const float dvY = out.Rect.Bottom + baseHalfH;
+
         const bool ok =
             writeFloat(stageCam + Off::kStageCamZoom, out.Zoom) &&
             writeFloat(stageCam + Off::kStageCamPrevZoom, prevZoom) &&
@@ -740,7 +749,9 @@ class Nsmb2DynamicCoopCamera {
             writeFloat(stageCam + Off::kStageCamPrevScreenRect + 0x00U, prev.Left) &&
             writeFloat(stageCam + Off::kStageCamPrevScreenRect + 0x04U, -prev.Top) &&
             writeFloat(stageCam + Off::kStageCamPrevScreenRect + 0x08U, prev.Right) &&
-            writeFloat(stageCam + Off::kStageCamPrevScreenRect + 0x0CU, -prev.Bottom);
+            writeFloat(stageCam + Off::kStageCamPrevScreenRect + 0x0CU, -prev.Bottom) &&
+            writeFloat(stageCam + Off::kStageCamDistantViewX, cx) &&
+            writeFloat(stageCam + Off::kStageCamDistantViewY, dvY);
 
         if (!ok) {
             return false;
@@ -811,6 +822,8 @@ class Nsmb2DynamicCoopCamera {
                 writeFloat(curCam + Off::kStageCamScreenRect + 0x04U, -t);
                 writeFloat(curCam + Off::kStageCamScreenRect + 0x08U, r);
                 writeFloat(curCam + Off::kStageCamScreenRect + 0x0CU, -b);
+                writeFloat(curCam + Off::kStageCamDistantViewX, 0.5F * (l + r));
+                writeFloat(curCam + Off::kStageCamDistantViewY, 0.5F * (b + t));
             }
         }
     }

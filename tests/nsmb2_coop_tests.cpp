@@ -2611,8 +2611,11 @@ void TestDynamicCoopCamera() {
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x00U) - dynL) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x04U) - (-dynT)) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x08U) - dynR) < 0.001F &&
-                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x0CU) - (-dynB)) < 0.001F,
-                "Guest StageCamera derived edges & mScreenRect must match dynamic zoomed rect on all 10 builds");
+                    std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x0CU) - (-dynB)) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDistantViewX) - 0.5F * (dynL + dynR)) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamDistantViewY) -
+                              (dynB + 0.5F * Tuning::kBaseViewHeight)) < 0.001F,
+                "Guest StageCamera derived edges, mScreenRect & DistantView pos must match dynamic zoomed rect on all 10 builds");
 
         // Verify FormatPerfMetrics includes cam_dyn=1, cam_zoom=, and cam_peak=
         char perfBuf[256]{};

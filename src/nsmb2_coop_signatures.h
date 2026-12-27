@@ -238,6 +238,8 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kStageCamDerivedBottom   = 0x88U; // float
     static constexpr uint32_t kStageCamScreenRect      = 0x8CU; // float[4] {L, -T, R, -B}
     static constexpr uint32_t kStageCamPrevScreenRect  = 0x9CU; // float[4] {L, -T, R, -B}
+    static constexpr uint32_t kStageCamDistantViewX    = 0xACU; // float DistantView parallax centerX
+    static constexpr uint32_t kStageCamDistantViewY    = 0xB0U; // float DistantView parallax centerY
     static constexpr uint32_t kStageCamZoneSettingsPtr = 0xC4U; // ZoneCameraSettings*
     static constexpr uint32_t kStageCamAutoScrollPtr   = 0xD0U; // AutoScrollCtrl*
     static constexpr uint32_t kStageCamOverrideOff     = 0xD8U; // embedded CameraOverride
