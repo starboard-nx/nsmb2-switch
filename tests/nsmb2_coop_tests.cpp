@@ -2440,10 +2440,11 @@ void TestDynamicCoopCamera() {
                 "Sustained horizontal run must add gentle damped midpoint-velocity look-ahead");
     }
 
-    // 4b. Zone-clamped spring-back R-Stick camera peek (Solo AND 2P Co-op!):
+    // 4b. NSMBUD-style automatic course camera: R-Stick deflection produces ZERO
+    //     manual camera pan in both Solo and 2P Co-op (while preserving 2P dynamic
+    //     framing AND 16:9 narrow-room horizontal centering!).
     {
-        // Solo R-Stick peek right/up -> clamps strictly inside 16:9 bounds -> springs back to 0!
-        Nsmb2DynamicCoopCamera camSoloPeek;
+        Nsmb2DynamicCoopCamera camSoloNoPeek;
         auto in = makeBaseInput();
         in.CoopCourseActive = false;
         in.CourseActive = true;
@@ -2451,68 +2452,37 @@ void TestDynamicCoopCamera() {
         in.NativeRect = {600.0F, 64.0F, 920.0F, 256.0F}; // center (760, 160)
         in.P1X = 760.0F;
         in.P1Y = 140.0F;
-
-        // Inside deadzone (0.20 <= 0.22): zero peek movement!
-        in.PeekStickX = 0.20F;
-        in.PeekStickY = 0.0F;
-        const auto dzOut = camSoloPeek.Step(in);
-        Require(!dzOut.ApplyWrite && std::fabs(dzOut.Rect.CenterX() - 760.0F) < 0.01F,
-                "R-Stick deflection inside 0.22 deadzone must produce zero camera peek");
-
-        // Full right + up peek -> smoothly shifts +64u X / +40u Y!
         in.PeekStickX = 1.0F;
-        in.PeekStickY = 0.0F;
-        Nsmb2DynamicCameraOutput peekOut{};
+        in.PeekStickY = 1.0F;
+        Nsmb2DynamicCameraOutput soloOut{};
         for (int f = 0; f < 40; ++f) {
-            peekOut = camSoloPeek.Step(in);
+            soloOut = camSoloNoPeek.Step(in);
         }
-        Require(peekOut.ApplyWrite && peekOut.Rect.CenterX() > 760.0F + 58.0F &&
-                    peekOut.Rect.CenterX() <= 760.0F + 64.5F &&
-                    std::fabs(peekOut.Zoom - 1.0F) < 0.001F,
-                "Solo full R-Stick right peek must smoothly shift camera +64u at native 1.0x zoom");
+        Require(!soloOut.ApplyWrite && std::fabs(soloOut.Rect.CenterX() - 760.0F) < 0.01F &&
+                    std::fabs(soloOut.Zoom - 1.0F) < 0.001F,
+                "Solo R-Stick deflection must produce ZERO manual course camera pan (NSMBUD-style)");
 
-        // Release R-Stick -> springs back smoothly to exact native rect!
-        in.PeekStickX = 0.0F;
-        for (int f = 0; f < 60; ++f) {
-            peekOut = camSoloPeek.Step(in);
-        }
-        Require(!peekOut.ApplyWrite && std::fabs(peekOut.Rect.CenterX() - 760.0F) < 0.5F,
-                "Releasing Solo R-Stick must smoothly spring back to native rect with zero residue");
+        // 16:9 narrow room horizontal centering MUST still stay intact in Solo!
+        in.EffectiveBounds = {0.0F, 0.0F, 320.0F, 240.0F};
+        in.NativeRect = {20.0F, 0.0F, 340.0F, 192.0F}; // off-center 180 vs room center 160
+        const auto narrowOut = camSoloNoPeek.Step(in);
+        Require(narrowOut.ApplyWrite && std::fabs(narrowOut.Rect.CenterX() - 160.0F) < 0.01F,
+                "16:9 narrow-room centering must stay active even with R-Stick pan removed");
 
-        // Autoscroller / Boss / Wipe / Event must auto-yield R-Stick peek immediately!
-        in.PeekStickX = 1.0F;
-        in.AutoScrollActive = true;
-        const auto autoYield = camSoloPeek.Step(in);
-        Require(!autoYield.ApplyWrite && autoYield.SuspendReason == Suspend::AutoScroller,
-                "Solo R-Stick peek must auto-yield during autoscrollers");
-
-        // Left wall 16:9 zone clamp: peeking hard left near left edge must NEVER expose OOB void!
-        in.AutoScrollActive = false;
-        in.NativeRect = {10.0F, 0.0F, 330.0F, 192.0F};
-        in.P1X = 140.0F;
-        in.PeekStickX = -1.0F;
-        for (int f = 0; f < 40; ++f) {
-            peekOut = camSoloPeek.Step(in);
-        }
-        const float wideHalf = 0.5F * Tuning::kWidescreenViewWidth;
-        Require((peekOut.Rect.CenterX() - wideHalf) >= -0.02F,
-                "Solo R-Stick peek near left zone wall must strictly clamp 16:9 visible edge >= EffectiveBounds.Left");
-
-        // 2P Co-op R-Stick peek + leader-safe guard!
-        Nsmb2DynamicCoopCamera camCoopPeek;
+        // 2P Co-op dynamic camera frames both players smoothly with ZERO R-Stick pan!
+        Nsmb2DynamicCoopCamera camCoopNoPeek;
         in = makeBaseInput();
         in.P1X = 760.0F;
         in.P2X = 780.0F;
         in.NativeRect = {600.0F, 64.0F, 920.0F, 256.0F};
         in.PeekStickX = 1.0F;
-        in.PeekStickY = 0.6F;
+        in.PeekStickY = 0.8F;
+        Nsmb2DynamicCameraOutput coopOut{};
         for (int f = 0; f < 50; ++f) {
-            peekOut = camCoopPeek.Step(in);
+            coopOut = camCoopNoPeek.Step(in);
         }
-        Require(peekOut.Active && peekOut.ApplyWrite &&
-                    peekOut.Rect.CenterX() > 770.0F + 50.0F &&
-                    in.P1X >= peekOut.Rect.Left + Tuning::kLeaderHorizEdgeGuard - 2.0F,
-                "2P Co-op R-Stick peek must shift camera smoothly while keeping leader safely framed");
+        Require(coopOut.Active && std::fabs(coopOut.Rect.CenterX() - 770.0F) < 4.0F,
+                "2P Co-op R-Stick deflection must NOT manually pan away from player midpoint");
     }
 
     // 5. Leader-safe edge guard when separation exceeds max zoomed view (graceful bubble rescue!).
@@ -2845,6 +2815,290 @@ void TestDynamicCoopCamera() {
     }
 }
 
+void TestGameplayQolToggles() {
+    using namespace nsmb2_coop;
+    using Off = Nsmb2CoopOffsets;
+
+    const auto& eurBuild = kNsmb2KnownBuilds[0];
+    const auto* coopBuild = FindNsmb2CoopBuild(Nsmb2BuildRegion::Europe);
+    const auto* uiAddrs = FindNsmb2UiAddresses(Nsmb2BuildRegion::Europe);
+    Require(coopBuild != nullptr && uiAddrs != nullptr, "EUR tables required for QoL test");
+    const auto& a = coopBuild->Addresses;
+
+    const auto encodeArmBl = [](uint32_t pc, uint32_t target) -> uint32_t {
+        const int32_t delta = static_cast<int32_t>(target - (pc + 8U)) >> 2;
+        return 0xEB000000U | (static_cast<uint32_t>(delta) & 0x00FFFFFFU);
+    };
+
+    // Synthetic guest RAM image with verified EUR signature, MapPauseMgr vtable +
+    // exact ARM32 State_MainMenu::begin/exec + State_Saving::exec BL chain + SaveMgr.
+    FakeGuestMemory mem;
+    mem.WritableDataStart = coopBuild->Segments.DataAddress;
+    PopulateCoopBuildSignatures(mem, *coopBuild);
+    mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
+
+    constexpr uint32_t kGameInfo = 0x14020000U;
+    constexpr uint32_t kScCourse = 0x14020800U;
+    constexpr uint32_t kAreaTask = 0x14021000U;
+    constexpr uint32_t kCwObj = 0x14022000U;
+    constexpr uint32_t kGameData = 0x14023000U;
+    constexpr uint32_t kSaveMgr = 0x14024000U;
+    constexpr uint32_t kWmMgr = 0x14025000U;
+    constexpr uint32_t kMapPauseMgr = 0x14026000U;
+    constexpr uint32_t kWipeTop = 0x14027000U;
+    // Place synthetic MapPauseMgr vtable inside EUR immutable .rodata range!
+    const uint32_t kMapPauseVtable = eurBuild.Segments.RodataAddress + 0x1000U;
+    const uint32_t kMainBeginPc = eurBuild.Segments.TextAddress + 0x20000U;
+    const uint32_t kMainExecPc = eurBuild.Segments.TextAddress + 0x20200U;
+    const uint32_t kSavingExecPc = eurBuild.Segments.TextAddress + 0x20400U;
+    const uint32_t kPrepareSavePc = eurBuild.Segments.TextAddress + 0x21000U;
+    const uint32_t kCopySavePc = eurBuild.Segments.TextAddress + 0x21200U;
+    const uint32_t kStartSavePc = eurBuild.Segments.TextAddress + 0x21400U;
+
+    mem.PutU32(a.GameInfoPtr, kGameInfo);
+    mem.PutU32(a.ScCoursePtr, kScCourse);
+    mem.PutU32(a.AreaTaskPtr, kAreaTask);
+    mem.PutU32(a.CommonWindowAPtr, kCwObj);
+    mem.PutU32(a.WorldMapMgrPtr, kWmMgr);
+    mem.PutU32(a.WipeMgrTopPtr, kWipeTop);
+    mem.PutU32(uiAddrs->GameDataInstance, kGameData);
+    mem.PutU32(uiAddrs->SaveMgrInstance, kSaveMgr);
+    mem.PutU32(uiAddrs->MapPauseMgrInstance, kMapPauseMgr);
+    mem.PutU32(kMapPauseMgr, kMapPauseVtable);
+
+    // Populate MapPauseMgr vtable slots & verified ARM32 opcodes.
+    mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff, kMainBeginPc);
+    mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff, kMainExecPc);
+    mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff, kSavingExecPc);
+
+    mem.PutU32(kMainBeginPc + 0x00U, 0xE92D4FF0U);
+    mem.PutU32(kMainBeginPc + 0x18U, 0xE5C0702CU);
+    mem.PutU32(kMainExecPc + 0x00U, 0xE92D4070U);
+    mem.PutU32(kMainExecPc + 0x1CU, 0xE3500006U);
+    mem.PutU32(kMainExecPc + 0x24U, 0xE3500008U);
+    mem.PutU32(kMainExecPc + 0x2CU, 0xE350000AU);
+    mem.MapRange(kSavingExecPc, 0x100U, 0U);
+
+    const uint32_t seqPc = kSavingExecPc + 0x4CU;
+    mem.PutU32(seqPc + 0x00U, encodeArmBl(seqPc + 0x00U, kPrepareSavePc));
+    mem.PutU32(seqPc + 0x04U, 0xE5960000U);
+    mem.PutU32(seqPc + 0x08U, 0xE3A02000U);
+    mem.PutU32(seqPc + 0x0CU, 0xE2800A01U);
+    mem.PutU32(seqPc + 0x10U, 0xE5D01052U);
+    mem.PutU32(seqPc + 0x14U, 0xE5950000U);
+    mem.PutU32(seqPc + 0x18U, encodeArmBl(seqPc + 0x18U, kCopySavePc));
+    mem.PutU32(seqPc + 0x1CU, 0xE5950000U);
+    mem.PutU32(seqPc + 0x20U, encodeArmBl(seqPc + 0x20U, kStartSavePc));
+
+    mem.PutU32(kStartSavePc + 0x00U, 0xE92D4010U);
+    mem.PutU32(kStartSavePc + 0x0CU, 0xE5C40158U);
+    mem.PutU32(kStartSavePc + 0x10U, 0xE5D40160U);
+
+    // 1. Always allow Return to Map (Solo uncleared course, skips Coin Rush & Toad House):
+    {
+        Nsmb2CoopHooks qol;
+        qol.SetEnabled(false); // Solo mode!
+        qol.SetAlwaysReturnToMapEnabled(true);
+        Require(qol.Update(mem) && qol.GetStats().CoursePausePatched,
+                "AlwaysReturnToMap must patch CoursePauseMainBegin even in 1P Solo mode");
+        Require(mem.GetU32(a.CoursePauseMainBeginSlot) == kCoopCoursePauseMainBeginPc,
+                "CoursePauseMainBeginSlot must point to kCoopCoursePauseMainBeginPc");
+
+        uint32_t regs[16]{};
+        regs[0] = 0x14033000U;
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x0036A000U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+
+        // Main Game normal stage (ScCourse mode=0, ToadHouse=0) -> unlocks Return to Map!
+        mem.PutU8(kScCourse + Off::kScCourseGameMode, 0U);
+        mem.PutU8(kAreaTask + Off::kAreaTaskToadHouseFlag, 0U);
+        Require(qol.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                    nextPc == a.CoursePauseMainBeginOrigPc &&
+                    regs[14] == kCoopCoursePauseMainBeginPostPc,
+                "1P AlwaysReturnToMap must chain CoursePauseMainBeginOrigPc");
+        Require(qol.ExecuteHook(kCoopCoursePauseMainBeginPostPc, st, mem, &nextPc) &&
+                    nextPc == a.CommonWindowSetBtnDisabledPc &&
+                    regs[0] == kCwObj && regs[1] == Off::kCommonWindowBtnReturnToMap && regs[2] == 0U,
+                "1P AlwaysReturnToMap post-hook must enable CommonWindowA Return to Map (btn 8)");
+        Require(qol.ExecuteHook(kCoopCoursePauseMainBeginDonePc, st, mem, &nextPc) &&
+                    nextPc == 0x0036A000U && qol.GetStats().CoopReturnToMapEnabled == 1U,
+                "1P AlwaysReturnToMap done-hook must return cleanly to caller LR");
+
+        // Toad's House (ToadHouse=1) & Coin Rush (ScCourse mode=1) remain untouched!
+        mem.PutU8(kAreaTask + Off::kAreaTaskToadHouseFlag, 1U);
+        regs[14] = 0x0036A000U;
+        Require(qol.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                    nextPc == a.CoursePauseMainBeginOrigPc && regs[14] == 0x0036A000U,
+                "AlwaysReturnToMap must preserve Toad House lock");
+        mem.PutU8(kAreaTask + Off::kAreaTaskToadHouseFlag, 0U);
+        mem.PutU8(kScCourse + Off::kScCourseGameMode, 1U);
+        Require(qol.ExecuteHook(kCoopCoursePauseMainBeginPc, st, mem, &nextPc) &&
+                    nextPc == a.CoursePauseMainBeginOrigPc && regs[14] == 0x0036A000U,
+                "AlwaysReturnToMap must not intercept Coin Rush");
+
+        // Disabling restores original CoursePauseMainBeginSlot!
+        qol.SetAlwaysReturnToMapEnabled(false);
+        Require(qol.Update(mem) && !qol.GetStats().CoursePausePatched &&
+                    mem.GetU32(a.CoursePauseMainBeginSlot) == a.CoursePauseMainBeginOrigPc,
+                "Disabling AlwaysReturnToMap must restore original CoursePauseMainBegin slot");
+    }
+
+    // 2. Always allow Save on World Map (dynamic ARM32 resolution, scoped spoof, exact restore!):
+    {
+        Nsmb2CoopHooks qol;
+        qol.SetEnabled(false);
+        qol.SetAlwaysSaveOnMapEnabled(true);
+        Require(qol.Update(mem) && qol.GetStats().MapPauseQolResolved &&
+                    qol.GetStats().MapPauseSavePatched,
+                "AlwaysSaveOnMap must resolve MapPauseMgr vtable + patch State_MainMenu begin/exec");
+        Require(mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff) == kQolMapPauseMainBeginPc &&
+                    mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff) == kQolMapPauseMainExecPc,
+                "MapPauseMgr vtable slots +0x3C and +0x40 must point to QoL save-unlock hooks");
+
+        // Pre-Bowser file: [GameData + 0x31A] = 0x12 ((0x12 & 0x0D) == 0, unrelated bits preserved!).
+        mem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0x12U);
+        uint32_t regs[16]{};
+        regs[0] = kMapPauseMgr;
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x00370000U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+
+        // Pre-hook sets bit 0 temporarily (0x12 -> 0x13) while calling kMainBeginPc.
+        Require(qol.ExecuteHook(kQolMapPauseMainBeginPc, st, mem, &nextPc) &&
+                    nextPc == kMainBeginPc && regs[14] == kQolMapPauseMainBeginPostPc,
+                "AlwaysSaveOnMap pre-hook must chain original State_MainMenu::begin");
+        uint8_t midByte = 0U;
+        Require(mem.Read8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, &midByte) &&
+                    midByte == 0x13U,
+                "During State_MainMenu::begin, [GameData+0x31A] bit 0 must be temporarily set");
+
+        // Post-hook IMMEDIATELY restores exact original byte 0x12 (zero progression corruption!).
+        Require(qol.ExecuteHook(kQolMapPauseMainBeginPostPc, st, mem, &nextPc) &&
+                    nextPc == 0x00370000U,
+                "AlwaysSaveOnMap post-hook must return to caller LR");
+        uint8_t restoredByte = 0U;
+        Require(mem.Read8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, &restoredByte) &&
+                    restoredByte == 0x12U && qol.GetStats().MapSaveUnlockedCalls == 1U,
+                "AlwaysSaveOnMap post-hook must restore exact pre-spoof byte (0x12) before State_Saving");
+
+        // Already Bowser-cleared file (bit 0 == 1) passes straight through untouched!
+        mem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0x01U);
+        regs[14] = 0x00370004U;
+        Require(qol.ExecuteHook(kQolMapPauseMainExecPc, st, mem, &nextPc) &&
+                    nextPc == kMainExecPc && regs[14] == 0x00370004U,
+                "Bowser-cleared save (bit 0 == 1) must bypass spoof untouched");
+
+        // Disabling restores MapPauseMgr vtable slots cleanly!
+        qol.SetAlwaysSaveOnMapEnabled(false);
+        Require(qol.Update(mem) && !qol.GetStats().MapPauseSavePatched &&
+                    mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff) == kMainBeginPc &&
+                    mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff) == kMainExecPc,
+                "Disabling AlwaysSaveOnMap must restore original MapPauseMgr vtable slots");
+
+        // Fail-closed test: tampered opcode in State_Saving::exec must refuse to resolve/patch!
+        FakeGuestMemory badMem = mem;
+        badMem.PutU32(seqPc + 0x04U, 0xE1A00000U); // tamper ldr r0, [r6]
+        Nsmb2CoopHooks badQol;
+        badQol.SetAlwaysSaveOnMapEnabled(true);
+        (void)badQol.Update(badMem);
+        Require(!badQol.GetStats().MapPauseQolResolved && !badQol.GetStats().MapPauseSavePatched &&
+                    badMem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff) == kMainBeginPc,
+                "AlwaysSaveOnMap must fail closed without patching if ARM32 opcodes do not match");
+    }
+
+    // 3. Autosave after every level (Main Game Course clear -> CourseSelect Idle -> 3-call save chain):
+    {
+        Nsmb2CoopHooks qol;
+        qol.SetEnabled(false);
+        qol.SetAutosaveAfterLevelEnabled(true);
+        Require(qol.Update(mem) && qol.GetStats().WipeMgrPatched,
+                "AutosaveAfterLevel runs cleanly on WipeMgr::calc in 1P Solo");
+
+        uint32_t regs[16]{};
+        regs[0] = kWipeTop;
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x00112230U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+
+        // Enter Main Game Course (mode == 0).
+        mem.PutU8(kGameInfo + Off::kGameInfoMode, 0U);
+        mem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataActiveSaveSlotOff, 1U); // File 2 (slot 1)
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc,
+                "WipeMgr hook while in Course must branch cleanly to OrigPc");
+
+        // Exit Course with result == 1 (failed / died) -> must NOT autosave!
+        mem.PutU32(kGameData + Nsmb2UiOffsets::kGameDataCourseResultOff, 1U);
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 0U);
+        mem.PutU32(kWmMgr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 0U,
+                "Failed/exited course (result == 1) must NEVER trigger autosave");
+
+        // Re-enter Main Game Course, then CLEAR it (result == 2)!
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        (void)qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc);
+
+        // Return to CourseSelect while World Map event is still animating (e.g. path unlock event 12):
+        // must wait cleanly until event == 39 (Idle)!
+        mem.PutU32(kGameData + Nsmb2UiOffsets::kGameDataCourseResultOff,
+                   Nsmb2UiOffsets::kGameDataCourseResultCleared);
+        mem.PutU32(kWmMgr + Off::kWorldMapMgrCurrentEvent, 12U);
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 0U);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 0U,
+                "Autosave must wait while World Map path-unlock event is active");
+
+        // World Map settles to Event 39 (Idle) -> triggers exact 3-call permanent save chain!
+        mem.PutU32(kWmMgr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == kPrepareSavePc && regs[0] == kGameData &&
+                    regs[14] == kQolAutosaveCopyPc,
+                "Autosave step 1 must call prepareSave(gameData)");
+        Require(qol.ExecuteHook(kQolAutosaveCopyPc, st, mem, &nextPc) &&
+                    nextPc == kCopySavePc && regs[0] == kSaveMgr && regs[1] == 1U && regs[2] == 0U &&
+                    regs[14] == kQolAutosaveStartPc,
+                "Autosave step 2 must call copyToSaveBuffer(saveMgr, activeSlot=1, isQuickSave=0)");
+        Require(qol.ExecuteHook(kQolAutosaveStartPc, st, mem, &nextPc) &&
+                    nextPc == kStartSavePc && regs[0] == kSaveMgr &&
+                    regs[14] == kQolAutosaveDonePc,
+                "Autosave step 3 must call startSave(saveMgr)");
+        Require(qol.ExecuteHook(kQolAutosaveDonePc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && regs[0] == kWipeTop &&
+                    qol.GetStats().AutosavesTriggered == 1U,
+                "Autosave completion must restore r0=WipeMgr::sTop, resume WipeMgr::calc, and increment AutosavesTriggered");
+
+        // Next idle frame on World Map must NOT save a second time!
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 1U,
+                "Autosave must fire exactly once per cleared course");
+
+        // Tower/Castle clear where native SaveMgr::busy != 0 ran during World Map entry -> skip duplicate!
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        (void)qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 1U); // native save running!
+        (void)qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc);
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 0U); // native save finished!
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 1U,
+                "Autosave must skip duplicate save when native Tower/Castle save already ran");
+    }
+}
+
 int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
@@ -2852,6 +3106,7 @@ int main() {
     TestAllTenBuildsCoopHooksEndToEnd();
     TestCoopUxFixesReserveReturnToMapAndP2Pause();
     TestDynamicCoopCamera();
+    TestGameplayQolToggles();
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
 

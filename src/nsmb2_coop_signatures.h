@@ -59,6 +59,16 @@ inline constexpr uint32_t kCoopCoursePauseMainBeginPostPc = 0xFFFF0274U;
 inline constexpr uint32_t kCoopCoursePauseMainBeginDonePc = 0xFFFF0278U;
 inline constexpr uint32_t kCoopCamCourseExecPc            = 0xFFFF027CU;
 inline constexpr uint32_t kCoopCamPlayerExecPc            = 0xFFFF0280U;
+// Synthetic PCs for optional NSMB2 Gameplay QoL hooks (Always allow Save on
+// World Map & silent Autosave after every level; dynamically verified against
+// live MapPauseMgr vtable + ARM32 opcodes across all 10 worldwide builds).
+inline constexpr uint32_t kQolMapPauseMainBeginPc         = 0xFFFF0284U;
+inline constexpr uint32_t kQolMapPauseMainBeginPostPc     = 0xFFFF0288U;
+inline constexpr uint32_t kQolMapPauseMainExecPc          = 0xFFFF028CU;
+inline constexpr uint32_t kQolMapPauseMainExecPostPc      = 0xFFFF0290U;
+inline constexpr uint32_t kQolAutosaveCopyPc              = 0xFFFF0294U;
+inline constexpr uint32_t kQolAutosaveStartPc             = 0xFFFF0298U;
+inline constexpr uint32_t kQolAutosaveDonePc              = 0xFFFF029CU;
 
 // NSMB2 Scene IDs (stored as uint16_t at SceneMgr::sState + 0x0A; verified
 // identical across all 10 worldwide ActorProfileId tables).

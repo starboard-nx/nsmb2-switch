@@ -389,6 +389,21 @@ inline constexpr int32_t kCommonWindowBtnIdQuit = 10;
 // Verified 0x00497728 (GameData::isBowserCleared): [GameData + 0x31A] & 0x0D != 0 unlocks Save vs Quick Save.
 inline constexpr uint32_t kGameDataBowserClearFlags = 0x031AU;
 inline constexpr uint8_t kGameDataBowserClearMask = 0x0DU;
+// Verified EUR 0x003CDD88..0x003CDE68 & 0x002B42C4: [GameData + 0x10] holds the
+// last course outcome (0=none, 1=failed/exited, 2=cleared, 3=special/gameover).
+inline constexpr uint32_t kGameDataCourseResultOff = 0x0010U;
+inline constexpr uint32_t kGameDataCourseResultCleared = 2U;
+// Verified EUR MapPauseMgr::State_Saving::exec (0x0037EB4C): [GameData + 0x1052]
+// holds the active save file slot (0..2), and [SaveMgr + 0x160] is nonzero while busy.
+inline constexpr uint32_t kGameDataActiveSaveSlotOff = 0x1052U;
+inline constexpr uint32_t kSaveMgrBusyOff = 0x0160U;
+// Verified EUR MapPauseMgr vtable (0x005BF6B0):
+//   +0x3C = State_MainMenu::begin (0x0037ECC8)
+//   +0x40 = State_MainMenu::exec  (0x0037EA00)
+//   +0x88 = State_Saving::exec    (0x0037EAF4 -> prepareSave / copyToSaveBuffer / startSave)
+inline constexpr uint32_t kMapPauseVtableMainBeginOff = 0x3CU;
+inline constexpr uint32_t kMapPauseVtableMainExecOff = 0x40U;
+inline constexpr uint32_t kMapPauseVtableSavingExecOff = 0x88U;
 
 // CourseSelect_00 offsets (verified at 0x00360878..0x00360908):
 //   +0x01E0: 88-entry nw::lyt::Pane* array; [pane + 0xB7] & 1 = IsVisible.
@@ -521,12 +536,16 @@ inline constexpr uint16_t kPMeterMaxFlyTimer = 240U;
 
 struct Nsmb2PMeterState {
     bool Visible = false;
+    bool Active = false;  // True when charging (Charge > 0), full P-speed (Flashing), or Flying
     bool Flashing = false;
     bool Flying = false;
     uint8_t LitBars = 0U; // 0..7 (0..6 chevrons; 7 = full P-Wing lit)
+    uint16_t Charge = 0U; // Raw P-speed charge counter (0..126 Leaf, 0..42 White Tanooki)
 };
 
 // Exact Nintendo PlayScenePMeterTop_00 calculation (verified EUR 0x0037C980..0x0037CAA8).
+// Active gates auto-hide in the bottom-corner HUD so idle Super Leaf / Tanooki (Charge == 0,
+// not flying or flashing) never clutters the corner while charging/full/flying renders cleanly.
 [[nodiscard]] constexpr Nsmb2PMeterState ComputeNsmb2PMeterState(
     uint8_t powerup, uint16_t charge, uint16_t flyTimer) noexcept {
     Nsmb2PMeterState st{};
@@ -535,6 +554,7 @@ struct Nsmb2PMeterState {
         return st;
     }
     st.Visible = true;
+    st.Charge = charge;
     const uint32_t maxCharge = (powerup == Nsmb2UiOffsets::kPlayerPowerupWhiteTanooki)
         ? static_cast<uint32_t>(Nsmb2UiOffsets::kPMeterMaxChargeTanooki)
         : static_cast<uint32_t>(Nsmb2UiOffsets::kPMeterMaxChargeLeaf);
@@ -554,6 +574,7 @@ struct Nsmb2PMeterState {
         const uint32_t bars = (static_cast<uint32_t>(charge) * 7U) / maxCharge;
         st.LitBars = static_cast<uint8_t>(bars > 6U ? 6U : bars);
     }
+    st.Active = (charge > 0U) || (st.LitBars > 0U) || st.Flashing || st.Flying;
     return st;
 }
 

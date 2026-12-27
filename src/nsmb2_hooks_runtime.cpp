@@ -361,31 +361,6 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
 #endif
 }
 
-void ReadNsmb2P1RightStick(void*, float* outX, float* outY) noexcept {
-    float rx = 0.0F;
-    float ry = 0.0F;
-    if (!HostUiHoldingInput().load(std::memory_order_acquire)) {
-#if defined(__SWITCH__)
-        Sm3dlNativeGame::SwitchNpadStyleKind style = Sm3dlNativeGame::SwitchNpadStyleKind::None;
-        uint64_t buttons = 0U;
-        int32_t lx = 0, ly = 0, rRawX = 0, rRawY = 0;
-        if (ReadSwitchNpadRaw(HidNpadIdType_No1, style, buttons, lx, ly, rRawX, rRawY) &&
-            !Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style)) {
-            rx = std::clamp(static_cast<float>(rRawX) / 32767.0F, -1.0F, 1.0F);
-            ry = std::clamp(static_cast<float>(rRawY) / 32767.0F, -1.0F, 1.0F);
-        } else if (IsSwitchHandheldConnected()) {
-            HidNpadHandheldState st{};
-            if (hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &st, 1U) > 0U) {
-                rx = std::clamp(static_cast<float>(st.analog_stick_r.x) / 32767.0F, -1.0F, 1.0F);
-                ry = std::clamp(static_cast<float>(st.analog_stick_r.y) / 32767.0F, -1.0F, 1.0F);
-            }
-        }
-#endif
-    }
-    if (outX != nullptr) *outX = rx;
-    if (outY != nullptr) *outY = ry;
-}
-
 Nsmb2CoopHooks& CoopHooks() noexcept;
 
 [[nodiscard]] StarboardCtr::CoopPortInput ReadNsmb2Port1Input(void*) noexcept {
@@ -454,7 +429,6 @@ Nsmb2CoopHooks& CoopHooks() noexcept {
         hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
         hooks.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
         hooks.SetP1DpadUpSource(&ReadNsmb2P1DpadUpHeld, nullptr);
-        hooks.SetP1RightStickSource(&ReadNsmb2P1RightStick, nullptr);
         hooks.SetSoloCameraEnabled(true);
         hooks.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
         hooks.SetWorldMapOverlayPauseSource(&ReadNsmb2WorldMapOverlayPause, nullptr);
@@ -554,6 +528,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
 
     const bool desiredCoop = CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive);
     NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
+    NsmbudOverlay().SetAlwaysSaveOnMapForDisplay(CoopHooks().AlwaysSaveOnMapEnabled());
 
     // Pure live pass-through of P2 D-pad/Stick/A/B/+ into the 4-option World Map
     // Pause overlay so P2 can navigate, confirm, cancel, and close Pause cleanly.
@@ -918,8 +893,20 @@ StarboardCtr::TitleSettingsProvider MakeNsmb2SettingsProvider() noexcept {
     return provider;
 }
 
+void OnNsmb2CheatChanged(std::string_view key, int valueIndex) noexcept {
+    if (key == "always_return_to_map") {
+        CoopHooks().SetAlwaysReturnToMapEnabled(valueIndex == 1);
+    } else if (key == "always_save_on_map") {
+        CoopHooks().SetAlwaysSaveOnMapEnabled(valueIndex == 1);
+    } else if (key == "autosave_after_level") {
+        CoopHooks().SetAutosaveAfterLevelEnabled(valueIndex == 1);
+    }
+}
+
 StarboardCtr::TitleCheatsProvider MakeNsmb2CheatsProvider() noexcept {
     StarboardCtr::TitleCheatsProvider provider{};
+    provider.Rows = kNsmb2CheatRows;
+    provider.OnSettingChanged = &OnNsmb2CheatChanged;
     provider.ShouldUpdate = &Nsmb2CheatsShouldUpdate;
     provider.Update = &Nsmb2CheatsUpdate;
     provider.ResetIdleState = &Nsmb2CheatsResetIdleState;

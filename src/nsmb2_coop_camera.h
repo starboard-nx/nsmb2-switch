@@ -396,28 +396,12 @@ class Nsmb2DynamicCoopCamera {
             hardSuspend = Nsmb2DynamicCameraSuspendReason::EventOrCutscene;
         }
 
-        // Update spring-back Right-Stick camera peek state (auto-yields on hardSuspend).
-        if (in.ScreenWipeActive) {
-            mPeekX = 0.0F;
-            mPeekY = 0.0F;
-        } else {
-            float targetPeekX = 0.0F;
-            float targetPeekY = 0.0F;
-            if (hardSuspend == Nsmb2DynamicCameraSuspendReason::None) {
-                ComputePeekTarget(in.PeekStickX, in.PeekStickY, targetPeekX, targetPeekY);
-            }
-            const bool pushing = (std::fabs(targetPeekX) > 0.001F || std::fabs(targetPeekY) > 0.001F);
-            const float peekAlpha = pushing ? Tuning::kPeekPushAlpha : Tuning::kPeekReturnAlpha;
-            mPeekX += (targetPeekX - mPeekX) * peekAlpha;
-            mPeekY += (targetPeekY - mPeekY) * peekAlpha;
-            if (!pushing && std::fabs(mPeekX) < 0.05F && std::fabs(mPeekY) < 0.05F) {
-                mPeekX = 0.0F;
-                mPeekY = 0.0F;
-            }
-        }
-        const bool peekActive =
-            (std::fabs(mPeekX) > Tuning::kPeekActiveEpsilon ||
-             std::fabs(mPeekY) > Tuning::kPeekActiveEpsilon);
+        // Right-Stick course camera panning is disabled (matching NSMBUD's
+        // automatic course camera framing; keeps 2P dynamic midpoint/zoom and
+        // 16:9 narrow-room horizontal centering untouched).
+        mPeekX = 0.0F;
+        mPeekY = 0.0F;
+        const bool peekActive = false;
 
         // Classify whether 2P dynamic midpoint/zoom is active or yielding to native.
         Nsmb2DynamicCameraSuspendReason suspend = hardSuspend;

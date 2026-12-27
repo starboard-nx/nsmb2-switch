@@ -122,29 +122,35 @@ class Nsmb2NsmbudOverlay {
     static constexpr std::array<float, 3> kSlot2PLowerCentersX = {110.0F, 160.0F, 210.0F};
     static constexpr float kSlotLowerDiameter = 40.0F;
 
-    // Bigger & tighter Top-Left Row 2 Star Coins synced 1:1 with LowerHudRegions 5, 6, 7!
-    // Scale 0.56 -> 22.4u diameter (101px at 1080p), 23.6u pitch (1.2u = 5.4px snug gap!).
-    static constexpr std::array<float, 3> kStarCoinTargetCentersX = {23.2F, 46.8F, 70.4F};
-    static constexpr float kStarCoinTargetCenterY = 40.5F;
-    static constexpr float kStarCoinScale = 0.56F;
+    // Larger Top-Left Row 2 Star Coins synced 1:1 with LowerHudRegions 3, 4, 5!
+    // Scale 0.64 (+14.3%) -> 25.6u diameter, 27.0u pitch (1.4u crisp gap, left edge 10.0u!).
+    static constexpr std::array<float, 3> kStarCoinTargetCentersX = {22.8F, 49.8F, 76.8F};
+    static constexpr float kStarCoinTargetCenterY = 44.5F;
+    static constexpr float kStarCoinScale = 0.64F;
 
-    // Top-Center NSMBUD Reserve Item & P-Meter Cluster (WideSide = 0.0F centered,
-    // X = 154..226: clear of Top-Left Lives/StarCoins/Coins 12..94, Top-Right
-    // Score/Timer 245..388, Toad's House door, and Bottom-Left FPS pill!).
-    //   1P Solo:   medallion at (200.0, 22.0), diam = 30.0u + D-Pad Up cross at (210.5, 32.5)
-    //              P-Meter directly below at X=[166..234], Y=[41..54]
-    //   2P Co-op:  P1 (Mario) at (170.0, 22.0), diam = 28.0u + mini M + D-Pad Up cross
-    //              P2 (Luigi) at (208.0, 22.0), diam = 28.0u + mini L + D-Pad Up cross
-    //              P-Meters stacked at Y=[40..52] / Y=[54..66] (collapsing to top row if P2-only).
-    static constexpr float kReserveTargetX = 200.0F;
-    static constexpr float kReserveTargetY = 22.0F;
+    // Bottom-Corner NSMBUD Reserve Item & Slim Borderless Auto-Hide P-Meter:
+    // Keeps top-center 100% open for jumps and overhead ? blocks, and sits at
+    // cy = 198.0u (y = 183..213u) cleanly above bottom-left FPS & bottom-right
+    // Clock pills (which start at y >= 229u)!
+    //   1P Solo:  Bottom-left safe corner (cx = 24.0u, cy = 198.0u, diam = 30.0u)
+    //             with compact Switch D-Pad Up cross badge (r = 4.4u) & borderless
+    //             auto-hide P-Meter directly to its right ([44..106, 192.25..203.75]).
+    //   2P Co-op: Symmetrical P1 bottom-left (cx = 24.0u) + P2 bottom-right
+    //             (cx = canvasW - 24.0u), diam = 28.0u, compact D-Pad Up badge
+    //             (r = 4.2u), and mirrored borderless auto-hide P-Meters extending inward.
+    static constexpr float kReserveTargetX = 24.0F;
+    static constexpr float kReserveTargetY = 198.0F;
     static constexpr float kReserveRingDiameterUpper = 30.0F;
-    static constexpr float kReserveDpadBadgeX = 210.5F;
-    static constexpr float kReserveDpadBadgeY = 32.5F;
-    static constexpr float kReserve2PP1TargetX = 170.0F;
-    static constexpr float kReserve2PP2TargetX = 208.0F;
-    static constexpr float kReserve2PTargetY = 22.0F;
+    static constexpr float kReserveDpadBadgeRadius1P = 4.4F;
+    static constexpr float kReserveDpadBadgeRadius2P = 4.2F;
+    static constexpr float kReserveDpadBadgeX = 34.8F;
+    static constexpr float kReserveDpadBadgeY = 208.8F;
+    static constexpr float kReserve2PCornerMarginX = 24.0F;
+    static constexpr float kReserve2PTargetY = 198.0F;
     static constexpr float kReserve2PDiameterUpper = 28.0F;
+    static constexpr float kPMeterInnerGapX = 43.0F;
+    static constexpr float kPMeterOuterX = 105.0F;
+    static constexpr float kPMeterHeightUpper = 11.5F;
     static constexpr size_t kReserveIconCount = 6U;
 
     // Verified StockIcon_00 itemId ([ScCourse+0xDF/+0xE0]) -> preloaded StockIcon
@@ -171,15 +177,16 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
-    // World Map overview crop strictly inside CourseSelect_00 P_MapBace's bevel
-    // crease [20.5..299.5, 9.5..80.5] so zero outer white canvas corners leak.
-    // Centered cleanly at bottom-middle (0.145H -> ~410x104 at 720p) so BOTH
-    // bottom-left Star Coins/FPS and bottom-right Total Coins stay unobstructed!
-    static constexpr float kWorldMapSrcLeft = 20.5F;
-    static constexpr float kWorldMapSrcTop = 9.5F;
-    static constexpr float kWorldMapSrcRight = 299.5F;
-    static constexpr float kWorldMapSrcBottom = 80.5F;
-    static constexpr float kWorldMapHeightFrac = 0.145F;
+    // Floating transparent World Map strip bounds matching LowerHudRegion 6
+    // (CourseSelectParts nodes & paths [27.4..292.6, 13.7..76.3] anchored at
+    // (160, 80) -> (200, 228), Scale = 0.66F, WideSide = 0.0F; zero opaque card).
+    static constexpr float kWorldMapSrcLeft = 27.4F;
+    static constexpr float kWorldMapSrcTop = 13.7F;
+    static constexpr float kWorldMapSrcRight = 292.6F;
+    static constexpr float kWorldMapSrcBottom = 76.3F;
+    static constexpr float kWorldMapLiftScale = 0.66F;
+    static constexpr float kWorldMapLiftAnchorY = 80.0F;
+    static constexpr float kWorldMapLiftTargetY = 228.0F;
 
     // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00
     // ([16.02..303.98, 15.51..218.49]) so zero darkened PlaySceneInfoMeter or
@@ -210,40 +217,40 @@ class Nsmb2NsmbudOverlay {
         };
     }
 
-    // Top-Center WideSide = 0.0F Reserve Item medallion bounding square (1P Solo
-    // centered at (200, 22), diam = 30u; 2P P1=(170, 22), P2=(208, 22), diam = 28u).
+    // Bottom-Corner Reserve Item medallion bounding square (clears FPS/Clock pills):
+    //   1P Solo:  bottom-left at (24, 198), diam = 30u
+    //   2P Co-op: P1 bottom-left at (24, 198), P2 bottom-right at (W - 24, 198), diam = 28u.
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeReserveBoxRect(
         float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
         const float scale = canvasHeight / 240.0F;
-        const float logicalX = is2P
-            ? ((playerIndex == 0U) ? kReserve2PP1TargetX : kReserve2PP2TargetX)
-            : kReserveTargetX;
+        const float marginX = (is2P ? kReserve2PCornerMarginX : kReserveTargetX) * scale;
         const float logicalY = is2P ? kReserve2PTargetY : kReserveTargetY;
         const float diam = (is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper) * scale;
-        const float cx = canvasWidth * 0.5F + (logicalX - 200.0F) * scale;
+        const float cx = (is2P && playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
         const float cy = logicalY * scale;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
 
-    // Top-Center P-Meter bounding rect directly below the Reserve medallions:
-    //   1P Solo: [166..234, 41..54]
-    //   2P Co-op: row 0 = [158..224, 40..52], row 1 = [158..224, 54..66].
+    // Slim borderless auto-hide P-Meter bounding rect cleanly beside the Reserve medallion:
+    //   1P / 2P P1 (bottom-left):  [43..105, 192.25..203.75] extending rightward
+    //   2P P2      (bottom-right): [W - 105..W - 43, 192.25..203.75] extending leftward.
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputePMeterRect(
-        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t rowIndex = 0U) noexcept {
+        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
         const float scale = canvasHeight / 240.0F;
-        const float leftLog = is2P ? 158.0F : 166.0F;
-        const float rightLog = is2P ? 224.0F : 234.0F;
-        const float topLog = is2P ? ((rowIndex == 0U) ? 40.0F : 54.0F) : 41.0F;
-        const float botLog = is2P ? ((rowIndex == 0U) ? 52.0F : 66.0F) : 54.0F;
-        const float x = canvasWidth * 0.5F + (leftLog - 200.0F) * scale;
-        const float y = topLog * scale;
-        return {x, y, (rightLog - leftLog) * scale, (botLog - topLog) * scale};
+        const float meterW = (kPMeterOuterX - kPMeterInnerGapX) * scale;
+        const float meterH = kPMeterHeightUpper * scale;
+        const float logicalY = is2P ? kReserve2PTargetY : kReserveTargetY;
+        const float cy = logicalY * scale;
+        const float x = (is2P && playerIndex == 1U)
+            ? (canvasWidth - kPMeterOuterX * scale)
+            : (kPMeterInnerGapX * scale);
+        return {x, cy - meterH * 0.5F, meterW, meterH};
     }
 
     [[nodiscard]] static constexpr Nsmb2WorldMapCardLayout ComputeWorldMapCardLayout(
@@ -252,27 +259,27 @@ class Nsmb2NsmbudOverlay {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return out;
         }
-        const float mapH = canvasHeight * kWorldMapHeightFrac;
-        const float aspect = (kWorldMapSrcRight - kWorldMapSrcLeft) /
-                             (kWorldMapSrcBottom - kWorldMapSrcTop);
-        const float mapW = mapH * aspect;
-        const float marginY = 0.0F;
+        const float scale = canvasHeight / 240.0F;
+        const float mapW = (kWorldMapSrcRight - kWorldMapSrcLeft) * kWorldMapLiftScale * scale;
+        const float mapH = (kWorldMapSrcBottom - kWorldMapSrcTop) * kWorldMapLiftScale * scale;
         const float mapX = (canvasWidth - mapW) * 0.5F;
-        const float mapY = canvasHeight - marginY - mapH;
+        const float topLogical =
+            kWorldMapLiftTargetY - (kWorldMapLiftAnchorY - kWorldMapSrcTop) * kWorldMapLiftScale;
+        const float mapY = topLogical * scale;
         out.OuterCard = {mapX, mapY, mapW, mapH};
         out.MapScreenRect = {mapX, mapY, mapW, mapH};
         return out;
     }
 
-    // Compact (-) Switch badge docked cleanly straddling the World Map strip's
-    // top-right corner frame (matching rim-docked badge polish, never floating).
+    // Compact (-) Switch badge cleanly tucked beside the right edge of the
+    // floating transparent World Map strip (clear of Castle node & Total Coins).
     [[nodiscard]] static constexpr Nsmb2Point ComputeWorldMapMinusBadgeCenter(
         const StarboardCtr::TitleOverlayRect& mapRect, float canvasHeight) noexcept {
         if (!mapRect.Valid() || canvasHeight <= 0.0F) {
             return {};
         }
         const float s = canvasHeight / 720.0F;
-        return {mapRect.X + mapRect.W - 6.0F * s, mapRect.Y + 6.0F * s};
+        return {mapRect.X + mapRect.W + 22.0F * s, mapRect.Y + mapRect.H * 0.5F};
     }
 
     // Combines upper-screen GPU fade alpha with guest WipeMgr::sTop/sBottom
@@ -606,8 +613,10 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] bool Visible() const noexcept;
 
     [[nodiscard]] StarboardCtr::TitleOverlayLowerPicture LowerPictureMode() const noexcept {
-        if (mMode == Nsmb2OverlayMode::WorldMapHud ||
-            mMode == Nsmb2OverlayMode::WorldMapFullView) {
+        // WorldMapHud uses PICA LowerHudRegion 6 (transparent floating nodes/paths
+        // with zero background card) -> AsShown enables LowerHudCompose directly!
+        // WorldMapFullView renders the intact 320x240 CourseSelect_00 card -> Fresh.
+        if (mMode == Nsmb2OverlayMode::WorldMapFullView) {
             return StarboardCtr::TitleOverlayLowerPicture::Fresh;
         }
         if (mMode == Nsmb2OverlayMode::CoursePauseHideHud &&
@@ -623,6 +632,8 @@ class Nsmb2NsmbudOverlay {
 
     void SetCoopActiveForDisplay(bool coopActive) noexcept { mCoopActiveForDisplay = coopActive; }
     [[nodiscard]] bool CoopActiveForDisplay() const noexcept { return mCoopActiveForDisplay; }
+    void SetAlwaysSaveOnMapForDisplay(bool enabled) noexcept { mAlwaysSaveOnMapForDisplay = enabled; }
+    [[nodiscard]] bool AlwaysSaveOnMapForDisplay() const noexcept { return mAlwaysSaveOnMapForDisplay; }
     [[nodiscard]] bool ConsumeCoopToggleRequested() noexcept {
         const bool requested = mCoopToggleRequested;
         mCoopToggleRequested = false;
@@ -753,6 +764,7 @@ class Nsmb2NsmbudOverlay {
     bool mCutsceneHidesHud = false;
     bool mPrevHidHud = false;
     bool mCourseHudWarmupHide = false;
+    bool mCourseHudSeenLowerHud = false;
     uint32_t mModeFrames = 0U;
     double mModeEnteredAt = 0.0;
     Nsmb2UiGuestSnapshot mSnap{};
@@ -779,6 +791,7 @@ class Nsmb2NsmbudOverlay {
     uint8_t mPauseConfirmSlot = 0xFFU;
     double mPauseConfirmFlashAt = -10.0;
     bool mCoopActiveForDisplay = false;
+    bool mAlwaysSaveOnMapForDisplay = false;
     bool mCoopToggleRequested = false;
     bool mPrevPointerDown = false;
     double mCoopToggleFlashAt = -10.0;

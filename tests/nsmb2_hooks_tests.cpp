@@ -474,8 +474,15 @@ void TestProfileAndLayoutBounds() {
             "profile should register 10 relocated/suppressed + 4 pause-suppress + 2 2P-underline UpperHudRegions");
     Require(profile.UpperDrawProbeCount == 3U,
             "profile should register 3 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon + Course Timer)");
-    Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
-            "Native PlayScenePMeterTop_00 (UpperHudRegion 2) must be suppressed in favor of NSMBUD top-center P-Meter");
+    Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[2].SrcTop <= 196.0F &&
+                profile.UpperHudRegions[2].SrcBottom >= 292.0F &&
+                profile.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.UpperHudRegions[12].SrcTop <= 196.0F &&
+                profile.UpperHudRegions[12].SrcBottom >= 292.0F &&
+                !profile.UpperHudRegions[12].RequireLowerHudPresent &&
+                profile.UpperHudRegions[12].ExcludeUpperProbeMask == (1U << 1U),
+            "Native PlayScenePMeterTop_00 (Regions 2 & 12) must widen suppression past y=292 for slide-in & Pause while excluding World Map");
     Require(std::fabs(profile.UpperHudRegions[6].Scale - 0.55F) < 0.01F &&
                 std::fabs(profile.UpperHudRegions[6].TargetX - 400.0F) < 0.01F &&
                 std::fabs(profile.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
@@ -496,13 +503,26 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
                 profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
             "PauseTop_00 suppresses Pause HUD and Regions 14/15 handle 2P Coin underline cleanly");
-    Require(profile.LowerHudRegionCount == 6U,
-            "profile should register 6 verified LowerHudRegions (1P/2P Score, Lives, 3 Star Coins; Reserve moved to NSMBUD top-center overlay)");
-    Require(profile.LowerHudRegions[0].AlignXWhenUpperProbeMask == (1U << 2U) &&
-                std::fabs(profile.LowerHudRegions[0].AbsentTargetX - 304.0F) < 0.01F &&
-                profile.LowerHudRegions[1].AlignXWhenUpperProbeMask == (1U << 2U) &&
-                std::fabs(profile.LowerHudRegions[1].AbsentTargetX - 308.0F) < 0.01F,
-            "Score LowerHudRegions 0 & 1 must snap flush top-right via UpperDrawProbe 2 when Course Timer is absent (Toad's House)");
+    Require(profile.LowerHudRegionCount == 8U,
+            "profile should register 8 verified LowerHudRegions (1P/2P Score, Lives, 3 Star Coins, Floating World Map Strip + P_TotalCoin gate)");
+    Require(!profile.LowerHudRegions[0].AnchorToMeasuredLeft &&
+                profile.LowerHudRegions[0].MinDrawWidth >= 80.0F &&
+                profile.LowerHudRegions[0].RequiredTextureWidth == 256U &&
+                profile.LowerHudRegions[0].RequiredTextureHeight == 512U &&
+                !profile.LowerHudRegions[1].AnchorToMeasuredLeft &&
+                profile.LowerHudRegions[1].MinDrawWidth >= 80.0F &&
+                profile.LowerHudRegions[1].RequiredTextureWidth == 256U &&
+                profile.LowerHudRegions[1].RequiredTextureHeight == 512U,
+            "Score LowerHudRegions 0 & 1 must be right-aligned below Timer and immune to World Map 34.1px labels");
+    Require(profile.LowerHudRegions[6].RequireMatchedRegionMask == (1U << 7U) &&
+                !profile.LowerHudRegions[6].CountsForHudPresence &&
+                profile.LowerHudRegions[6].MaxDrawHeight <= 68.0F &&
+                profile.LowerHudRegions[6].Scale >= 0.64F &&
+                profile.LowerHudRegions[6].OutlinePixels == 0.0F &&
+                !profile.LowerHudRegions[7].CountsForHudPresence &&
+                profile.LowerHudRegions[7].ClipToSourceRegion &&
+                profile.LowerHudRegions[7].HasClipRect(),
+            "World Map LowerHudRegions 6 & 7 must float transparent course nodes/paths with zero opaque card and invisible P_TotalCoin gate");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
@@ -571,6 +591,10 @@ void TestProfileAndLayoutBounds() {
             "PlayScenePMeterTop P_TMeterTri1_00 must match UpperHudRegion 2 (P-Meter)");
     Require(MatchUpperRegion(profile, {98.0F, 214.0F, 130.0F, 246.0F, 32U, 32U}, true) == 2,
             "PlayScenePMeterTop P_TMeterP_00 must match UpperHudRegion 2 (P-Meter P icon)");
+    Require(MatchUpperRegion(profile, {98.0F, 250.0F, 130.0F, 282.0F, 32U, 32U}, true) == 2 &&
+                MatchUpperRegion(profile, {8.0F, 258.0F, 24.0F, 274.0F, 16U, 16U}, false, 0U) == 12 &&
+                MatchUpperRegion(profile, {98.0F, 250.0F, 130.0F, 282.0F, 32U, 32U}, false, 0U) == 12,
+            "Sliding-in PlayScenePMeterTop_00 (y=250..282) must be suppressed before and after LowerHudPresent latches");
 
     // Verify exact .bclyt upper-screen panes on World Map (UpperDrawProbe 1 = MapSceneTop
     // P_StCoinIcon_00 active -> upperProbeMask = 1<<1) and Title Screen (lowerHudPresent=false).
@@ -659,6 +683,26 @@ void TestProfileAndLayoutBounds() {
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false, 0U) == -1 &&
                 MatchLowerRegion(profile, {254.6F, 120.4F, 318.6F, 184.4F, 32U, 64U}, false, 0U) == -1,
             "CourseSelect_00 64x64 P_IconShadow must not match HUD presence");
+    // Floating transparent World Map (CourseSelect_00) verification:
+    //   - P_TotalCoin_00 matches invisible gate Region 7 (CountsForHudPresence == false)
+    //   - Course nodes (16x16) & road lines (8x8) lift cleanly via Region 6 once bit 7 matches
+    //   - Opaque P_BasePattern_00 (320x240), P_MapBaceC/L/R (90px tall), and W1..W8 labels (34.1x26.6)
+    //     are 100% excluded (ZERO opaque card background, ZERO false Score match)!
+    Require(MatchLowerRegion(profile, {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, false, 0U) == 7,
+            "CourseSelect_00 P_TotalCoin_00 must match invisible gate LowerHudRegion 7");
+    Require(MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 7U)) == 6 &&
+                MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
+                MatchLowerRegion(profile, {27.4F, 37.0F, 43.4F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
+                MatchLowerRegion(profile, {152.0F, 37.0F, 168.0F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
+                MatchLowerRegion(profile, {276.6F, 37.0F, 292.6F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6,
+            "CourseSelectParts connecting lines, course nodes, Mario, Tower, and Castle must lift via LowerHudRegion 6");
+    Require(MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, 0U) == -1 &&
+                MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U}, false, (1U << 7U)) == -1 &&
+                MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, (1U << 7U)) == -1 &&
+                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 7U)) == -1 &&
+                MatchLowerRegion(profile, {66.0F, 174.0F, 100.1F, 200.6F, 256U, 512U}, false, (1U << 7U)) == -1 &&
+                MatchLowerRegion(profile, {161.0F, 174.0F, 195.1F, 200.6F, 256U, 512U}, false, (1U << 7U)) == -1,
+            "Opaque P_BasePattern_00, P_MapBace card panes, and World labels must NEVER match LowerHudRegions");
 
     // Verify LowerScreenAutoModeRule classification across all major scenes.
     // 1. Title screen (BgGrassland_00 = 2 draws) -> Rule 0 (SuppressOverlay).
@@ -790,9 +834,9 @@ void TestProfileAndLayoutBounds() {
             "In-course gameplay with Score HUD must suppress all LowerScreenAutoModeRules");
 
     // Verify polished NSMBUD gameplay HUD layout:
-    //   Top-left stack: Lives (2) -> 3 Bigger/Tighter Star Coins (3..5) -> Coins (Upper 0)
-    //   Top-center:     NSMBUD 1P/2P Reserve Medallions + P-Meter (native Upper 2 suppressed!)
-    //   Top-right row:  Score (0/1) left of Timer (Upper 1); Score snaps flush right when Timer absent!
+    //   Top-left stack:   Lives (2) -> 3 Larger Star Coins (3..5) -> Coins (Upper 0)
+    //   Top-right stack:  Timer (Upper 1, Row 1) -> Score (Lower 0/1, Row 2, right-aligned!)
+    //   Bottom corner(s): NSMBUD Reserve Medallions + auto-hide borderless P-Meter (native Upper 2/12 suppressed!)
     Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[3].TargetY &&
                 profile.LowerHudRegions[3].TargetY < profile.UpperHudRegions[0].TargetY &&
                 profile.LowerHudRegions[2].WideSide < 0.0F &&
@@ -800,14 +844,17 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[0].WideSide < 0.0F,
             "Top-left stack must order Lives -> Star Coins -> Coins vertically");
     Require(profile.LowerHudRegions[0].WideSide > 0.0F &&
-                profile.LowerHudRegions[0].TargetX < 345.0F &&
-                profile.LowerHudRegions[0].TargetY < 16.0F,
-            "Score digits must sit cleanly in top-right row to the left of Timer");
+                std::fabs(profile.LowerHudRegions[0].TargetX - profile.UpperHudRegions[1].TargetX) < 0.01F &&
+                profile.LowerHudRegions[0].TargetY > profile.UpperHudRegions[1].TargetY + 12.0F &&
+                std::fabs(profile.LowerHudRegions[1].TargetX - profile.UpperHudRegions[1].TargetX) < 0.01F &&
+                profile.LowerHudRegions[1].TargetY > profile.UpperHudRegions[1].TargetY + 12.0F,
+            "1P & 2P Score digits must stack right-aligned directly below Timer in top-right corner");
     Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                profile.LowerHudRegionCount == 6U,
-            "Native P-Meter is suppressed and old bottom-left Reserve LowerHudRegions are removed");
-    Require(profile.UpperHudRegions[0].Scale <= 0.64F && profile.UpperHudRegions[1].Scale <= 0.70F,
-            "upper gameplay HUD must use crisp Switch-native NSMBUD scale");
+                profile.LowerHudRegionCount == 8U,
+            "Native P-Meter is suppressed and LowerHudRegions hold Course HUD (0..5) + Floating World Map (6..7)");
+    Require(profile.UpperHudRegions[0].Scale >= 0.62F && profile.UpperHudRegions[0].Scale <= 0.68F &&
+                profile.UpperHudRegions[1].Scale >= 0.61F && profile.UpperHudRegions[1].Scale <= 0.67F,
+            "upper gameplay HUD must use ~+13% larger crisp Switch-native NSMBUD scale");
     Require(profile.CornerMinimap.HeightFraction >= 0.175F,
             "World Map overview strip scales boldly to >= 0.175H");
     Require(profile.LowerAutoModeRules[1].CardSpec.HasCrop() &&
@@ -882,8 +929,13 @@ void TestRuntimeTileCullHook() {
                 hooks.Cheats.NoteStateRestored != nullptr &&
                 hooks.Cheats.SaveStateBlob != nullptr &&
                 hooks.Cheats.NoteStateRestoredWithBlob != nullptr &&
-                hooks.Cheats.FormatPerfMetrics != nullptr,
-            "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks via Cheats provider");
+                hooks.Cheats.FormatPerfMetrics != nullptr &&
+                hooks.Cheats.OnSettingChanged != nullptr &&
+                hooks.Cheats.Rows.size() == 3U &&
+                hooks.Cheats.Rows[0].Key == "always_return_to_map" &&
+                hooks.Cheats.Rows[1].Key == "always_save_on_map" &&
+                hooks.Cheats.Rows[2].Key == "autosave_after_level",
+            "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks + 3 Gameplay QoL Cheats rows");
     Require(hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPreHookPc) &&
                 hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPostHookPc) &&
                 !hooks.Cheats.HandlesPc(0x00100000U),
@@ -2472,6 +2524,49 @@ void TestDoorStickIconRewrite() {
         Require(std::memcmp(orig.data() + lockStart, rewritten.data() + lockStart, lockEnd - lockStart) == 0 &&
                     std::memcmp(orig.data() + arrowStart, rewritten.data() + arrowStart, arrowEnd - arrowStart) == 0,
                 "CGFX door rewrite must leave doorknob/lock and '^' Up arrow geometry 100% bit-identical");
+
+        // Verify MTOB TEV Stage 5 patch upgrades (L) stick cap to full-contrast vertex color (v.A == 0)
+        // while leaving non-D-Pad vertices untouched at v.A == 255!
+        std::vector<uint8_t> withMtob = orig;
+        const size_t mtobOff = (withMtob.size() + 3U) & ~size_t{3U};
+        withMtob.resize(mtobOff + 0x340U, 0U);
+        std::memcpy(withMtob.data() + mtobOff, "MTOB", 4U);
+        // Real CGFX MTOB fragment command layout for unused pass-through TEV Stage 5:
+        //   [p-4]=0x0E1F0E1F (src), [p]=0x804F00F8 (cmd), [p+4]=0 (mod), [p+8]=0 (op),
+        //   [p+12]=0xFF000000 (const), [p+16]=0 (scale)
+        const size_t tev5CmdOff = mtobOff + 0x2B0U;
+        putLe32(withMtob, tev5CmdOff - 4U, 0x0E1F0E1FU);
+        putLe32(withMtob, tev5CmdOff + 0U, 0x804F00F8U);
+        putLe32(withMtob, tev5CmdOff + 4U, 0x00000000U);
+        putLe32(withMtob, tev5CmdOff + 8U, 0x00000000U);
+        putLe32(withMtob, tev5CmdOff + 12U, 0xFF000000U);
+        putLe32(withMtob, tev5CmdOff + 16U, 0x00000000U);
+        const Nsmb2DoorIconRewriteResult mtobStats = RewriteNsmb2DoorBcresStickIcon(withMtob);
+        auto getLe32 = [](const std::vector<uint8_t>& b, size_t o) -> uint32_t {
+            return static_cast<uint32_t>(b[o]) | (static_cast<uint32_t>(b[o + 1U]) << 8U) |
+                   (static_cast<uint32_t>(b[o + 2U]) << 16U) | (static_cast<uint32_t>(b[o + 3U]) << 24U);
+        };
+        Require(mtobStats.Rewritten && mtobStats.PatchedMaterials == 1U &&
+                    getLe32(withMtob, tev5CmdOff - 4U) == 0x0EEE000FU &&
+                    getLe32(withMtob, tev5CmdOff + 4U) == 0x00000200U &&
+                    getLe32(withMtob, tev5CmdOff + 8U) == 0x00000004U,
+                "CGFX door rewrite must patch unused MTOB TEV Stage 5 to RGB=Interpolate(Prev,Primary,Primary.a), A=Const(1)");
+        // Verify all 45 rewritten (L) vertices carry alpha == 0 (high-contrast vertex color)
+        // and the white 'L' letter verts (indices 37..44) are pure white (255,255,255,0)!
+        bool allZeroAlpha = true;
+        bool allLetterWhite = true;
+        for (uint32_t vi = 0U; vi < 45U; ++vi) {
+            const size_t colOff = lockEnd + vi * 36U + 32U;
+            if (withMtob[colOff + 3U] != 0U) {
+                allZeroAlpha = false;
+            }
+            if (vi >= 37U && (withMtob[colOff + 0U] != 255U || withMtob[colOff + 1U] != 255U ||
+                              withMtob[colOff + 2U] != 255U)) {
+                allLetterWhite = false;
+            }
+        }
+        Require(allZeroAlpha && allLetterWhite,
+                "Patched MTOB (L) stick cap vertices must use alpha==0 with bold pure-white L glyph");
     }
 
     // Bad magic / truncated / empty buffers fail closed without modifying bytes.

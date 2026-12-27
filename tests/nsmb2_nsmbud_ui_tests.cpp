@@ -302,10 +302,10 @@ void TestProfileInvariants() {
     Require(std::fabs(p.UpperHudRegions[6].Scale - 0.55F) < 0.01F,
             "World Map Total Coin counter pill must be ~24% smaller (0.55F)");
 
-    // 3. Polished In-Course HUD alignment & proportions:
-    //    Top-Left column: Lives (2) -> 3 Bigger/Tighter Star Coins (3..5) -> Coins (Upper 0)
-    //    Top-Center:      NSMBUD 1P/2P Reserve Medallions + P-Meter / P-Wing (native Upper 2 suppressed!)
-    //    Top-Right row:   Score (0=1P, 1=2P) + Timer (Upper 1); Score snaps flush right when Timer absent!
+    // 3. Polished In-Course HUD alignment & proportions (~+13% larger NSMBUD layout):
+    //    Top-Left column:  Lives (2) -> 3 Larger Star Coins (3..5) -> Coins (Upper 0)
+    //    Top-Right stack:  Timer (Upper 1, Row 1) -> Score (Lower 0/1, Row 2, right-aligned!)
+    //    Bottom Corner(s): NSMBUD 1P/2P Reserve Medallions + borderless auto-hide P-Meter (native Upper 2/12 suppressed!)
     const auto& score1p = p.LowerHudRegions[0];
     const auto& score2p = p.LowerHudRegions[1];
     const auto& lives = p.LowerHudRegions[2];
@@ -315,12 +315,12 @@ void TestProfileInvariants() {
     const auto& coins = p.UpperHudRegions[0];
     Require(lives.WideSide == -1.0F && sc1.WideSide == -1.0F && coins.WideSide == -1.0F,
             "Lives, Star Coins, and Coins must all be left-anchored (WideSide == -1)");
-    Require(std::fabs(lives.AbsentTargetX - 12.0F) < 0.01F &&
-                std::fabs((sc1.TargetX - 20.0F * sc1.Scale) - 12.0F) < 0.05F &&
-                std::fabs(coins.TargetX - 12.0F) < 0.01F,
-            "Top-Left column must share identical left edge X == 12");
-    Require(sc1.Scale >= 0.55F && sc2.Scale == sc1.Scale && sc3.Scale == sc1.Scale,
-            "Star Coins must be noticeably bigger (>= 0.55x)");
+    Require(std::fabs(lives.AbsentTargetX - 10.0F) < 0.01F &&
+                std::fabs((sc1.TargetX - 20.0F * sc1.Scale) - 10.0F) < 0.05F &&
+                std::fabs(coins.TargetX - 10.0F) < 0.01F,
+            "Top-Left column must share identical left edge X == 10");
+    Require(sc1.Scale >= 0.62F && sc2.Scale == sc1.Scale && sc3.Scale == sc1.Scale,
+            "Star Coins must use ~+14% larger default scale (>= 0.62x)");
     const float scPitch = sc2.TargetX - sc1.TargetX;
     const float scDiam = 40.0F * sc1.Scale;
     Require(std::fabs((sc3.TargetX - sc2.TargetX) - scPitch) < 0.01F &&
@@ -330,22 +330,24 @@ void TestProfileInvariants() {
             "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
     Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud,
             "Course UpperHudRegions must have HideWithHud=true for 1-frame post-pause lockstep sync");
-    Require(p.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
-            "Native PlayScenePMeterTop_00 (UpperHudRegion 2) must be suppressed so top-center NSMBUD P-Meter has zero duplicates");
+    Require(p.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                p.UpperHudRegions[2].SrcBottom >= 292.0F &&
+                p.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                p.UpperHudRegions[12].SrcBottom >= 292.0F,
+            "Native PlayScenePMeterTop_00 (Regions 2 & 12) must suppress slide-in past y=292 with zero duplicates");
     Require(p.UpperDrawProbeCount == 3U &&
-                score1p.AlignXWhenUpperProbeMask == (1U << 2U) &&
-                std::fabs(score1p.AbsentTargetX - 304.0F) < 0.01F &&
-                score2p.AlignXWhenUpperProbeMask == (1U << 2U) &&
-                std::fabs(score2p.AbsentTargetX - 308.0F) < 0.01F,
-            "Score must snap flush top-right via UpperDrawProbe 2 whenever Course Timer is absent (Toad's House)");
+                !score1p.AnchorToMeasuredLeft && !score2p.AnchorToMeasuredLeft &&
+                score1p.MinDrawWidth >= 80.0F && score2p.MinDrawWidth >= 80.0F,
+            "1P & 2P Score must be right-aligned below Timer and immune to World Map labels");
 
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
-    Require(p.LowerHudRegionCount == 6U, "1P + 2P course HUD defines 6 LowerHudRegions (Reserve moved to top-center overlay)");
+    Require(p.LowerHudRegionCount == 8U,
+            "Course HUD (0..5) + Floating Transparent World Map (6..7) defines 8 LowerHudRegions");
     for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
         Require(!p.LowerHudRegions[ri].YieldToUpperUi && p.LowerHudRegions[ri].YieldGroup == 0U,
-                "Course LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
+                "LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
     }
     Require(p.LowerDrawProbeCount == 3U, "3 overflow-free LowerDrawProbes defined");
     Require(p.LowerDrawProbes[0].TextureWidth == 64U && p.LowerDrawProbes[0].TextureHeight == 64U,
@@ -354,14 +356,15 @@ void TestProfileInvariants() {
                 p.LowerDrawProbes[1].MaxWidth <= 36.0F,
             "Probe 1 must match only single-quad 64x64 P_MarioA");
 
-    // Top-Right horizontal row: Score (Lower 0/1) left of Timer (Upper 1) on same
-    // measured visible ink baseline AND exact matching visual digit height across
-    // ALL 4 counters!
+    // Top-Right stacked NSMBUD layout: Timer on Row 1, Score right-aligned directly
+    // below on Row 2, with exact matching visual digit height across ALL 4 counters!
     const auto& timer = p.UpperHudRegions[1];
     Require(score1p.WideSide == 1.0F && score2p.WideSide == 1.0F && timer.WideSide == 1.0F,
             "Score and Timer must both be right-anchored (WideSide == +1)");
-    Require(score1p.TargetX < timer.TargetX - 80.0F,
-            "Score must sit cleanly to the left of Timer with breathing room");
+    Require(std::fabs(score1p.TargetX - timer.TargetX) < 0.01F &&
+                std::fabs(score2p.TargetX - timer.TargetX) < 0.01F &&
+                std::fabs(timer.TargetX - 390.0F) < 0.01F,
+            "Timer and 1P/2P Score must share exact right-aligned margin X == 390");
     const float scoreInkH = 17.30F * score1p.Scale;
     const float timerInkH = 20.37F * timer.Scale;
     const float livesInkH = 17.30F * lives.Scale;
@@ -370,10 +373,10 @@ void TestProfileInvariants() {
                 std::fabs(livesInkH - coinsInkH) <= 0.15F &&
                 std::fabs(livesInkH - scoreInkH) <= 0.15F,
             "All 4 in-course digit counters must match measured visible ink height within 0.15u");
+    const float timerInkBottom = timer.TargetY + (0.11F + 20.37F) * timer.Scale;
     const float scoreInkTop = score1p.TargetY + 4.72F * score1p.Scale;
-    const float timerInkTop = timer.TargetY + 0.11F * timer.Scale;
-    Require(std::fabs(scoreInkTop - timerInkTop) <= 0.35F,
-            "Score and Timer visible ink tops must align within 0.35u (<1.6px at 1080p)");
+    Require(scoreInkTop >= timerInkBottom + 3.0F && scoreInkTop <= timerInkBottom + 9.0F,
+            "Score must stack cleanly below Timer with crisp vertical spacing (3u..9u)");
 
     // 4. Original 3DS Title & Pause Menu rules never dim the 16:9 scene unnecessarily.
     Require(kNsmb2TitleMenuLayout.DimAlphaScale == 0.0F &&
@@ -602,21 +605,27 @@ void TestGuestSnapshotReader() {
 
     // Verify IsToadHouse ([AreaTask+0x4D]) + 1P/2P P-Meter / P-Wing state reader!
     {
-        // Exact Nintendo ComputeNsmb2PMeterState math:
+        // Exact Nintendo ComputeNsmb2PMeterState math + auto-hide Active flag:
         const auto pmNone = ComputeNsmb2PMeterState(1U, 100U, 0U);
-        Require(!pmNone.Visible, "Non-Leaf/Tanooki powerup hides P-Meter");
+        Require(!pmNone.Visible && !pmNone.Active, "Non-Leaf/Tanooki powerup hides P-Meter");
+        const auto pmLeafIdle = ComputeNsmb2PMeterState(4U, 0U, 0U);
+        Require(pmLeafIdle.Visible && !pmLeafIdle.Active && pmLeafIdle.Charge == 0U && pmLeafIdle.LitBars == 0U,
+                "Idle Super Leaf (charge==0, not flying) keeps Active==false so P-Meter auto-hides");
+        const auto pmLeafStart = ComputeNsmb2PMeterState(4U, 5U, 0U);
+        Require(pmLeafStart.Visible && pmLeafStart.Active && pmLeafStart.Charge == 5U,
+                "Charging Super Leaf (charge>0) sets Active==true to reveal borderless P-Meter");
         const auto pmLeafHalf = ComputeNsmb2PMeterState(4U, 63U, 0U);
-        Require(pmLeafHalf.Visible && !pmLeafHalf.Flashing && !pmLeafHalf.Flying && pmLeafHalf.LitBars == 3U,
+        Require(pmLeafHalf.Visible && pmLeafHalf.Active && !pmLeafHalf.Flashing && !pmLeafHalf.Flying && pmLeafHalf.LitBars == 3U,
                 "Super Leaf 63/126 charge lights 3/6 chevrons");
         const auto pmLeafFull = ComputeNsmb2PMeterState(4U, 126U, 0U);
-        Require(pmLeafFull.Visible && pmLeafFull.Flashing && !pmLeafFull.Flying && pmLeafFull.LitBars == 7U,
+        Require(pmLeafFull.Visible && pmLeafFull.Active && pmLeafFull.Flashing && !pmLeafFull.Flying && pmLeafFull.LitBars == 7U,
                 "Super Leaf 126/126 charge flashes P-Wing (LitBars == 7)");
         const auto pmTanookiFull = ComputeNsmb2PMeterState(7U, 42U, 0U);
-        Require(pmTanookiFull.Visible && pmTanookiFull.Flashing && pmTanookiFull.LitBars == 7U,
+        Require(pmTanookiFull.Visible && pmTanookiFull.Active && pmTanookiFull.Flashing && pmTanookiFull.LitBars == 7U,
                 "White Tanooki 42/42 charge flashes P-Wing");
         const auto pmFlying = ComputeNsmb2PMeterState(4U, 0U, 120U);
-        Require(pmFlying.Visible && pmFlying.Flashing && pmFlying.Flying && pmFlying.LitBars == 3U,
-                "Flying timer 120/240 drains P-Meter to 3 bars while flashing");
+        Require(pmFlying.Visible && pmFlying.Active && pmFlying.Flashing && pmFlying.Flying && pmFlying.LitBars == 3U,
+                "Flying timer 120/240 keeps Active==true and drains P-Meter to 3 bars while flashing");
 
         MockMemory pmMem;
         pmMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
@@ -969,7 +978,8 @@ void TestOverlayModesAndRendering() {
                 "Active Options must use REAL 3DS UI via AutoModal");
     }
 
-    // 3. World Map HUD (native overview strip) + Full REAL 3DS CourseSelect_00 World Map!
+    // 3. Floating Transparent World Map HUD (CourseSelectParts lifted via LowerHudRegion 6,
+    //    ZERO opaque card background!) + Full REAL 3DS CourseSelect_00 World Map on (-)!
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 4.0;
@@ -979,23 +989,19 @@ void TestOverlayModesAndRendering() {
         snap.Scene = Nsmb2SceneId::CourseSelect;
         const auto res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && res.SuppressAutoModal &&
-                    res.SuppressLowerHud,
-                "WorldMapHud active");
-        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                "WorldMapHud keeps lower map strip fresh");
+                    !res.SuppressLowerHud,
+                "WorldMapHud enables LowerHudRegion 6 transparent node/path lift while suppressing AutoModal");
+        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "WorldMapHud keeps LowerPictureMode == AsShown (nodes lifted directly by PICA LowerHudCompose)");
 
         RecordingCanvas canvas(1920.0F, 1080.0F);
         ov.Draw(canvas, 4.3);
-        Require(canvas.Regions.size() == 1U, "WorldMapHud emits 1 ScreenRegion for native map widget");
-        const auto& reg = canvas.Regions[0];
-        Require(!reg.Round,
-                "WorldMapHud must keep P_MapBace rectangular (no elliptical bevel clipping)");
-        Require((reg.Target.W / 1920.0F) >= 0.30F && (reg.Target.H / 1080.0F) >= 0.14F,
-                "Native World Map overview widget is cleanly sized at 0.145H");
+        Require(canvas.Regions.empty() && canvas.StrokeRects == 0 && canvas.FillRects == 0,
+                "Floating WorldMapHud emits ZERO opaque ScreenRegion or card frame (nodes float transparently!)");
         Require(canvas.Glyphs == 1 && canvas.Texts.empty(),
-                "Native World Map HUD draws ONLY compact (-) badge");
+                "Floating WorldMapHud draws ONLY compact tucked (-) badge");
 
-        // Verify Bottom-Center World Map strip + docked (-) badge + zero overlap with
+        // Verify Bottom-Center floating World Map node bounds + tucked (-) badge clear
         // Bottom-Left (Star Coins + FPS) and Bottom-Right (TotalCoin_00) at 720p & 1080p!
         for (const auto& dim : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
             const float cw = dim.first;
@@ -1007,20 +1013,17 @@ void TestOverlayModesAndRendering() {
             const float centerErr = std::fabs((m.X + m.W * 0.5F) - cw * 0.5F);
             const auto badge = Nsmb2NsmbudOverlay::ComputeWorldMapMinusBadgeCenter(m, ch);
             const float badgeRadius = std::max(18.0F, 20.0F * s) * 0.5F;
-            // Bottom-left MapSceneTop Star Coins right edge (X = 12 + (102.4-6)*0.76 = 85.26u):
             const float blStarCoinsRight = 85.3F * scale;
-            // Bottom-right TotalCoin_00 left edge (180 * 0.72 = 129.6u from right edge):
-            const float brTotalCoinsLeft = cw - 129.6F * scale;
-            Require(centerErr < 0.5F && m.Y > ch * 0.80F && std::fabs((m.Y + m.H) - ch) < 0.01F,
-                    "World Map strip must sit flush at the bottom-center edge (marginY=0) at 720p & 1080p");
-            Require(std::fabs(badge.X - (m.X + m.W - 6.0F * s)) < 0.01F &&
-                        std::fabs(badge.Y - (m.Y + 6.0F * s)) < 0.01F,
-                    "World Map (-) badge must dock cleanly on the strip's top-right corner frame");
-            Require(m.X >= blStarCoinsRight + 120.0F * s,
-                    "Bottom-Center World Map strip must leave wide clearance from Bottom-Left Star Coins & FPS");
-            Require(m.X + m.W <= brTotalCoinsLeft - 35.0F * s &&
-                        badge.X + badgeRadius <= brTotalCoinsLeft - 30.0F * s,
-                    "Bottom-Center World Map strip and (-) badge must never overlap Bottom-Right Total Coins");
+            const float brTotalCoinsLeft = cw - 99.0F * scale; // 0.55x TotalCoin ribbon
+            Require(centerErr < 0.5F && m.Y > ch * 0.74F && (m.Y + m.H) < ch - 20.0F * s,
+                    "Floating World Map strip sits cleanly centered near the bottom edge at 720p & 1080p");
+            Require(badge.X > m.X + m.W && badge.Y >= m.Y && badge.Y <= m.Y + m.H,
+                    "World Map (-) badge tucks cleanly beside the right edge of the floating strip");
+            Require(m.X >= blStarCoinsRight + 70.0F * s,
+                    "Floating World Map strip leaves wide clearance from Bottom-Left Star Coins & FPS");
+            Require(m.X + m.W <= brTotalCoinsLeft - 45.0F * s &&
+                        badge.X + badgeRadius <= brTotalCoinsLeft - 20.0F * s,
+                    "Floating World Map strip and (-) badge never overlap Bottom-Right Total Coins");
         }
 
         snap.CourseSelectValid = true;
@@ -1029,8 +1032,10 @@ void TestOverlayModesAndRendering() {
         snap.SaveSlots[0] = {true, false, 0U, 1U, 8U};
         in.Pressed = StarboardCtr::TitleOverlayButton::Minus;
         const auto openMapRes = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView,
-                "Minus opens full real 3DS WorldMapFullView");
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView &&
+                    openMapRes.SuppressLowerHud &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                "Minus opens full real 3DS WorldMapFullView with SuppressLowerHud and Fresh lower capture");
         Require(openMapRes.SuppressAutoModal && !openMapRes.ToggleLowerScreen,
                 "Full World Map manages real 3DS CourseSelect_00 directly");
         Require((openMapRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Minus) != 0U,
@@ -1238,32 +1243,55 @@ void TestOverlayModesAndRendering() {
                     (s1.CenterX - s0.CenterX - s0.Diameter) <= 8.0F,
                 "Star Coins at 1080p must be noticeably bigger (>= 98px) and closer together (<= 8px gap)");
 
-        // Verify Top-Center Reserve medallions & P-Meter clear Left HUD (12..94) & Right HUD (245..388)
-        // at BOTH 720p and 1080p!
+        // Verify Bottom-Corner Reserve medallions & borderless P-Meter keep Top-Center
+        // 100% open AND clear Bottom-Left FPS & Bottom-Right Clock pills (y >= 229u) at 720p & 1080p!
         for (const auto& dim : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
             const float cw = dim.first;
             const float ch = dim.second;
+            const float scale = ch / 240.0F;
+            const float cornerPillTop = 228.5F * scale;
             const auto r1 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, false, 0U);
             const auto r2p1 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, 0U);
             const auto r2p2 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, 1U);
             const auto pm1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, false, 0U);
-            const auto pm2r0 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 0U);
-            const auto pm2r1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 1U);
-            Require(std::fabs((r1.X + r1.W * 0.5F) - cw * 0.5F) < 1.0F &&
-                        r1.Y > 0.0F && r1.Y + r1.H < ch * 0.20F,
-                    "1P Reserve medallion must sit centered cleanly in Top-Center band");
-            Require(r2p1.X + r2p1.W < r2p2.X &&
-                        r2p1.X > cw * 0.28F && r2p2.X + r2p2.W < cw * 0.62F,
-                    "2P Reserve medallions must sit side-by-side cleanly in Top-Center cluster with zero overlap");
-            Require(pm1.Y > r1.Y + r1.H && pm2r0.Y > r2p1.Y + r2p1.H &&
-                        pm2r1.Y > pm2r0.Y + pm2r0.H,
-                    "1P and stacked 2P P-Meter pills must sit directly below Reserve medallions with zero overlap");
+            const auto pm2p1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 0U);
+            const auto pm2p2 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 1U);
+            Require(r1.X < cw * 0.12F && r1.Y > ch * 0.70F && (r1.Y + r1.H) < cornerPillTop - 10.0F * scale,
+                    "1P Reserve medallion must sit cleanly in Bottom-Left safe corner above FPS pill");
+            Require(r2p1.X < cw * 0.12F && (r2p2.X + r2p2.W) > cw * 0.88F &&
+                        std::fabs((r2p1.X) - (cw - (r2p2.X + r2p2.W))) < 1.0F &&
+                        std::fabs(r2p1.Y - r2p2.Y) < 0.5F &&
+                        (r2p1.Y + r2p1.H) < cornerPillTop - 10.0F * scale,
+                    "2P Reserve medallions must mirror symmetrically in Bottom-Left & Bottom-Right above FPS/Clock pills");
+            Require(pm1.X > r1.X + r1.W && std::fabs((pm1.Y + pm1.H * 0.5F) - (r1.Y + r1.H * 0.5F)) < 1.0F &&
+                        pm2p1.X > r2p1.X + r2p1.W && (pm2p2.X + pm2p2.W) < r2p2.X,
+                    "1P & 2P P-Meters must sit horizontally beside their respective bottom-corner medallions");
+        }
+
+        // Idle Super Leaf (charge == 0, Active == false) must AUTO-HIDE the P-Meter!
+        {
+            auto idlePmSnap = snap;
+            idlePmSnap.PMeterValid = true;
+            idlePmSnap.PMeters[0] = ComputeNsmb2PMeterState(4U, 0U, 0U); // Visible=true, Active=false!
+            (void)ov.HandleInput(in, idlePmSnap);
+            RecordingCanvas cIdlePm(1920.0F, 1080.0F);
+            ov.Draw(cIdlePm, 6.12);
+            Require(cIdlePm.Triangles == 0 && cIdlePm.FillRects == 3,
+                    "Idle Super Leaf (charge==0) must auto-hide P-Meter cleanly (0 chevrons, 0 dark pill box)");
+
+            // Charging Super Leaf (Active == true) draws borderless chevrons+P with ZERO dark pill box!
+            idlePmSnap.PMeters[0] = ComputeNsmb2PMeterState(4U, 63U, 0U);
+            (void)ov.HandleInput(in, idlePmSnap);
+            RecordingCanvas cActivePm(1920.0F, 1080.0F);
+            ov.Draw(cActivePm, 6.14);
+            Require(cActivePm.Triangles >= 6 && cActivePm.FillRects == 3,
+                    "Charging Super Leaf must draw slim borderless P-Meter beside medallion with ZERO dark pill FillRect");
         }
 
         RecordingCanvas canvasAll3(1920.0F, 1080.0F);
         ov.Draw(canvasAll3, 6.1);
         Require(canvasAll3.Circles > 0 && canvasAll3.FillRects >= 3,
-                "CourseHud draws Top-Center Reserve medallion + Switch D-Pad Up cross badge");
+                "CourseHud draws Bottom-Left Reserve medallion + compact Switch D-Pad Up cross badge");
 
         // ZL and ZR must NOT be swallowed in CourseHud (ZL = Ground Pound/Crouch, ZR = Spin/Twirl)!
         in.Held = StarboardCtr::TitleOverlayButton::ZL | StarboardCtr::TitleOverlayButton::ZR;
@@ -1274,7 +1302,7 @@ void TestOverlayModesAndRendering() {
                                             StarboardCtr::TitleOverlayButton::ZR)) == 0U,
                 "ZL and ZR stay unswallowed in CourseHud (ZL=Ground Pound/Crouch, ZR=Spin/Twirl)");
 
-        // 2P Co-op via direct guest RAM + D-Pad Up Reserve Item hold + independent P1/P2 P-Meter:
+        // 2P Co-op via direct guest RAM + D-Pad Up Reserve Item hold + mirrored bottom-corner P-Meter:
         in.LowerMarkCount = 0U;
         in.Held = StarboardCtr::TitleOverlayButton::Up;
         in.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
@@ -1284,8 +1312,8 @@ void TestOverlayModesAndRendering() {
         snap.ReserveItemP1 = 1U; // P1 has Fire Flower
         snap.ReserveItemP2 = 6U; // P2 has Super Leaf (independent!)
         snap.PMeterValid = true;
-        snap.PMeters[0] = {false, false, false, 0U}; // P1 has no Leaf
-        snap.PMeters[1] = {true, true, false, 7U};   // ONLY P2 has full flashing P-Wing -> collapses to row 0!
+        snap.PMeters[0] = {false, false, false, false, 0U, 0U}; // P1 has no Leaf
+        snap.PMeters[1] = ComputeNsmb2PMeterState(4U, 126U, 0U); // P2 has full flashing P-Wing -> right corner!
         const auto res2P = ov.HandleInput(in, snap);
         Require(ov.Is2PCourse(), "Direct guest RAM selects 2P Co-op course HUD");
         Require(ov.HasActiveReserveItemForTest(),
@@ -1298,23 +1326,15 @@ void TestOverlayModesAndRendering() {
         RecordingCanvas canvas2P(1920.0F, 1080.0F);
         ov.Draw(canvas2P, 6.2);
         bool sawBubblePrompt = false;
-        bool sawM = false, sawL = false;
+        bool sawM = false, sawL = false, sawP = false;
         for (const auto& txt : canvas2P.Texts) {
             if (txt == "L+R") sawBubblePrompt = true;
             if (txt == "M") sawM = true;
             if (txt == "L") sawL = true;
+            if (txt == "P") sawP = true;
         }
-        Require(!sawBubblePrompt && sawM && sawL,
-                "2P Co-op CourseHud must draw Mario M + Luigi L badges without permanent L+R Bubble pill");
-        // Verify P2-only P-Meter collapsed cleanly into row 0 (Y near ComputePMeterRect(true, 0).Y)!
-        const auto row0 = Nsmb2NsmbudOverlay::ComputePMeterRect(1920.0F, 1080.0F, true, 0U);
-        bool sawRow0PMeter = false;
-        for (const auto& r : canvas2P.FillRectList) {
-            if (std::fabs(r.Y - row0.Y) < 2.0F && std::fabs(r.W - row0.W) < 2.0F) {
-                sawRow0PMeter = true;
-            }
-        }
-        Require(sawRow0PMeter, "2P P-Meter with P2-only Super Leaf must collapse cleanly to top row 0");
+        Require(!sawBubblePrompt && sawM && sawL && sawP && canvas2P.Triangles >= 6,
+                "2P Co-op CourseHud must draw Mario M + Luigi L corner badges and borderless active P2 P-Meter");
 
         // Toad's House clean HUD: hides BOTH Reserve medallions AND all 3 empty Star Coin slots,
         // and D-Pad Up swallows Up without touching StockIcon!
@@ -1402,28 +1422,28 @@ void TestOverlayModesAndRendering() {
                     "CourseHud draws full HUD chrome in exact lockstep once LowerHudPresent warms up");
 
             // Bounded-warmup deadlock guard: even if LowerHudPresent NEVER warms up,
-            // DrawCourseHud MUST release by frame 3 (zero permanent missing-HUD deadlock!).
+            // DrawCourseHud MUST release by frame 6 (zero permanent missing-HUD deadlock!).
             seqSnap.TopWipeActive = true;
             (void)ov.HandleInput(seqIn, seqSnap);
             seqSnap.TopWipeActive = false;
             seqIn.LowerHudPresent = false;
-            for (int wf = 0; wf < 3; ++wf) {
+            for (int wf = 0; wf < 6; ++wf) {
                 seqIn.Seconds += 0.016;
                 const auto wRes = ov.HandleInput(seqIn, seqSnap);
                 Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !wRes.HideHud && !wRes.SuppressLowerHud,
-                        "Warmup frames 0..2 keep HideHud=false and SuppressLowerHud=false");
+                        "Warmup frames 0..5 keep HideHud=false and SuppressLowerHud=false");
                 RecordingCanvas wCan(1920.0F, 1080.0F);
                 ov.Draw(wCan, seqIn.Seconds);
-                Require(wCan.Circles == 0 && wCan.FillRects == 0, "Warmup frames 0..2 hold DrawCourseHud");
+                Require(wCan.Circles == 0 && wCan.FillRects == 0, "Warmup frames 0..5 hold DrawCourseHud");
             }
             seqIn.Seconds += 0.016;
             const auto afterCap = ov.HandleInput(seqIn, seqSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !afterCap.HideHud && !afterCap.SuppressLowerHud,
-                    "Warmup cap frame 3 keeps HideHud=false and SuppressLowerHud=false");
+                    "Warmup cap frame 6 keeps HideHud=false and SuppressLowerHud=false");
             RecordingCanvas afterCapCan(1920.0F, 1080.0F);
             ov.Draw(afterCapCan, seqIn.Seconds);
             Require(afterCapCan.Circles > 0 && afterCapCan.FillRects >= 3,
-                    "Warmup DrawCourseHud hold MUST release at frame 3 even if LowerHudPresent stays false (zero deadlock!)");
+                    "Warmup DrawCourseHud hold MUST release at frame 6 even if LowerHudPresent stays false (zero deadlock!)");
 
             // Frame 3: Level end BottomWipeActive = true while TopWipeActive = false (0.4s early):
             // MUST stay CourseHud so zero 1-frame VRAM flash or stranded coins occur!
@@ -1832,6 +1852,14 @@ void TestOverlayModesAndRendering() {
                         hasText(c1p, "Switch to Co-op") && hasText(c1p, "Quit"),
                     "1P Solo WorldMapPause must draw unified 4-option card: Continue / Quick Save / Switch to Co-op / Quit");
 
+            // Verify AlwaysSaveOnMap QoL toggle flips "Quick Save" -> "Save" even pre-Bowser!
+            ov.SetAlwaysSaveOnMapForDisplay(true);
+            RecordingCanvas c1pAlwaysSave(1920.0F, 1080.0F);
+            ov.Draw(c1pAlwaysSave, 10.11);
+            Require(hasText(c1pAlwaysSave, "Save") && !hasText(c1pAlwaysSave, "Quick Save"),
+                    "AlwaysSaveOnMap QoL toggle must display Save in WorldMapPause before World 6 clear");
+            ov.SetAlwaysSaveOnMapForDisplay(false);
+
             // Navigate Down x2 to slot 2 ("Switch to Co-op") and press A -> triggers Co-op toggle!
             wpIn.Pressed = StarboardCtr::TitleOverlayButton::Down;
             const auto d1 = ov.HandleInput(wpIn, wpSnap);
@@ -1942,6 +1970,19 @@ void TestOverlayModesAndRendering() {
                             mapStr.TravelHint != "Travel" &&
                             mapStr.CloseHint != "Close",
                         "All 11 languages must translate WorldMapFullView World / Travel / Close hints");
+                const std::array<std::string_view, 6> kQolKeys = {
+                    "Always allow Return to Map",
+                    "Unlock Return to Map in the Course Pause menu even on uncleared courses",
+                    "Always allow Save on World Map",
+                    "Unlock permanent Save in the World Map Pause menu before clearing World 6",
+                    "Autosave after every level",
+                    "Silently save progress to your active file after clearing any course",
+                };
+                for (const std::string_view qk : kQolKeys) {
+                    const char* qtr = TranslateNsmb2UiText(qk, lang);
+                    Require(qtr != nullptr && qtr[0] != '\0' && std::string_view(qtr) != qk,
+                            "All 11 languages must translate every NSMB2 Gameplay QoL toggle label and description");
+                }
             }
             ov.SetLanguageOverrideForTest("");
         }
@@ -1993,7 +2034,8 @@ void TestOverlayModesAndRendering() {
             const auto d1 = std::chrono::steady_clock::now();
             const double firstDrawMs = std::chrono::duration<double, std::milli>(d1 - d0).count();
             std::printf("  [bench] Async-preloaded first Draw() GPU upload: %.2f ms\n", firstDrawMs);
-            Require(asyncCanvas.Regions.size() == 1U, "Async-preloaded overlay draws WorldMapHud cleanly");
+            Require(asyncCanvas.Regions.empty() && asyncCanvas.Glyphs == 1,
+                    "Async-preloaded overlay draws floating transparent WorldMapHud (-) badge cleanly");
             asyncOv.Shutdown();
         }
     }

@@ -1,19 +1,28 @@
 #pragma once
 
-// Procedural in-place 3D CGFX (.bcres) vertex/index rewrite for NSMB2's
+// Procedural in-place 3D CGFX (.bcres) vertex/index & TEV rewrite for NSMB2's
 // floating door enter-icon prompt (/Model/Map_obj/obj_door.bcres and
 // /Model/Map_obj/obj_door_kinopio.bcres).
 //
 // In vanilla 3DS NSMB2, every standard door and Toad's House door renders a
-// floating 3D D-Pad "+" cross beneath an upward triangle arrow "^". Because
-// Starboard maps L-Stick Up to doors/vines/up-pipes and reserves D-Pad Up for
-// Reserve Items, this header parses each door's CGFX SOBJ shape & interleaved
-// vertex/index streams dynamically at boot (zero hardcoded file offsets, zero
-// copyrighted bytes in git, works across all 10 worldwide ROMs) and rewrites
-// ONLY the 44 isolated D-Pad "+" triangles into a clean 3D beveled circular
-// Switch Left Stick "(L)" cap (40 triangles / 45 vertices + 4 degenerate
-// trailing triangles), leaving the door body, handle, lock, and "^" arrow
-// completely untouched and preserving exact file size.
+// floating 3D D-Pad "+" cross beneath an upward triangle arrow "^", and its
+// material (Normal_door / mat_door_kinopio) ignores vertex color RGB in TEV
+// Stage 0 while leaving TEV Stage 5 (0x0F8) as an unused pass-through and
+// keeping alpha-test & blending disabled (all vanilla door vertices have
+// alpha == 255). Because Starboard maps L-Stick Up to doors/vines/up-pipes and
+// reserves D-Pad Up for Reserve Items, this header parses each door's CGFX SOBJ
+// shape & MTOB fragment commands dynamically at boot (zero hardcoded file
+// offsets, zero copyrighted bytes in git, works across all 10 worldwide ROMs):
+//   1. Rewrites ONLY the 44 isolated D-Pad "+" triangles into a high-contrast
+//      3D beveled circular Switch Left Stick "(L)" cap with a bold white "L"
+//      glyph (40 triangles / 45 vertices + 4 degenerate trailing triangles,
+//      vertex alpha = 0).
+//   2. Patches each door MTOB's unused TEV Stage 5 (0x804F00F8) to PICA200
+//      RGB = Interpolate(Previous, PrimaryColor, PrimaryColor.a), A = Const(1.0).
+//      Every vanilla door vertex (alpha = 255) renders bit-exact vanilla wood,
+//      lighting, "^" arrow, and HD texture pack art, while the "(L)" cap
+//      (alpha = 0) renders crisp true-color Switch charcoal, bright white bevel
+//      rim, and unmistakable bold pure-white "L" with zero grayish-green tint.
 
 #include "starboard_title_hooks.h"
 
@@ -41,6 +50,7 @@ struct Nsmb2DoorIconRewriteResult {
     uint32_t ReplacedVertices = 0U;
     uint32_t NewTriangles = 0U;
     uint32_t NewVertices = 0U;
+    uint32_t PatchedMaterials = 0U;
 };
 
 namespace door_icon_detail {
@@ -144,6 +154,56 @@ inline void WriteVertex(std::span<uint8_t> buf, size_t vOff, const Vertex36& v) 
     buf[vOff + 33U] = v.G;
     buf[vOff + 34U] = v.B;
     buf[vOff + 35U] = v.A;
+}
+
+inline constexpr uint32_t kPicaCmdTevStage5Header = 0x804F00F8U;
+inline constexpr uint32_t kPicaTevPassThroughSources = 0x0E1F0E1FU;
+inline constexpr uint32_t kPicaTevConstOpaqueWhite = 0xFF000000U;
+// Stage 5 true-color alpha-select:
+//   RGB: Interpolate(a=Previous(0xF), b=PrimaryColor(0x0), c=PrimaryColor.aaa(0x0, mod=2))
+//        -> mix(PrimaryColor.rgb, Previous.rgb, PrimaryColor.a)
+//   A:   Replace(Const(0xE) = 1.0)
+inline constexpr uint32_t kPicaTevStage5TrueColorSources = 0x0EEE000FU;
+inline constexpr uint32_t kPicaTevStage5TrueColorModifiers = 0x00000200U;
+inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
+
+// Dynamically locates every CGFX MTOB fragment shader block whose TEV Stage 5
+// (0x804F00F8) is an unused pass-through and patches it to blend between
+// Previous (vanilla textured/lit door when v.A == 255) and true-color
+// PrimaryColor.rgb (crisp Switch "(L)" stick cap when v.A == 0).
+[[nodiscard]] inline uint32_t PatchDoorMtobTevStage5(std::span<uint8_t> bcres) noexcept {
+    if (bcres.size() < 0x300U) {
+        return 0U;
+    }
+    uint32_t patched = 0U;
+    for (size_t pos = 0U; pos + 0x300U <= bcres.size(); ++pos) {
+        if (bcres[pos] != 'M' || bcres[pos + 1U] != 'T' ||
+            bcres[pos + 2U] != 'O' || bcres[pos + 3U] != 'B') {
+            continue;
+        }
+        const size_t scanStart = (pos + 0x280U + 3U) & ~size_t{3U};
+        const size_t scanEnd = std::min(pos + 0x520U, bcres.size() - 20U);
+        for (size_t p = scanStart; p + 20U <= scanEnd; p += 4U) {
+            if (p < 4U) {
+                continue;
+            }
+            if (ReadLe32(bcres, p) != kPicaCmdTevStage5Header) {
+                continue;
+            }
+            if (ReadLe32(bcres, p - 4U) == kPicaTevPassThroughSources &&
+                ReadLe32(bcres, p + 4U) == 0U &&
+                ReadLe32(bcres, p + 8U) == 0U &&
+                ReadLe32(bcres, p + 12U) == kPicaTevConstOpaqueWhite &&
+                ReadLe32(bcres, p + 16U) == 0U) {
+                WriteLe32(bcres, p - 4U, kPicaTevStage5TrueColorSources);
+                WriteLe32(bcres, p + 4U, kPicaTevStage5TrueColorModifiers);
+                WriteLe32(bcres, p + 8U, kPicaTevStage5TrueColorOperations);
+                ++patched;
+                break;
+            }
+        }
+    }
+    return patched;
 }
 
 } // namespace door_icon_detail
@@ -344,28 +404,37 @@ inline void WriteVertex(std::span<uint8_t> buf, size_t vOff, const Vertex36& v) 
                     }
 
                     // Build 45 vertices & 40 CCW front-facing triangles for a crisp 3D
-                    // Switch Left Stick "(L)" cap:
-                    //   - [0..11]  Outer beveled ring perimeter (12-gon, bright silver-white)
-                    //   - [12..23] Inner bevel ring crest       (12-gon, bright white)
-                    //   - [24..35] Recessed charcoal cap rim    (12-gon, dark charcoal)
-                    //   - [36]     Recessed charcoal cap center (1 vert, dark charcoal)
-                    //   - [37..44] Raised bright 3D "L" glyph   (2 overlapping quads = 8 verts, 4 tris)
+                    // high-contrast Switch Left Stick "(L)" cap (vertex alpha = 0 so
+                    // patched TEV Stage 5 renders pure true-color PrimaryColor.rgb with
+                    // zero grayish-green texture tint while vanilla door vertices keep
+                    // alpha = 255 and render 100% bit-exact textured/lit door wood):
+                    //   - [0..11]  Outer beveled ring perimeter (12-gon, cool silver-white)
+                    //   - [12..23] Inner bevel ring crest       (12-gon, pure bright white)
+                    //   - [24..35] Recessed charcoal cap rim    (12-gon, deep Switch charcoal)
+                    //   - [36]     Recessed charcoal cap center (1 vert, subtle dome slate)
+                    //   - [37..44] Bold raised pure-white "L"   (2 quads = 8 verts, 4 tris)
                     // Triangles:
                     //   - 24 tris: outer beveled ring strip (12 quads)
                     //   - 12 tris: recessed inner charcoal cap fan (12 tris)
-                    //   -  4 tris: raised crisp "L" vertical stem + horizontal foot
+                    //   -  4 tris: raised bold pure-white "L" stem + foot
                     //   Total = 40 tris / 45 verts; remaining 4 slots -> degenerate (p0, p0, p0).
                     constexpr uint32_t kSegs = 12U;
                     constexpr float kNeutralU = -0.1583F;
                     constexpr float kNeutralV = 0.7419F;
 
                     const float zRimBack = std::max(minZ + 1.0F, maxZ - 1.55F);
-                    const float zRimFront = maxZ - 0.55F;
-                    const float zCap = maxZ - 0.48F;
+                    const float zRimFront = maxZ - 0.60F;
+                    const float zCap = maxZ - 0.55F;
                     const float zGlyph = maxZ;
 
                     const float rOuter = radius;
-                    const float rInner = radius * 0.76F;
+                    const float rInner = radius * 0.77F;
+
+                    // Patch unused MTOB TEV Stage 5 first so we know whether true-color
+                    // alpha-0 override is active on this .bcres (real doors have MTOB;
+                    // synthetic shape-only unit tests without MTOB fall back cleanly to A=255).
+                    const uint32_t patchedMaterials = PatchDoorMtobTevStage5(bcres);
+                    const uint8_t iconAlpha = (patchedMaterials > 0U) ? 0U : 255U;
 
                     std::array<Vertex36, 45U> newVerts{};
                     for (uint32_t k = 0U; k < kSegs; ++k) {
@@ -373,46 +442,47 @@ inline void WriteVertex(std::span<uint8_t> buf, size_t vOff, const Vertex36& v) 
                         const float ca = std::cos(ang);
                         const float sa = std::sin(ang);
 
-                        // Outer beveled skirt (outward + forward normal for crisp 3D shading)
+                        // Outer beveled skirt (bright silver-white rim)
                         newVerts[k] = {
                             cx + rOuter * ca, cy + rOuter * sa, zRimBack,
                             0.55F * ca, 0.55F * sa, 0.835F,
                             kNeutralU, kNeutralV,
-                            210U, 212U, 218U, 255U,
+                            214U, 220U, 232U, iconAlpha,
                         };
-                        // Bright raised ring lip
+                        // Bright pure-white ring lip
                         newVerts[kSegs + k] = {
                             cx + rInner * ca, cy + rInner * sa, zRimFront,
                             0.18F * ca, 0.18F * sa, 0.984F,
                             kNeutralU, kNeutralV,
-                            244U, 244U, 248U, 255U,
+                            252U, 253U, 255U, iconAlpha,
                         };
-                        // Recessed charcoal inner cap rim (matches native arrow dark gray)
+                        // Deep matte Switch charcoal inner cap rim
                         newVerts[2U * kSegs + k] = {
                             cx + rInner * ca, cy + rInner * sa, zCap,
                             0.0F, 0.0F, 1.0F,
                             kNeutralU, kNeutralV,
-                            70U, 74U, 82U, 255U,
+                            26U, 30U, 40U, iconAlpha,
                         };
                     }
-                    // Center of recessed inner charcoal cap (subtle dome highlight)
+                    // Center of recessed charcoal cap (subtle slate dome highlight)
                     newVerts[36U] = {
-                        cx, cy, zCap + 0.12F,
+                        cx, cy, zCap + 0.14F,
                         0.0F, 0.0F, 1.0F,
                         kNeutralU, kNeutralV,
-                        88U, 92U, 100U, 255U,
+                        48U, 54U, 68U, iconAlpha,
                     };
 
-                    // Crisp raised 3D "L" glyph (vertical stem + horizontal foot, CCW front winding).
+                    // Bold, high-contrast pure-white "L" glyph (CCW front winding).
                     const float lx0 = cx - radius * 0.30F;
-                    const float lx1 = cx - radius * 0.08F;
-                    const float lx2 = cx + radius * 0.34F;
-                    const float lyTop = cy + radius * 0.44F;
-                    const float lyFootTop = cy - radius * 0.22F;
-                    const float lyBot = cy - radius * 0.44F;
+                    const float lx1 = cx - radius * 0.04F;
+                    const float lx2 = cx + radius * 0.36F;
+                    const float lyTop = cy + radius * 0.46F;
+                    const float lyFootTop = cy - radius * 0.20F;
+                    const float lyBot = cy - radius * 0.46F;
 
                     const auto makeGlyphVert = [&](float x, float y) noexcept -> Vertex36 {
-                        return {x, y, zGlyph, 0.0F, 0.0F, 1.0F, kNeutralU, kNeutralV, 250U, 250U, 252U, 255U};
+                        return {x, y, zGlyph, 0.0F, 0.0F, 1.0F, kNeutralU, kNeutralV,
+                                255U, 255U, 255U, iconAlpha};
                     };
                     // Vertical bar: [lx0..lx1, lyBot..lyTop]
                     newVerts[37U] = makeGlyphVert(lx0, lyBot);
@@ -481,6 +551,7 @@ inline void WriteVertex(std::span<uint8_t> buf, size_t vOff, const Vertex36& v) 
                     result.ReplacedVertices = static_cast<uint32_t>(pool.size());
                     result.NewTriangles = static_cast<uint32_t>(newTris.size());
                     result.NewVertices = static_cast<uint32_t>(newVerts.size());
+                    result.PatchedMaterials = patchedMaterials;
                     return result;
                 }
             }

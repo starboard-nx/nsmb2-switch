@@ -58,8 +58,8 @@ inline constexpr uint32_t kColShadow = Rgba(16, 12, 8, 132);
 // white upper arm + recessed center dimple; never a generic circle arrow!).
 void DrawSwitchDpadUpBadge(Canvas& canvas, float cx, float cy, float radius,
                            float s, float alpha) noexcept {
-    const float rad = std::max(7.0F, radius);
-    const float rimW = std::max(1.0F, 1.15F * s);
+    const float rad = std::max(5.0F, radius);
+    const float rimW = std::max(1.0F, 1.05F * s);
     canvas.FillCircle(cx, cy + 1.0F * s, rad, ScaleAlpha(Rgba(10, 12, 18, 145), alpha));
     canvas.FillCircle(cx, cy, rad, ScaleAlpha(Rgba(18, 22, 32, 224), alpha));
     canvas.StrokeCircle(cx, cy, rad, ScaleAlpha(Rgba(248, 240, 210, 224), alpha), rimW);
@@ -655,11 +655,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         StartAssetPreload();
     }
 
-    // Prevent LowerHudRegion matches from ever triggering on non-course screens
-    // (TitleMenu, FileSelect, Option, World Map, OpeningDemo, CourseIn, etc.).
-    if (snap.Valid && snap.Scene != Nsmb2SceneId::Course) {
-        res.SuppressLowerHud = true;
-    }
+    // Suppress LowerHudRegion composition on non-course screens EXCEPT
+    // WorldMapHud (which uses LowerHudRegion 6/7 for the transparent floating
+    // World Map strip; set cleanly right after ClassifyMode below!).
 
     // Inspect lower-screen draw probes (<= 4 quads total!).
     bool mario1PSeen = false;
@@ -841,6 +839,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             mPauseConfirmSlot = 0xFFU;
         } else if (mMode == Nsmb2OverlayMode::CoursePauseHideHud) {
             mCoursePauseCursor = 0U;
+        } else if (mMode == Nsmb2OverlayMode::CourseHud) {
+            mCourseHudSeenLowerHud = false;
         }
     } else if (mModeFrames < 0xFFFFFFFFU) {
         ++mModeFrames;
@@ -851,6 +851,15 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     }
     if (mMode != Nsmb2OverlayMode::CourseHud) {
         mCourseHudWarmupHide = false;
+        mCourseHudSeenLowerHud = false;
+    }
+
+    // Prevent LowerHudRegion lifting on Title/FileSelect/Option/Shop/CoinRush/
+    // FullWorldMap/Pause/Cutscene while permitting CourseHud (Regions 0..5) and
+    // WorldMapHud (transparent floating map strip Regions 6..7)!
+    if (mMode != Nsmb2OverlayMode::CourseHud && mMode != Nsmb2OverlayMode::WorldMapHud &&
+        snap.Valid && snap.Scene != Nsmb2SceneId::Course) {
+        res.SuppressLowerHud = true;
     }
 
     switch (mMode) {
@@ -903,9 +912,11 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
-            if (px >= card.OuterCard.X && px <= card.OuterCard.X + card.OuterCard.W &&
+            const float badgePad = 28.0F * (mLastCanvasH / 720.0F);
+            if (px >= card.OuterCard.X && px <= card.OuterCard.X + card.OuterCard.W + badgePad &&
                 py >= card.OuterCard.Y && py <= card.OuterCard.Y + card.OuterCard.H) {
                 res.SwallowPointer = true;
+                res.SuppressLowerHud = true;
                 mFullWorldMapOpen = true;
                 const uint8_t curW = (snap.Valid && snap.ActiveSaveSlot < 3U &&
                                       snap.SaveSlots[snap.ActiveSaveSlot].World < 9U)
@@ -920,6 +931,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     case Nsmb2OverlayMode::WorldMapFullView: {
         // Full real 3DS CourseSelect_00 world graph with D-Pad/A/B travel + 1:1 touch!
         res.SuppressAutoModal = true;
+        res.SuppressLowerHud = true;
         res.SwallowSticks = true;
         res.SwallowButtons |= (B::Up | B::Down | B::Left | B::Right |
                                B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR);
@@ -1080,12 +1092,16 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         break;
 
     case Nsmb2OverlayMode::CourseHud: {
-        // After CutsceneClean or CoursePauseHideHud cleared HideHud/SuppressLowerHud,
-        // hold DrawCourseHud (Star Coins + Top-Center Reserve/P-Meter) for up to 2
-        // warmup frames while !input.LowerHudPresent so every HUD element appears in
-        // 100% single-frame lockstep. NEVER set res.HideHud or res.SuppressLowerHud
-        // here (HideHud also disables LowerHudCompose!).
-        mCourseHudWarmupHide = mPrevHidHud && !input.LowerHudPresent && mModeFrames < 3U;
+        // Synchronize custom CourseHud (Star Coins + bottom-corner Reserve/P-Meter)
+        // to the exact frame native LowerHud (Lives/Score/Coins/Timer) latches after
+        // level entry, pipe transitions, or unpause so nothing pops in 1 frame early!
+        // Capped at 6 frames so fallback never stays stuck hidden. NEVER set
+        // res.HideHud or res.SuppressLowerHud here (HideHud blocks LowerHudCompose).
+        const bool prevHideFrame0 = mPrevHidHud && (mModeFrames == 0U);
+        if (!prevHideFrame0 && input.LowerHudPresent) {
+            mCourseHudSeenLowerHud = true;
+        }
+        mCourseHudWarmupHide = prevHideFrame0 || (!mCourseHudSeenLowerHud && mModeFrames < 6U);
         // During active unpaused gameplay in ScCourse:
         //   - Strip ONLY 3DS DpadUp (B::Up -> HID bit 6) so L-Stick Up enters
         //     doors/vines/up-pipes 100% natively while D-Pad Up NEVER enters doors!
@@ -1378,8 +1394,8 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
 }
 
 void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept {
-    // 0-frame post-pause / post-wipe lockstep so every HUD element returns together.
-    if ((mPrevHidHud && mModeFrames == 0U) || mCourseHudWarmupHide) {
+    // Single-frame lockstep with native LowerHud (Lives/Score/Coins/Timer).
+    if (mCourseHudWarmupHide) {
         return;
     }
     // Toad's House Clean HUD: hide the 3 empty Star Coin slots AND Reserve
@@ -1554,30 +1570,34 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
         }
     }
 
-    // Pass 6 (FontAtlas): Switch D-Pad Up cross badges on bottom-right rim (+ 2P M / L tags).
+    // Pass 6 (FontAtlas): compact Switch D-Pad Up cross badges docked on the
+    // medallion rim (1P/P1 bottom-right rim, 2P P2 mirrored bottom-left rim) +
+    // subtle 2P M / L corner tags.
     for (uint8_t p = 0U; p < medallionCount; ++p) {
         const Rect& r = reserveRects[p];
         const float cx = r.X + r.W * 0.5F;
         const float cy = r.Y + r.H * 0.5F;
         const float outerR = r.W * 0.5F;
-        const float badgeR = (mIs2PCourse ? 5.6F : 6.2F) * scale;
-        const float badgeCx = !mIs2PCourse
-            ? (w * 0.5F + (kReserveDpadBadgeX - 200.0F) * scale)
-            : (cx + outerR * 0.70F);
-        const float badgeCy = !mIs2PCourse
-            ? (kReserveDpadBadgeY * scale)
-            : (cy + outerR * 0.70F);
+        const bool isRightCorner = (mIs2PCourse && p == 1U);
+        const float badgeR =
+            (mIs2PCourse ? kReserveDpadBadgeRadius2P : kReserveDpadBadgeRadius1P) * scale;
+        const float badgeCx = isRightCorner
+            ? (cx - outerR * 0.72F)
+            : (cx + outerR * 0.72F);
+        const float badgeCy = cy + outerR * 0.72F;
         DrawSwitchDpadUpBadge(canvas, badgeCx, badgeCy, badgeR, s, 0.98F);
 
         if (mIs2PCourse) {
-            const float tagR = 5.2F * scale;
-            const float tagCx = cx - outerR * 0.70F;
-            const float tagCy = cy - outerR * 0.70F;
+            const float tagR = 4.2F * scale;
+            const float tagCx = isRightCorner
+                ? (cx + outerR * 0.72F)
+                : (cx - outerR * 0.72F);
+            const float tagCy = cy - outerR * 0.72F;
             const uint32_t tagFill = (p == 0U) ? Rgba(224, 38, 32, 245) : Rgba(36, 176, 68, 245);
             const std::string_view tagText = (p == 0U) ? "M" : "L";
             canvas.FillCircle(tagCx, tagCy + 0.8F * s, tagR, Rgba(12, 14, 20, 150));
             canvas.FillCircle(tagCx, tagCy, tagR, tagFill);
-            canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.1F * s));
+            canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * s));
             const float fSz = tagR * 1.38F;
             const auto ts = canvas.MeasureText(Font::Title, fSz, tagText);
             canvas.Text(Font::Title, fSz, tagCx - ts.W * 0.5F, tagCy - ts.H * 0.54F,
@@ -1585,57 +1605,47 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
         }
     }
 
-    // Pass 7: Top-Center NSMBUD 1P / 2P P-Meter & P-Wing directly below Reserve medallions.
+    // Pass 7: Slim, borderless, auto-hide P-Meter beside each player's bottom-corner
+    // Reserve medallion. Hidden completely at idle (Charge == 0 && !Flashing && !Flying)
+    // so it never clutters the corner; appears cleanly without any dark pill backing
+    // as soon as Mario or Luigi charges P-speed, reaches full P-speed, or flies!
     if (mSnap.Valid && mSnap.PMeterValid) {
-        const auto drawPMeterRow = [&](uint8_t playerIdx, uint8_t rowIdx, bool compact2P) noexcept {
+        const auto drawBorderlessPMeter = [&](uint8_t playerIdx) noexcept {
             const Nsmb2PMeterState& pm = mSnap.PMeters[playerIdx];
-            if (!pm.Visible) {
+            if (!pm.Visible || !pm.Active) {
                 return;
             }
-            const Rect box = ComputePMeterRect(w, h, compact2P, rowIdx);
-            const float rad = box.H * 0.50F;
-            const bool flashBright = !pm.Flashing || (std::fmod(seconds * 12.0, 2.0) < 1.0);
-            const uint32_t pillRim = pm.Flashing
-                ? (flashBright ? Rgba(255, 224, 72, 240) : Rgba(255, 168, 36, 210))
-                : Rgba(240, 234, 212, 165);
-            canvas.FillRect({box.X, box.Y + 1.0F * s, box.W, box.H}, Rgba(10, 12, 18, 120), rad);
-            canvas.FillRect(box, Rgba(16, 20, 32, 168), rad);
-            canvas.StrokeRect(box, pillRim, rad, std::max(1.0F, 1.2F * s));
-
-            float xCur = box.X + box.H * 0.34F;
+            const Rect box = ComputePMeterRect(w, h, mIs2PCourse, playerIdx);
             const float rowCy = box.Y + box.H * 0.5F;
-            if (compact2P) {
-                const float badgeR = box.H * 0.38F;
-                const float tagCx = xCur + badgeR;
-                const uint32_t tagFill = (playerIdx == 0U)
-                    ? Rgba(224, 38, 32, 245) : Rgba(36, 176, 68, 245);
-                const std::string_view tagText = (playerIdx == 0U) ? "M" : "L";
-                canvas.FillCircle(tagCx, rowCy, badgeR, tagFill);
-                const float fSz = badgeR * 1.40F;
-                const auto ts = canvas.MeasureText(Font::Title, fSz, tagText);
-                canvas.Text(Font::Title, fSz, tagCx - ts.W * 0.5F, rowCy - ts.H * 0.54F,
-                            kColWhite, tagText);
-                xCur = tagCx + badgeR + box.H * 0.24F;
-            }
+            const bool flashBright = !pm.Flashing || (std::fmod(seconds * 12.0, 2.0) < 1.0);
+            const float shDy = std::max(1.0F, 1.2F * s);
+            const uint32_t dropShadow = Rgba(10, 12, 18, 175);
 
-            const float pIconSz = box.H * 0.86F;
-            const float arrowsAvailW = std::max(12.0F, (box.X + box.W - box.H * 0.24F - pIconSz) - xCur);
+            const float pIconSz = box.H * 0.96F;
+            const float arrowsAvailW = std::max(12.0F, box.W - pIconSz - 2.0F * s);
             const float triPitch = arrowsAvailW / 6.0F;
-            const float triSz = std::min(box.H * 0.68F, triPitch * 0.94F);
+            const float triSz = std::min(box.H * 0.78F, triPitch * 0.96F);
             const uint32_t litTriCol = pm.Flashing
                 ? (flashBright ? Rgba(255, 232, 74, 255) : Rgba(255, 255, 255, 255))
                 : Rgba(255, 252, 232, 255);
-            const uint32_t dimTriCol = Rgba(64, 72, 90, 175);
+            const uint32_t dimTriCol = Rgba(210, 218, 232, 115);
 
             for (uint8_t b = 0U; b < 6U; ++b) {
                 const bool lit = (pm.LitBars > b);
-                const float ax = xCur + (static_cast<float>(b) + 0.5F) * triPitch;
+                const float ax = box.X + (static_cast<float>(b) + 0.5F) * triPitch;
                 if (mTexPMeterTriangle != 0U) {
+                    canvas.Image(mTexPMeterTriangle,
+                                 {ax - triSz * 0.5F, rowCy - triSz * 0.5F + shDy, triSz, triSz},
+                                 0.0F, 0.0F, 1.0F, 1.0F, dropShadow);
                     canvas.Image(mTexPMeterTriangle,
                                  {ax - triSz * 0.5F, rowCy - triSz * 0.5F, triSz, triSz},
                                  0.0F, 0.0F, 1.0F, 1.0F, lit ? litTriCol : dimTriCol);
                 } else {
-                    const float half = triSz * 0.42F;
+                    const float half = triSz * 0.44F;
+                    canvas.FillTriangle(ax - half, rowCy - half + shDy,
+                                        ax + half, rowCy + shDy,
+                                        ax - half, rowCy + half + shDy,
+                                        dropShadow);
                     canvas.FillTriangle(ax - half, rowCy - half,
                                         ax + half, rowCy,
                                         ax - half, rowCy + half,
@@ -1643,18 +1653,22 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
                 }
             }
 
-            const float pCx = box.X + box.W - box.H * 0.24F - pIconSz * 0.5F;
+            const float pCx = box.X + box.W - pIconSz * 0.5F;
             const bool pLit = pm.Flashing || (pm.LitBars >= 7U);
             const uint32_t pCol = pLit
                 ? (flashBright ? Rgba(255, 228, 64, 255) : Rgba(255, 255, 255, 255))
-                : Rgba(96, 104, 122, 185);
+                : Rgba(210, 218, 232, 130);
             if (mTexPMeterP != 0U) {
+                canvas.Image(mTexPMeterP,
+                             {pCx - pIconSz * 0.5F, rowCy - pIconSz * 0.5F + shDy, pIconSz, pIconSz},
+                             0.0F, 0.0F, 1.0F, 1.0F, dropShadow);
                 canvas.Image(mTexPMeterP,
                              {pCx - pIconSz * 0.5F, rowCy - pIconSz * 0.5F, pIconSz, pIconSz},
                              0.0F, 0.0F, 1.0F, 1.0F, pCol);
             } else {
+                canvas.FillCircle(pCx, rowCy + shDy, pIconSz * 0.44F, dropShadow);
                 canvas.FillCircle(pCx, rowCy, pIconSz * 0.44F,
-                                  pLit ? Rgba(236, 170, 24, 240) : Rgba(46, 52, 68, 210));
+                                  pLit ? Rgba(236, 170, 24, 240) : Rgba(46, 52, 68, 175));
                 const float pfSz = pIconSz * 0.68F;
                 const auto pts = canvas.MeasureText(Font::Title, pfSz, "P");
                 canvas.Text(Font::Title, pfSz, pCx - pts.W * 0.5F, rowCy - pts.H * 0.54F,
@@ -1662,47 +1676,27 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             }
         };
 
-        if (!mIs2PCourse) {
-            if (mSnap.PMeters[0].Visible) {
-                drawPMeterRow(0U, 0U, false);
-            }
-        } else {
-            // Collapse cleanly to the top row if ONLY P2 has Super Leaf / White Tanooki!
-            uint8_t nextRow = 0U;
-            if (mSnap.PMeters[0].Visible) {
-                drawPMeterRow(0U, nextRow++, true);
-            }
-            if (mSnap.PMeters[1].Visible) {
-                drawPMeterRow(1U, nextRow++, true);
-            }
+        drawBorderlessPMeter(0U);
+        if (mIs2PCourse) {
+            drawBorderlessPMeter(1U);
         }
     }
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
+    // CourseSelect_00 world nodes, connecting paths, Mario/Luigi, Castles, and
+    // Towers are lifted directly with true alpha transparency by PICA
+    // LowerHudRegion 6 (zero opaque card background or gray frame!). Draw only
+    // the compact (-) Switch badge cleanly tucked beside the floating strip.
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
 
     const auto card = ComputeWorldMapCardLayout(w, h);
     const Rect& m = card.MapScreenRect;
-
-    StarboardCtr::TitleOverlayScreenRegion region{};
-    region.Target = m;
-    region.SourceLeft = kWorldMapSrcLeft;
-    region.SourceTop = kWorldMapSrcTop;
-    region.SourceRight = kWorldMapSrcRight;
-    region.SourceBottom = kWorldMapSrcBottom;
-    region.Round = false;
-    canvas.ScreenRegion(region);
-
-    canvas.StrokeRect({m.X - 1.0F * s, m.Y + 1.5F * s, m.W + 2.0F * s, m.H + 2.0F * s},
-                      ScaleAlpha(kColShadow, 0.55F), 2.0F * s, std::max(2.0F, 3.0F * s));
-    canvas.StrokeRect(m, Rgba(172, 172, 172, 245), 2.0F * s, std::max(1.5F, 2.0F * s));
-
-    const float glyphSz = std::max(18.0F, 20.0F * s);
+    const float glyphSz = std::max(16.0F, 18.0F * s);
     const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h);
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 1.0F);
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 0.96F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
@@ -2150,7 +2144,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
         : std::string(mLangOverride);
     const std::array<std::string_view, 4> enKeys = {{
         "Continue",
-        mSnap.SaveUnlocked ? "Save" : "Quick Save",
+        (mSnap.SaveUnlocked || mAlwaysSaveOnMapForDisplay) ? "Save" : "Quick Save",
         mCoopActiveForDisplay ? "Switch to Solo" : "Switch to Co-op",
         "Quit",
     }};
@@ -2225,6 +2219,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mPauseConfirmSlot = 0xFFU;
     mPauseConfirmFlashAt = -10.0;
     mCoopActiveForDisplay = false;
+    mAlwaysSaveOnMapForDisplay = false;
     mCoopToggleRequested = false;
     mPrevPointerDown = false;
     mCoopToggleFlashAt = -10.0;
@@ -2233,6 +2228,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mCutsceneHidesHud = false;
     mPrevHidHud = false;
     mCourseHudWarmupHide = false;
+    mCourseHudSeenLowerHud = false;
     mModeFrames = 0U;
     mIsMoonCoinCourse = false;
     mTitleFadeAlpha = 0.0F;

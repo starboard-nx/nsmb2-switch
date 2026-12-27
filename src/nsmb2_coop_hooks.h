@@ -28,6 +28,7 @@
 
 #include "nsmb2_coop_camera.h"
 #include "nsmb2_coop_signatures.h"
+#include "nsmb2_ui_guest_state.h"
 #include "starboard_coop.h"
 #include "starboard_coop_input.h"
 #include "starboard_title_hooks.h"
@@ -117,6 +118,36 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 3U> kNsmb2CoopSet
      false},
 }};
 
+// Optional NSMB2 Gameplay QoL toggles exposed in Settings -> Cheats (all off by
+// default; verified fail-closed across all 10 worldwide builds, zero timed input
+// injection, zero save-file progression flag corruption).
+inline constexpr std::array<StarboardCtr::TitleCheatRowSpec, 3U> kNsmb2CheatRows{{
+    {"always_return_to_map",
+     "qol_always_return_to_map",
+     "NSMB2_ALWAYS_RETURN_TO_MAP",
+     "Always allow Return to Map",
+     "Unlock Return to Map in the Course Pause menu even on uncleared courses",
+     {},
+     "Cheats",
+     false},
+    {"always_save_on_map",
+     "qol_always_save_on_map",
+     "NSMB2_ALWAYS_SAVE_ON_MAP",
+     "Always allow Save on World Map",
+     "Unlock permanent Save in the World Map Pause menu before clearing World 6",
+     {},
+     "Cheats",
+     false},
+    {"autosave_after_level",
+     "qol_autosave_after_level",
+     "NSMB2_AUTOSAVE_AFTER_LEVEL",
+     "Autosave after every level",
+     "Silently save progress to your active file after clearing any course",
+     {},
+     "Cheats",
+     false},
+}};
+
 class Nsmb2CoopHooks {
   public:
     enum class BuildSupport : uint8_t {
@@ -142,6 +173,8 @@ class Nsmb2CoopHooks {
         bool TitleModePatched = false;
         bool PlayerCollisionHookPatched = false;
         bool CoursePausePatched = false;
+        bool MapPauseSavePatched = false;
+        bool MapPauseQolResolved = false;
         bool CourseSceneExecPatched = false;
         bool PlayerObjExecPatched = false;
         bool DynamicCameraActive = false;
@@ -178,6 +211,8 @@ class Nsmb2CoopHooks {
         uint64_t PlayerCollisionsSuppressed = 0U;
         uint64_t DynamicCameraFrames = 0U;
         uint64_t MenuDiagonalSticksFiltered = 0U;
+        uint64_t MapSaveUnlockedCalls = 0U;
+        uint64_t AutosavesTriggered = 0U;
         uint64_t ChainFaults = 0U;
     };
 
@@ -361,6 +396,34 @@ class Nsmb2CoopHooks {
         return mSoloCameraEnabled.load(std::memory_order_acquire);
     }
 
+    void SetAlwaysReturnToMapEnabled(bool enabled) noexcept {
+        mAlwaysReturnToMap.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool AlwaysReturnToMapEnabled() const noexcept {
+        return mAlwaysReturnToMap.load(std::memory_order_acquire);
+    }
+
+    void SetAlwaysSaveOnMapEnabled(bool enabled) noexcept {
+        mAlwaysSaveOnMap.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool AlwaysSaveOnMapEnabled() const noexcept {
+        return mAlwaysSaveOnMap.load(std::memory_order_acquire);
+    }
+
+    void SetAutosaveAfterLevelEnabled(bool enabled) noexcept {
+        mAutosaveAfterLevel.store(enabled, std::memory_order_release);
+        if (!enabled) {
+            mAutosavePending = false;
+            mAutosaveSawNativeSave = false;
+        }
+    }
+
+    [[nodiscard]] bool AutosaveAfterLevelEnabled() const noexcept {
+        return mAutosaveAfterLevel.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
     [[nodiscard]] bool SettingsEnabled() const noexcept {
         return mSettingsEnabled.load(std::memory_order_acquire);
@@ -470,10 +533,12 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
-               SoloCameraEnabled() || mStats.RootTaskPatched || mStats.CoursePausePatched ||
-               mStats.CourseSceneExecPatched || mStats.PlayerObjExecPatched ||
-               mGuestCoopActive || !PlayerCollisionEnabled() ||
-               mStats.PlayerCollisionHookPatched;
+               SoloCameraEnabled() || AlwaysReturnToMapEnabled() ||
+               AlwaysSaveOnMapEnabled() || AutosaveAfterLevelEnabled() ||
+               mStats.RootTaskPatched || mStats.CoursePausePatched ||
+               mStats.MapPauseSavePatched || mStats.CourseSceneExecPatched ||
+               mStats.PlayerObjExecPatched || mGuestCoopActive ||
+               !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
     }
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
@@ -493,7 +558,14 @@ class Nsmb2CoopHooks {
                pc == nsmb2_coop::kCoopCoursePauseMainBeginPostPc ||
                pc == nsmb2_coop::kCoopCoursePauseMainBeginDonePc ||
                pc == nsmb2_coop::kCoopCamCourseExecPc ||
-               pc == nsmb2_coop::kCoopCamPlayerExecPc;
+               pc == nsmb2_coop::kCoopCamPlayerExecPc ||
+               pc == nsmb2_coop::kQolMapPauseMainBeginPc ||
+               pc == nsmb2_coop::kQolMapPauseMainBeginPostPc ||
+               pc == nsmb2_coop::kQolMapPauseMainExecPc ||
+               pc == nsmb2_coop::kQolMapPauseMainExecPostPc ||
+               pc == nsmb2_coop::kQolAutosaveCopyPc ||
+               pc == nsmb2_coop::kQolAutosaveStartPc ||
+               pc == nsmb2_coop::kQolAutosaveDonePc;
     }
 
     [[nodiscard]] const char* CurrentModeMarker() const noexcept {
@@ -508,7 +580,7 @@ class Nsmb2CoopHooks {
 
     void ResetIdleState() noexcept {
         if (mPackChain.Active() || mTitleMatchChain.Active() || mTitleModeChain.Active() ||
-            mCoursePauseChain.Active()) {
+            mCoursePauseChain.Active() || mMapSaveChain.Active() || mAutosaveChain.Active()) {
             return;
         }
         mPendingMidFrameSync = false;
@@ -532,6 +604,18 @@ class Nsmb2CoopHooks {
         mTitleMatchChain = {};
         mTitleModeChain = {};
         mCoursePauseChain = {};
+        mMapSaveChain = {};
+        mAutosaveChain = {};
+        mMapPauseQol = {};
+        mBowserFlagSpoofed = false;
+        mSavedBowserFlagAddr = 0U;
+        mSavedBowserFlagOrig = 0U;
+        mAutosaveInMainCourse = false;
+        mAutosavePending = false;
+        mAutosaveSawNativeSave = false;
+        mAutosavePendingGameData = 0U;
+        mAutosavePendingSaveMgr = 0U;
+        mAutosavePendingSlot = 0U;
         mPendingTitleLayout = 0U;
         mPendingTitleModeCtrl = 0U;
         mPendingTitleModeChoice = 0U;
@@ -576,6 +660,8 @@ class Nsmb2CoopHooks {
         mStats.TitleModePatched = false;
         mStats.PlayerCollisionHookPatched = false;
         mStats.CoursePausePatched = false;
+        mStats.MapPauseSavePatched = false;
+        mStats.MapPauseQolResolved = false;
         mStats.CourseSceneExecPatched = false;
         mStats.PlayerObjExecPatched = false;
         mStats.DynamicCameraActive = false;
@@ -596,6 +682,7 @@ class Nsmb2CoopHooks {
         const bool prevTitleModePatched = mStats.TitleModePatched;
         const bool prevCollisionPatched = mStats.PlayerCollisionHookPatched;
         const bool prevCoursePausePatched = mStats.CoursePausePatched;
+        const bool prevMapPauseSavePatched = mStats.MapPauseSavePatched;
         const bool prevCamPatched =
             mStats.CourseSceneExecPatched && mStats.PlayerObjExecPatched;
 
@@ -666,6 +753,7 @@ class Nsmb2CoopHooks {
         }
 
         const bool wantCoopHooks = EffectiveEnabled() || mGuestCoopActive;
+        const bool wantCoursePauseHook = wantCoopHooks || AlwaysReturnToMapEnabled();
         const bool wantCameraHooks = wantCoopHooks || SoloCameraEnabled();
 
         if (wantCoopHooks) {
@@ -677,19 +765,58 @@ class Nsmb2CoopHooks {
             } else {
                 mStats.RootTaskPatched = false;
             }
-            if (!mStats.CoursePausePatched) {
-                const auto cpState = starboard::coop::ApplySlotPatch(memory, coursePauseSpec);
-                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
-            }
         } else {
             if (!mPackChain.Active() && mStats.RootTaskPatched) {
                 const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
                 mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
             }
+        }
+
+        if (wantCoursePauseHook) {
+            if (!mStats.CoursePausePatched) {
+                const auto cpState = starboard::coop::ApplySlotPatch(memory, coursePauseSpec);
+                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
+            }
+        } else {
             if (!mCoursePauseChain.Active() && mStats.CoursePausePatched) {
                 const auto cpState = starboard::coop::RevertSlotPatch(memory, coursePauseSpec);
                 mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
             }
+        }
+
+        // Dynamic fail-closed resolution of MapPauseMgr vtable + SaveMgr calls
+        // (verified ARM32 opcode fingerprints across all 10 worldwide ROMs).
+        const bool wantMapPauseQol = AlwaysSaveOnMapEnabled() || AutosaveAfterLevelEnabled();
+        if (wantMapPauseQol && !mMapPauseQol.Resolved) {
+            TryResolveMapPauseQol(memory);
+            mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
+        }
+        if (AlwaysSaveOnMapEnabled() && mMapPauseQol.Resolved) {
+            if (!mStats.MapPauseSavePatched) {
+                const auto mpBeginSpec = MapPauseMainBeginSlotSpec();
+                const auto mpExecSpec = MapPauseMainExecSlotSpec();
+                const auto s1 = starboard::coop::ApplySlotPatch(memory, mpBeginSpec);
+                const auto s2 = starboard::coop::ApplySlotPatch(memory, mpExecSpec);
+                mStats.MapPauseSavePatched =
+                    (s1 == starboard::coop::SlotState::Patched &&
+                     s2 == starboard::coop::SlotState::Patched);
+                if (!mStats.MapPauseSavePatched) {
+                    if (s1 == starboard::coop::SlotState::Patched) {
+                        (void)starboard::coop::RevertSlotPatch(memory, mpBeginSpec);
+                    }
+                    if (s2 == starboard::coop::SlotState::Patched) {
+                        (void)starboard::coop::RevertSlotPatch(memory, mpExecSpec);
+                    }
+                }
+            }
+        } else if (!mMapSaveChain.Active() && mStats.MapPauseSavePatched && mMapPauseQol.Resolved) {
+            const auto mpBeginSpec = MapPauseMainBeginSlotSpec();
+            const auto mpExecSpec = MapPauseMainExecSlotSpec();
+            const auto s1 = starboard::coop::RevertSlotPatch(memory, mpBeginSpec);
+            const auto s2 = starboard::coop::RevertSlotPatch(memory, mpExecSpec);
+            mStats.MapPauseSavePatched =
+                (s1 == starboard::coop::SlotState::Patched ||
+                 s2 == starboard::coop::SlotState::Patched);
         }
 
         if (wantCameraHooks) {
@@ -775,6 +902,7 @@ class Nsmb2CoopHooks {
                (mStats.TitleModePatched != prevTitleModePatched) ||
                (mStats.PlayerCollisionHookPatched != prevCollisionPatched) ||
                (mStats.CoursePausePatched != prevCoursePausePatched) ||
+               (mStats.MapPauseSavePatched != prevMapPauseSavePatched) ||
                (curCamPatched != prevCamPatched);
     }
 
@@ -820,6 +948,24 @@ class Nsmb2CoopHooks {
             target = OnDynamicCameraHookPre(memory, mBuild->Addresses.PlayerObjExecOrigPc);
         } else if (pc == nsmb2_coop::kCoopCamCourseExecPc) {
             target = OnDynamicCameraHookPre(memory, mBuild->Addresses.CourseSceneExecOrigPc);
+        } else if (pc == nsmb2_coop::kQolMapPauseMainBeginPc) {
+            target = OnQolMapPauseMainPre(
+                state.r, memory, mMapPauseQol.MainBeginOrigPc,
+                nsmb2_coop::kQolMapPauseMainBeginPostPc);
+        } else if (pc == nsmb2_coop::kQolMapPauseMainBeginPostPc) {
+            target = OnQolMapPauseMainPost(state.r, memory);
+        } else if (pc == nsmb2_coop::kQolMapPauseMainExecPc) {
+            target = OnQolMapPauseMainPre(
+                state.r, memory, mMapPauseQol.MainExecOrigPc,
+                nsmb2_coop::kQolMapPauseMainExecPostPc);
+        } else if (pc == nsmb2_coop::kQolMapPauseMainExecPostPc) {
+            target = OnQolMapPauseMainPost(state.r, memory);
+        } else if (pc == nsmb2_coop::kQolAutosaveCopyPc) {
+            target = OnQolAutosaveCopy(state.r);
+        } else if (pc == nsmb2_coop::kQolAutosaveStartPc) {
+            target = OnQolAutosaveStart(state.r);
+        } else if (pc == nsmb2_coop::kQolAutosaveDonePc) {
+            target = OnQolAutosaveDone(state.r);
         }
         if (target == 0U) {
             return false;
@@ -1001,22 +1147,11 @@ class Nsmb2CoopHooks {
             return origPc;
         }
 
-        // Feed P1 & P2 Right-Stick peek (larger deflection wins in 2P Co-op).
-        float peekX = 0.0F;
-        float peekY = 0.0F;
-        if (mP1RightStickSource != nullptr) {
-            mP1RightStickSource(mP1RightStickContext, &peekX, &peekY);
-        }
-        if (inCoopCourse && mLastPort1.Joined && mLastPort1.Connected) {
-            const float p2Rx = static_cast<float>(mLastPort1.CStickX) / 154.0F;
-            const float p2Ry = static_cast<float>(mLastPort1.CStickY) / 154.0F;
-            if ((p2Rx * p2Rx + p2Ry * p2Ry) > (peekX * peekX + peekY * peekY)) {
-                peekX = p2Rx;
-                peekY = p2Ry;
-            }
-        }
-        camIn.PeekStickX = peekX;
-        camIn.PeekStickY = peekY;
+        // Right-Stick course camera panning is disabled (matching NSMBUD's
+        // automatic course camera framing; keeps 2P dynamic zoom and 16:9
+        // narrow-room horizontal centering untouched).
+        camIn.PeekStickX = 0.0F;
+        camIn.PeekStickY = 0.0F;
 
         const auto camOut = mDynamicCamera.Step(camIn);
         mStats.DynamicCameraActive = camOut.Active;
@@ -1044,7 +1179,7 @@ class Nsmb2CoopHooks {
     uint32_t OnCoursePauseMainBegin(uint32_t* r, Memory& mem) noexcept {
         using Off = nsmb2_coop::Nsmb2CoopOffsets;
         const auto& kAddr = mBuild->Addresses;
-        if (!mGuestCoopActive || mCoursePauseChain.Active()) {
+        if ((!mGuestCoopActive && !AlwaysReturnToMapEnabled()) || mCoursePauseChain.Active()) {
             return kAddr.CoursePauseMainBeginOrigPc;
         }
         uint32_t scCourse = 0U;
@@ -1109,6 +1244,389 @@ class Nsmb2CoopHooks {
         (void)mCoursePauseChain.Returned(r);
         ++mStats.CoopReturnToMapEnabled;
         return mCoursePauseChain.Finish(r, true);
+    }
+
+    struct MapPauseQolTargets {
+        bool Resolved = false;
+        uint32_t MainBeginSlot = 0U;
+        uint32_t MainBeginOrigPc = 0U;
+        uint32_t MainExecSlot = 0U;
+        uint32_t MainExecOrigPc = 0U;
+        uint32_t PrepareSavePc = 0U;
+        uint32_t CopyToSaveBufferPc = 0U;
+        uint32_t StartSavePc = 0U;
+    };
+
+    [[nodiscard]] static constexpr uint32_t DecodeArmBlTarget(
+        uint32_t instrPc, uint32_t word) noexcept {
+        if ((word & 0xFF000000U) != 0xEB000000U) {
+            return 0U;
+        }
+        int32_t imm24 = static_cast<int32_t>(word & 0x00FFFFFFU);
+        if ((imm24 & 0x00800000) != 0) {
+            imm24 |= static_cast<int32_t>(0xFF000000U);
+        }
+        return static_cast<uint32_t>(
+            static_cast<int64_t>(instrPc) + 8LL + (static_cast<int64_t>(imm24) << 2));
+    }
+
+    [[nodiscard]] starboard::coop::SlotPatchSpec MapPauseMainBeginSlotSpec() const noexcept {
+        return {
+            mMapPauseQol.MainBeginSlot,
+            mMapPauseQol.MainBeginOrigPc,
+            nsmb2_coop::kQolMapPauseMainBeginPc,
+        };
+    }
+
+    [[nodiscard]] starboard::coop::SlotPatchSpec MapPauseMainExecSlotSpec() const noexcept {
+        return {
+            mMapPauseQol.MainExecSlot,
+            mMapPauseQol.MainExecOrigPc,
+            nsmb2_coop::kQolMapPauseMainExecPc,
+        };
+    }
+
+    // Dynamically discovers and opcode-verifies MapPauseMgr's vtable slots
+    // (+0x3C State_MainMenu::begin, +0x40 State_MainMenu::exec) and permanent
+    // save chain (prepareSave / copyToSaveBuffer / startSave inside +0x88
+    // State_Saving::exec) across all 10 worldwide ROMs. Fails closed on any
+    // address or instruction mismatch.
+    template <typename Memory>
+    void TryResolveMapPauseQol(const Memory& mem) noexcept {
+        if (mBuild == nullptr || mMapPauseQol.Resolved) {
+            return;
+        }
+        const Nsmb2UiAddressTable* uiAddrs = FindNsmb2UiAddresses(mBuild->Region);
+        if (uiAddrs == nullptr || !uiAddrs->Supported || uiAddrs->MapPauseMgrInstance == 0U) {
+            return;
+        }
+        const Nsmb2BuildInfo* buildInfo = nullptr;
+        for (const auto& b : kNsmb2KnownBuilds) {
+            if (b.Region == mBuild->Region) {
+                buildInfo = &b;
+                break;
+            }
+        }
+        if (buildInfo == nullptr) {
+            return;
+        }
+        const auto isTextPc = [&](uint32_t pc) noexcept -> bool {
+            return (pc & 3U) == 0U &&
+                   pc >= buildInfo->Segments.TextAddress &&
+                   pc + 0x20U <= buildInfo->Segments.TextAddress + buildInfo->Segments.TextSize;
+        };
+        const auto isRodataSlot = [&](uint32_t addr) noexcept -> bool {
+            return (addr & 3U) == 0U &&
+                   addr >= buildInfo->Segments.RodataAddress &&
+                   addr + 4U <= buildInfo->Segments.RodataAddress + buildInfo->Segments.RodataSize;
+        };
+
+        uint32_t mapPauseMgr = 0U;
+        uint32_t vtable = 0U;
+        if (!ReadGuestPtr(mem, uiAddrs->MapPauseMgrInstance, &mapPauseMgr) ||
+            !mem.Read32(mapPauseMgr, &vtable) ||
+            !isRodataSlot(vtable) ||
+            !isRodataSlot(vtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff)) {
+            return;
+        }
+
+        const uint32_t mainBeginSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff;
+        const uint32_t mainExecSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff;
+        const uint32_t savingExecSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff;
+        uint32_t mainBeginPc = 0U;
+        uint32_t mainExecPc = 0U;
+        uint32_t savingExecPc = 0U;
+        if (!mem.Read32(mainBeginSlot, &mainBeginPc) ||
+            !mem.Read32(mainExecSlot, &mainExecPc) ||
+            !mem.Read32(savingExecSlot, &savingExecPc) ||
+            !isTextPc(mainBeginPc) || !isTextPc(mainExecPc) || !isTextPc(savingExecPc)) {
+            return;
+        }
+
+        // Verify build-independent ARM32 fingerprints of MapPauseMgr::State_MainMenu::begin & exec.
+        uint32_t b0 = 0U, b18 = 0U;
+        uint32_t e0 = 0U, e1c = 0U, e24 = 0U, e2c = 0U;
+        if (!mem.Read32(mainBeginPc + 0x00U, &b0) || b0 != 0xE92D4FF0U ||
+            !mem.Read32(mainBeginPc + 0x18U, &b18) || b18 != 0xE5C0702CU ||
+            !mem.Read32(mainExecPc + 0x00U, &e0) || e0 != 0xE92D4070U ||
+            !mem.Read32(mainExecPc + 0x1CU, &e1c) || e1c != 0xE3500006U ||
+            !mem.Read32(mainExecPc + 0x24U, &e24) || e24 != 0xE3500008U ||
+            !mem.Read32(mainExecPc + 0x2CU, &e2c) || e2c != 0xE350000AU) {
+            return;
+        }
+
+        // Scan MapPauseMgr::State_Saving::exec for the exact permanent-save BL sequence:
+        //   bl prepareSave; ldr r0, [r6]; mov r2, #0; add r0, r0, #0x1000;
+        //   ldrb r1, [r0, #0x52]; ldr r0, [r5]; bl copyToSaveBuffer; ldr r0, [r5]; bl startSave
+        uint32_t prepareSavePc = 0U;
+        uint32_t copySavePc = 0U;
+        uint32_t startSavePc = 0U;
+        for (uint32_t off = 0x24U; off <= 0x80U; off += 4U) {
+            const uint32_t pc = savingExecPc + off;
+            uint32_t w[9]{};
+            bool ok = true;
+            for (uint32_t k = 0U; k < 9U; ++k) {
+                if (!mem.Read32(pc + k * 4U, &w[k])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                break;
+            }
+            if ((w[0] & 0xFF000000U) == 0xEB000000U &&
+                w[1] == 0xE5960000U &&
+                w[2] == 0xE3A02000U &&
+                w[3] == 0xE2800A01U &&
+                w[4] == 0xE5D01052U &&
+                w[5] == 0xE5950000U &&
+                (w[6] & 0xFF000000U) == 0xEB000000U &&
+                w[7] == 0xE5950000U &&
+                (w[8] & 0xFF000000U) == 0xEB000000U) {
+                const uint32_t pSave = DecodeArmBlTarget(pc + 0x00U, w[0]);
+                const uint32_t cSave = DecodeArmBlTarget(pc + 0x18U, w[6]);
+                const uint32_t sSave = DecodeArmBlTarget(pc + 0x20U, w[8]);
+                uint32_t s0 = 0U, s0c = 0U, s10 = 0U;
+                if (isTextPc(pSave) && isTextPc(cSave) && isTextPc(sSave) &&
+                    mem.Read32(sSave + 0x00U, &s0) && s0 == 0xE92D4010U &&
+                    mem.Read32(sSave + 0x0CU, &s0c) && s0c == 0xE5C40158U &&
+                    mem.Read32(sSave + 0x10U, &s10) && s10 == 0xE5D40160U) {
+                    prepareSavePc = pSave;
+                    copySavePc = cSave;
+                    startSavePc = sSave;
+                    break;
+                }
+            }
+        }
+        if (prepareSavePc == 0U || copySavePc == 0U || startSavePc == 0U) {
+            return;
+        }
+
+        mMapPauseQol.Resolved = true;
+        mMapPauseQol.MainBeginSlot = mainBeginSlot;
+        mMapPauseQol.MainBeginOrigPc = mainBeginPc;
+        mMapPauseQol.MainExecSlot = mainExecSlot;
+        mMapPauseQol.MainExecOrigPc = mainExecPc;
+        mMapPauseQol.PrepareSavePc = prepareSavePc;
+        mMapPauseQol.CopyToSaveBufferPc = copySavePc;
+        mMapPauseQol.StartSavePc = startSavePc;
+    }
+
+    // Scoped World Map Pause "Save" unlock: temporarily ORs bit 0 into
+    // [GameData + 0x31A] strictly for the duration of State_MainMenu::begin or
+    // State_MainMenu::exec and immediately restores the exact original byte on
+    // return (BEFORE State_Saving runs), so save progression flags are never
+    // altered or persisted to GameData.bin!
+    template <typename Memory>
+    uint32_t OnQolMapPauseMainPre(uint32_t* r, Memory& mem,
+                                  uint32_t origPc, uint32_t postPc) noexcept {
+        if (!AlwaysSaveOnMapEnabled() || !mMapPauseQol.Resolved || mMapSaveChain.Active()) {
+            return origPc;
+        }
+        const Nsmb2UiAddressTable* uiAddrs = FindNsmb2UiAddresses(mBuild->Region);
+        if (uiAddrs == nullptr || !uiAddrs->Supported || uiAddrs->GameDataInstance == 0U) {
+            return origPc;
+        }
+        uint32_t gameData = 0U;
+        uint8_t origFlag = 0U;
+        if (!ReadGuestPtr(mem, uiAddrs->GameDataInstance, &gameData) ||
+            !mem.Read8(gameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, &origFlag)) {
+            return origPc;
+        }
+        if ((origFlag & Nsmb2UiOffsets::kGameDataBowserClearMask) != 0U) {
+            // Bowser is already cleared natively; pass straight through untouched.
+            return origPc;
+        }
+        if (!mMapSaveChain.Begin(r, r[14], 0U)) {
+            ++mStats.ChainFaults;
+            return origPc;
+        }
+        mSavedBowserFlagAddr = gameData + Nsmb2UiOffsets::kGameDataBowserClearFlags;
+        mSavedBowserFlagOrig = origFlag;
+        mBowserFlagSpoofed = true;
+        (void)mem.Write8(mSavedBowserFlagAddr, static_cast<uint8_t>(origFlag | 0x01U));
+        const std::array<uint32_t, 1U> args{r[0]};
+        const uint32_t callPc = mMapSaveChain.Call(r, origPc, postPc, args);
+        if (callPc == 0U) {
+            (void)mem.Write8(mSavedBowserFlagAddr, mSavedBowserFlagOrig);
+            mBowserFlagSpoofed = false;
+            ++mStats.ChainFaults;
+            (void)mMapSaveChain.Finish(r, true);
+            return origPc;
+        }
+        ++mStats.MapSaveUnlockedCalls;
+        return callPc;
+    }
+
+    template <typename Memory>
+    uint32_t OnQolMapPauseMainPost(uint32_t* r, Memory& mem) noexcept {
+        if (mBowserFlagSpoofed && ValidGuestPtr(mSavedBowserFlagAddr & ~3U)) {
+            (void)mem.Write8(mSavedBowserFlagAddr, mSavedBowserFlagOrig);
+            mBowserFlagSpoofed = false;
+        }
+        if (!mMapSaveChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mMapSaveChain.Returned(r);
+        return mMapSaveChain.Finish(r, true);
+    }
+
+    // Silent post-level autosave state machine (runs on CourseSelect idle after
+    // clearing any Main Game course, invoking NSMB2's own permanent save chain).
+    template <typename Memory>
+    uint32_t MaybeStepAutosave(uint32_t* r, Memory& mem,
+                               nsmb2_coop::Nsmb2SceneId scene,
+                               uint32_t resumePc) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        if (!AutosaveAfterLevelEnabled() || mBuild == nullptr || mAutosaveChain.Active()) {
+            if (!AutosaveAfterLevelEnabled()) {
+                mAutosaveInMainCourse = false;
+                mAutosavePending = false;
+                mAutosaveSawNativeSave = false;
+            }
+            return resumePc;
+        }
+        const Nsmb2UiAddressTable* uiAddrs = FindNsmb2UiAddresses(mBuild->Region);
+        if (uiAddrs == nullptr || !uiAddrs->Supported ||
+            uiAddrs->GameDataInstance == 0U || uiAddrs->SaveMgrInstance == 0U) {
+            return resumePc;
+        }
+        if (scene == nsmb2_coop::Nsmb2SceneId::Course) {
+            uint32_t gameInfo = 0U;
+            uint8_t gameMode = 0xFFU;
+            if (ReadGuestPtr(mem, mBuild->Addresses.GameInfoPtr, &gameInfo) &&
+                mem.Read8(gameInfo + Off::kGameInfoMode, &gameMode) &&
+                gameMode == 0U) {
+                mAutosaveInMainCourse = true;
+            }
+            mAutosavePending = false;
+            mAutosaveSawNativeSave = false;
+            return resumePc;
+        }
+        if (scene != nsmb2_coop::Nsmb2SceneId::CourseSelect) {
+            if (scene != nsmb2_coop::Nsmb2SceneId::CourseIn) {
+                mAutosaveInMainCourse = false;
+                mAutosavePending = false;
+                mAutosaveSawNativeSave = false;
+            }
+            return resumePc;
+        }
+
+        uint32_t gameData = 0U;
+        uint32_t saveMgr = 0U;
+        if (!ReadGuestPtr(mem, uiAddrs->GameDataInstance, &gameData) ||
+            !ReadGuestPtr(mem, uiAddrs->SaveMgrInstance, &saveMgr)) {
+            return resumePc;
+        }
+
+        if (mAutosaveInMainCourse) {
+            mAutosaveInMainCourse = false;
+            uint32_t courseResult = 0U;
+            if (mem.Read32(gameData + Nsmb2UiOffsets::kGameDataCourseResultOff, &courseResult) &&
+                courseResult == Nsmb2UiOffsets::kGameDataCourseResultCleared) {
+                mAutosavePending = true;
+                mAutosaveSawNativeSave = false;
+            }
+        }
+        if (!mAutosavePending) {
+            return resumePc;
+        }
+
+        uint8_t saveBusy = 1U;
+        if (!mem.Read8(saveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, &saveBusy)) {
+            return resumePc;
+        }
+        if (saveBusy != 0U) {
+            mAutosaveSawNativeSave = true;
+            return resumePc;
+        }
+
+        uint32_t wmMgr = 0U;
+        uint32_t currentEvent = 0U;
+        if (!ReadGuestPtr(mem, mBuild->Addresses.WorldMapMgrPtr, &wmMgr) ||
+            !mem.Read32(wmMgr + Off::kWorldMapMgrCurrentEvent, &currentEvent) ||
+            currentEvent != Off::kWorldMapEventIdle) {
+            return resumePc;
+        }
+
+        if (!mMapPauseQol.Resolved) {
+            TryResolveMapPauseQol(mem);
+            mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
+        }
+        if (!mMapPauseQol.Resolved) {
+            return resumePc;
+        }
+
+        mAutosavePending = false;
+        if (mAutosaveSawNativeSave) {
+            mAutosaveSawNativeSave = false;
+            return resumePc;
+        }
+
+        uint8_t activeSlot = 0xFFU;
+        if (!mem.Read8(gameData + Nsmb2UiOffsets::kGameDataActiveSaveSlotOff, &activeSlot) ||
+            activeSlot >= 3U) {
+            return resumePc;
+        }
+        if (!mAutosaveChain.Begin(r, resumePc, 0U)) {
+            ++mStats.ChainFaults;
+            return resumePc;
+        }
+        mAutosavePendingGameData = gameData;
+        mAutosavePendingSaveMgr = saveMgr;
+        mAutosavePendingSlot = activeSlot;
+        const std::array<uint32_t, 1U> args{gameData};
+        const uint32_t callPc = mAutosaveChain.Call(
+            r, mMapPauseQol.PrepareSavePc, nsmb2_coop::kQolAutosaveCopyPc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            return mAutosaveChain.Finish(r, true);
+        }
+        return callPc;
+    }
+
+    uint32_t OnQolAutosaveCopy(uint32_t* r) noexcept {
+        if (!mAutosaveChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mAutosaveChain.Returned(r);
+        const std::array<uint32_t, 3U> args{
+            mAutosavePendingSaveMgr, static_cast<uint32_t>(mAutosavePendingSlot), 0U};
+        const uint32_t callPc = mAutosaveChain.Call(
+            r, mMapPauseQol.CopyToSaveBufferPc, nsmb2_coop::kQolAutosaveStartPc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            return mAutosaveChain.Finish(r, true);
+        }
+        return callPc;
+    }
+
+    uint32_t OnQolAutosaveStart(uint32_t* r) noexcept {
+        if (!mAutosaveChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mAutosaveChain.Returned(r);
+        const std::array<uint32_t, 1U> args{mAutosavePendingSaveMgr};
+        const uint32_t callPc = mAutosaveChain.Call(
+            r, mMapPauseQol.StartSavePc, nsmb2_coop::kQolAutosaveDonePc, args);
+        if (callPc == 0U) {
+            ++mStats.ChainFaults;
+            return mAutosaveChain.Finish(r, true);
+        }
+        return callPc;
+    }
+
+    uint32_t OnQolAutosaveDone(uint32_t* r) noexcept {
+        if (!mAutosaveChain.Active()) {
+            ++mStats.ChainFaults;
+            return 0U;
+        }
+        (void)mAutosaveChain.Returned(r);
+        ++mStats.AutosavesTriggered;
+        return mAutosaveChain.Finish(r, true);
     }
 
     // Single-screen Co-op shared Reserve Item synchronization:
@@ -1941,7 +2459,9 @@ class Nsmb2CoopHooks {
                 mPrevP1ZlBit = 0U;
                 mPrevP1DpadUpHeld = false;
             }
-            return kAddr.WipeMgrCalcOrigPc;
+            return MaybeStepAutosave(
+                r, mem, static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId),
+                kAddr.WipeMgrCalcOrigPc);
         }
         mPendingMidFrameSync = false;
 
@@ -2252,7 +2772,9 @@ class Nsmb2CoopHooks {
         mPendingP1Bubble = false;
         mPendingP2Reserve = false;
         mPendingP2Bubble = false;
-        return mPackChain.Finish(r, true);
+        const uint32_t resumePc = mPackChain.Finish(r, true);
+        return MaybeStepAutosave(
+            r, mem, static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId), resumePc);
     }
 
     [[nodiscard]] bool MirrorP1ZrIntoPad(nsmb2_coop::Nsmb2SyncedPad& pad,
@@ -2338,7 +2860,10 @@ class Nsmb2CoopHooks {
     std::atomic<bool> mSettingsEnabled{false};
     std::atomic<bool> mPlayerCollisionEnabled{true}; // Default: Vanilla (1)
     std::atomic<bool> mDynamicCameraEnabled{true};   // Default: Dynamic (1)
-    std::atomic<bool> mSoloCameraEnabled{false};     // Enabled by runtime for Solo peek/centering
+    std::atomic<bool> mSoloCameraEnabled{false};     // Enabled by runtime for 16:9 narrow-room centering
+    std::atomic<bool> mAlwaysReturnToMap{false};     // QoL: unlock Return to Map on uncleared courses
+    std::atomic<bool> mAlwaysSaveOnMap{false};       // QoL: unlock Save on World Map before W6 Bowser
+    std::atomic<bool> mAutosaveAfterLevel{false};    // QoL: silent permanent save after every course clear
     std::atomic<bool> mTitleCoopSelected{false};
     std::atomic<bool> mWorldMapCoopSelected{false};
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
@@ -2401,6 +2926,18 @@ class Nsmb2CoopHooks {
     starboard::coop::GuestCallChain mTitleMatchChain{};
     starboard::coop::GuestCallChain mTitleModeChain{};
     starboard::coop::GuestCallChain mCoursePauseChain{};
+    starboard::coop::GuestCallChain mMapSaveChain{};
+    starboard::coop::GuestCallChain mAutosaveChain{};
+    MapPauseQolTargets mMapPauseQol{};
+    bool mBowserFlagSpoofed = false;
+    uint32_t mSavedBowserFlagAddr = 0U;
+    uint8_t mSavedBowserFlagOrig = 0U;
+    bool mAutosaveInMainCourse = false;
+    bool mAutosavePending = false;
+    bool mAutosaveSawNativeSave = false;
+    uint32_t mAutosavePendingGameData = 0U;
+    uint32_t mAutosavePendingSaveMgr = 0U;
+    uint8_t mAutosavePendingSlot = 0U;
     nsmb2_coop::Nsmb2DynamicCoopCamera mDynamicCamera{};
     Stats mStats{};
 };
