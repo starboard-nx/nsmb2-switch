@@ -1216,7 +1216,9 @@ inline void RegisterTitleHooks() noexcept {
     h.ShowMiiSettings = true;
     h.ShowDistanceFogSetting = false;
     h.ShowMotionSettings = false;
-    h.DefaultDepthPrepassOff = false;
+    // 2.5D scenes are ~71% alpha-blended sprite/tile layers where a depth
+    // prepass costs extra GPU/CPU overhead without overdraw savings.
+    h.DefaultDepthPrepassOff = true;
     // Crisp NSMB2 grade ships without bloom haze or sprite-layer depth AO;
     // Settings > Reset restores those defaults cleanly.
     h.DefaultPostBloomOff = true;
