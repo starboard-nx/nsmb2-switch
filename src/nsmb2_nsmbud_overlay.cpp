@@ -1412,11 +1412,11 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     // 1. Precompute Top-Left Row 2 Star/Moon Coin slot geometry & Top-Center
     //    NSMBUD 1P/2P Reserve Item medallion geometry, emitting batched passes
     //    grouped by texture binding for minimal DrawCmd switches.
-    const uint32_t diskFill = Rgba(18, 22, 30, 108);
-    const uint32_t savedDiskFill = Rgba(18, 22, 30, 72);
-    const uint32_t shadowTint = Rgba(12, 10, 6, 185);
-    const uint32_t ringTint = Rgba(255, 250, 232, 238);
-    const uint32_t savedCoinTint = Rgba(255, 246, 200, 165);
+    const uint32_t diskFill = Rgba(18, 22, 30, 64);
+    const uint32_t savedDiskFill = Rgba(18, 22, 30, 52);
+    const uint32_t shadowTint = Rgba(12, 10, 6, 110);
+    const uint32_t ringTint = Rgba(248, 244, 226, 148);
+    const uint32_t savedCoinTint = Rgba(255, 246, 200, 142);
     const float shadowOffY = std::max(1.0F, scale * 0.35F);
     const uint32_t coinTex =
         (mIsMoonCoinCourse && mTexMoonCoinGold != 0U) ? mTexMoonCoinGold : mTexStarCoinGold;
