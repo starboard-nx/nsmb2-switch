@@ -53,6 +53,31 @@ inline constexpr uint32_t kColCoinGold = Rgba(250, 200, 32, 255);
 inline constexpr uint32_t kColWhite = Rgba(255, 255, 255, 255);
 inline constexpr uint32_t kColShadow = Rgba(16, 12, 8, 132);
 
+// Draws a crisp Switch D-Pad Up cross badge matching CtrButtonHintKind::DpadUp
+// (dark circular backing + bright warm rim + recessed cross arms + lit bright
+// white upper arm + recessed center dimple; never a generic circle arrow!).
+void DrawSwitchDpadUpBadge(Canvas& canvas, float cx, float cy, float radius,
+                           float s, float alpha) noexcept {
+    const float rad = std::max(7.0F, radius);
+    const float rimW = std::max(1.0F, 1.15F * s);
+    canvas.FillCircle(cx, cy + 1.0F * s, rad, ScaleAlpha(Rgba(10, 12, 18, 145), alpha));
+    canvas.FillCircle(cx, cy, rad, ScaleAlpha(Rgba(18, 22, 32, 224), alpha));
+    canvas.StrokeCircle(cx, cy, rad, ScaleAlpha(Rgba(248, 240, 210, 224), alpha), rimW);
+
+    const float arm = rad * 0.26F;
+    const float reach = rad * 0.74F;
+    const float rounding = arm * 0.35F;
+    const uint32_t dimCross = ScaleAlpha(Rgba(114, 122, 138, 232), alpha);
+    const uint32_t litUp = ScaleAlpha(Rgba(255, 255, 255, 255), alpha);
+    // Base horizontal + vertical cross arms
+    canvas.FillRect({cx - reach, cy - arm, reach * 2.0F, arm * 2.0F}, dimCross, rounding);
+    canvas.FillRect({cx - arm, cy - reach, arm * 2.0F, reach * 2.0F}, dimCross, rounding);
+    // Highlighted upper arm (D-Pad Up!)
+    canvas.FillRect({cx - arm, cy - reach, arm * 2.0F, reach - arm * 0.18F}, litUp, rounding);
+    // Subtle recessed center dimple
+    canvas.FillCircle(cx, cy, arm * 0.42F, ScaleAlpha(Rgba(26, 30, 42, 220), alpha));
+}
+
 // Draws a compact Switch button-cap badge with soft dark circle backing (SM3DL style).
 void DrawCompactSwitchBadge(Canvas& canvas, uint32_t buttonBit, float cx, float cy,
                             float glyphSize, float s, float alpha) noexcept {
@@ -1055,24 +1080,27 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         break;
 
     case Nsmb2OverlayMode::CourseHud: {
-        // Reserve bottom-left corner height above the Reserve Item medallion
-        // (matching SM3DL so host notifications stack above without moving FPS).
-        res.BottomLeftAvoidHeight = 177.0F;
         // After CutsceneClean or CoursePauseHideHud cleared HideHud/SuppressLowerHud,
-        // hold DrawCourseHud (Star Coins + Reserve ring) for up to 2 warmup frames
-        // while !input.LowerHudPresent so Mario x005, Star Coins, relocated Coins
-        // (with Region 10 suppressing stranded un-relocated Coins), Score, and
-        // Reserve all appear in 100% single-frame lockstep. NEVER set res.HideHud
-        // or res.SuppressLowerHud here (HideHud also disables LowerHudCompose!).
+        // hold DrawCourseHud (Star Coins + Top-Center Reserve/P-Meter) for up to 2
+        // warmup frames while !input.LowerHudPresent so every HUD element appears in
+        // 100% single-frame lockstep. NEVER set res.HideHud or res.SuppressLowerHud
+        // here (HideHud also disables LowerHudCompose!).
         mCourseHudWarmupHide = mPrevHidHud && !input.LowerHudPresent && mModeFrames < 3U;
-        // Pure player-driven pass-through hold on Minus (-) drops the Reserve Item
-        // cleanly (while ZL maps to Ground Pound / Crouch in Nsmb2CoopHooks!).
-        const bool holdReserve = !input.SettingsMenuOpen && ((heldButtons & B::Minus) != 0U);
-        if (holdReserve) {
-            res.SwallowButtons |= B::Minus;
-            res.GuestTouch = true;
-            res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
-            res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
+        // During active unpaused gameplay in ScCourse:
+        //   - Strip ONLY 3DS DpadUp (B::Up -> HID bit 6) so L-Stick Up enters
+        //     doors/vines/up-pipes 100% natively while D-Pad Up NEVER enters doors!
+        //   - Trigger P1 Reserve Item cleanly on physical Switch D-Pad Up hold
+        //     (pure player-driven pass-through touch, ZERO timers!).
+        //   - Keep Minus (-) untouched in CourseHud (World Map Full View only).
+        if (!input.SettingsMenuOpen && !input.Blocked) {
+            if ((input.DpadHeld & B::Up) != 0U) {
+                res.SwallowButtons |= B::Up;
+                if (!(mSnap.Valid && mSnap.IsToadHouse)) {
+                    res.GuestTouch = true;
+                    res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
+                    res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
+                }
+            }
         }
         break;
     }
@@ -1204,6 +1232,25 @@ Nsmb2NsmbudOverlay::BuildPreloadedAssetBundle() noexcept {
         ApplyClytBlackWhiteColors(px->Rgba8, 110U, 70U, 0U, 110U, 70U, 0U);
         bundle.SelectCursorCorner = std::move(px);
     }
+
+    // Preload all 6 StockIcon.arc Reserve Item .bclim sprites + 2 PlaySceneTop.arc
+    // P-Meter .bclim sprites on the background preload thread (zero frame hitch!).
+    static constexpr std::array<std::string_view, kReserveIconCount> kStockIconNames = {{
+        "tt_FireFlower_00.bclim",
+        "tt_GoldenFlower_00.bclim",
+        "tt_Kinoko_00.bclim",
+        "tt_MameKinoko_00.bclim",
+        "tt_Konoha_00.bclim",
+        "ft_Star_00.bclim",
+    }};
+    for (size_t i = 0U; i < kReserveIconCount; ++i) {
+        bundle.ReserveIcons[i] = LoadDarcBclimPixels(
+            cache, "Layout/StockIcon.arc", kStockIconNames[i], 128U);
+    }
+    bundle.PMeterTriangle = LoadDarcBclimPixels(
+        cache, "Layout/PlaySceneTop.arc", "ft_TailMeterTriangle_00.bclim", 128U);
+    bundle.PMeterP = LoadDarcBclimPixels(
+        cache, "Layout/PlaySceneTop.arc", "ft_TailMeterP_00.bclim", 128U);
     return bundle;
 }
 
@@ -1251,6 +1298,11 @@ void Nsmb2NsmbudOverlay::UploadPreloadedBundle(PreloadedAssetBundle& bundle) noe
     upload(mTexPauseBtnLeft, bundle.PauseBtnLeft);
     upload(mTexPauseBtnCenter, bundle.PauseBtnCenter);
     upload(mTexSelectCursorCorner, bundle.SelectCursorCorner);
+    for (size_t i = 0U; i < kReserveIconCount; ++i) {
+        upload(mTexReserveIcons[i], bundle.ReserveIcons[i]);
+    }
+    upload(mTexPMeterTriangle, bundle.PMeterTriangle);
+    upload(mTexPMeterP, bundle.PMeterP);
 }
 
 void Nsmb2NsmbudOverlay::EnsureAssetsLoaded() noexcept {
@@ -1325,9 +1377,15 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
     }
 }
 
-void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexcept {
+void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept {
     // 0-frame post-pause / post-wipe lockstep so every HUD element returns together.
     if ((mPrevHidHud && mModeFrames == 0U) || mCourseHudWarmupHide) {
+        return;
+    }
+    // Toad's House Clean HUD: hide the 3 empty Star Coin slots AND Reserve
+    // medallion(s) completely so only Lives + Coins (top-left) and flush-right
+    // Score (top-right via UpperDrawProbe 2) stay visible!
+    if (mSnap.Valid && mSnap.IsToadHouse) {
         return;
     }
     const float w = canvas.Width();
@@ -1335,11 +1393,9 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
     const float scale = h / 240.0F;
     const float s = h / 720.0F;
 
-    // 1. Precompute disjoint Top-Left Row 2 Star/Moon Coin slot geometry &
-    //    Bottom-Left Reserve Item medallion geometry once, then emit batched
-    //    passes grouped by texture binding (FontAtlas -> mTexStarCoinSlot ->
-    //    coinTex -> mTexReserveRing -> [-] FontAtlas badge) for 100% pixel-
-    //    identical Z-order with up to 56% fewer ImGui DrawCmd switches!
+    // 1. Precompute Top-Left Row 2 Star/Moon Coin slot geometry & Top-Center
+    //    NSMBUD 1P/2P Reserve Item medallion geometry, emitting batched passes
+    //    grouped by texture binding for minimal DrawCmd switches.
     const uint32_t diskFill = Rgba(18, 22, 30, 108);
     const uint32_t savedDiskFill = Rgba(18, 22, 30, 72);
     const uint32_t shadowTint = Rgba(12, 10, 6, 185);
@@ -1362,15 +1418,20 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
         }
     }
 
-    const Rect reserve = ComputeReserveBoxRect(w, h);
-    const float cx = reserve.X + reserve.W * 0.5F;
-    const float cy = reserve.Y + reserve.H * 0.5F;
-    const float ringOuterR = reserve.W * 0.5F;
-    const bool hasReserveItem = HasActiveReserveItem();
+    const uint8_t medallionCount = mIs2PCourse ? 2U : 1U;
+    std::array<Rect, 2U> reserveRects{};
+    std::array<int, 2U> reserveIconIdx{{-1, -1}};
+    std::array<bool, 2U> reserveOccupied{{false, false}};
+    for (uint8_t p = 0U; p < medallionCount; ++p) {
+        reserveRects[p] = ComputeReserveBoxRect(w, h, mIs2PCourse, p);
+        if (mSnap.Valid && mSnap.ReserveItemValid) {
+            const uint8_t rawId = (p == 0U) ? mSnap.ReserveItemP1 : mSnap.ReserveItemP2;
+            reserveIconIdx[p] = ReserveIconIndexForItemId(rawId);
+            reserveOccupied[p] = (reserveIconIdx[p] >= 0);
+        }
+    }
 
-    // Pass 1 (FontAtlas): all Star Coin backing circles / vector fallbacks +
-    // empty Reserve glass disk (ONLY when empty so populated P_Item_00 stays
-    // 100% full vibrant brightness!) + vector ring fallback.
+    // Pass 1 (FontAtlas): Star Coin backing disks + Top-Center Reserve medallion wells.
     const float fallbackStroke = std::max(1.5F, scale * 0.58F);
     for (size_t i = 0U; i < 3U; ++i) {
         const auto& g = slotGeom[i];
@@ -1391,14 +1452,17 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
             }
         }
     }
-    if (!hasReserveItem) {
-        canvas.FillCircle(cx, cy, ringOuterR * 0.83F, Rgba(18, 24, 36, 118));
-    }
-    if (mTexReserveRing == 0U) {
-        canvas.StrokeCircle(cx, cy, ringOuterR * 0.92F, Rgba(248, 210, 74, 235), std::max(2.0F, 4.0F * s));
+    for (uint8_t p = 0U; p < medallionCount; ++p) {
+        const Rect& r = reserveRects[p];
+        const float cx = r.X + r.W * 0.5F;
+        const float cy = r.Y + r.H * 0.5F;
+        const float outerR = r.W * 0.5F;
+        // Soft glass backing well (slightly darker when empty, subtle contrast well when populated).
+        canvas.FillCircle(cx, cy, outerR * 0.84F,
+                          reserveOccupied[p] ? Rgba(16, 20, 32, 108) : Rgba(18, 24, 36, 134));
     }
 
-    // Pass 2 (mTexStarCoinSlot): all uncollected Star Coin slot shadows + rings in 1 bind.
+    // Pass 2 (mTexStarCoinSlot): uncollected Star Coin slot shadows + rings.
     if (mTexStarCoinSlot != 0U) {
         for (size_t i = 0U; i < 3U; ++i) {
             if (!drawUncollected[i]) {
@@ -1415,7 +1479,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
         }
     }
 
-    // Pass 3 (coinTex): all overlay-drawn collected Star/Moon Coin icons in 1 bind.
+    // Pass 3 (coinTex): overlay-drawn collected Star/Moon Coin icons.
     if (coinTex != 0U) {
         for (size_t i = 0U; i < 3U; ++i) {
             if (!drawCollectedIcon[i]) {
@@ -1429,22 +1493,190 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double /*seconds*/) noexc
         }
     }
 
-    // Pass 4 (mTexReserveRing): silky-smooth 256x256 supersampled SDF gold ring
-    // (100% transparent interior, full white tint) framing PICA's live P_Item_00.
-    if (mTexReserveRing != 0U) {
-        // Expand draw rect slightly to encompass the outer drop shadow baked in the 256x256 SDF.
-        const float texSpan = reserve.W / 0.875F;
-        canvas.Image(mTexReserveRing,
-                     {cx - texSpan * 0.5F, cy - texSpan * 0.5F, texSpan, texSpan},
-                     0.0F, 0.0F, 1.0F, 1.0F, kColWhite);
+    // Pass 4 (StockIcon .bclim sprites): crisp independent P1 & P2 Reserve Item artwork!
+    for (uint8_t p = 0U; p < medallionCount; ++p) {
+        const int idx = reserveIconIdx[p];
+        if (idx < 0 || idx >= static_cast<int>(kReserveIconCount)) {
+            continue;
+        }
+        const uint32_t iconTex = mTexReserveIcons[static_cast<size_t>(idx)];
+        const Rect& r = reserveRects[p];
+        const float cx = r.X + r.W * 0.5F;
+        const float cy = r.Y + r.H * 0.5F;
+        const float iconSz = r.W * 0.72F;
+        if (iconTex != 0U) {
+            canvas.Image(iconTex,
+                         {cx - iconSz * 0.5F, cy - iconSz * 0.5F + shadowOffY, iconSz, iconSz},
+                         0.0F, 0.0F, 1.0F, 1.0F, Rgba(12, 10, 8, 140));
+            canvas.Image(iconTex,
+                         {cx - iconSz * 0.5F, cy - iconSz * 0.5F, iconSz, iconSz},
+                         0.0F, 0.0F, 1.0F, 1.0F, kColWhite);
+        } else {
+            // Host-test vector fallback when .bclim assets are disabled.
+            static constexpr std::array<uint32_t, kReserveIconCount> kFallbackItemCols = {{
+                Rgba(248, 92, 32, 255),  // Fire Flower
+                Rgba(255, 214, 52, 255), // Gold Flower
+                Rgba(228, 42, 36, 255),  // Mushroom
+                Rgba(72, 168, 252, 255), // Mini Mushroom
+                Rgba(218, 128, 44, 255), // Super Leaf
+                Rgba(255, 232, 64, 255), // Star
+            }};
+            canvas.FillCircle(cx, cy, iconSz * 0.38F, kFallbackItemCols[static_cast<size_t>(idx)]);
+        }
     }
 
-    // Pass 5 (FontAtlas): compact [-] Switch button badge tucked cleanly ON TOP
-    // of the medallion's bottom-right rim.
-    const float capSz = std::max(16.0F, 19.0F * s);
-    const float badgeCx = cx + ringOuterR * 0.68F;
-    const float badgeCy = cy + ringOuterR * 0.68F;
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCx, badgeCy, capSz, s, 0.98F);
+    // Pass 5 (mTexReserveRing / 2P player-colored rings): silky SDF gold rim (1P)
+    // or Mario Red / Luigi Green colored rings (2P).
+    for (uint8_t p = 0U; p < medallionCount; ++p) {
+        const Rect& r = reserveRects[p];
+        const float cx = r.X + r.W * 0.5F;
+        const float cy = r.Y + r.H * 0.5F;
+        const float outerR = r.W * 0.5F;
+        const uint32_t ringCol = !mIs2PCourse
+            ? kColWhite
+            : ((p == 0U) ? Rgba(255, 92, 82, 255) : Rgba(74, 224, 106, 255));
+        if (mTexReserveRing != 0U) {
+            const float texSpan = r.W / 0.875F;
+            canvas.Image(mTexReserveRing,
+                         {cx - texSpan * 0.5F, cy - texSpan * 0.5F, texSpan, texSpan},
+                         0.0F, 0.0F, 1.0F, 1.0F, ringCol);
+            if (mIs2PCourse) {
+                const uint32_t accentCol = (p == 0U)
+                    ? Rgba(228, 38, 32, 240)
+                    : Rgba(38, 186, 68, 240);
+                canvas.StrokeCircle(cx, cy, outerR * 0.90F, accentCol, std::max(1.5F, 2.2F * s));
+            }
+        } else {
+            const uint32_t strokeCol = !mIs2PCourse
+                ? Rgba(248, 210, 74, 240)
+                : ((p == 0U) ? Rgba(228, 38, 32, 245) : Rgba(38, 186, 68, 245));
+            canvas.StrokeCircle(cx, cy, outerR * 0.90F, strokeCol, std::max(2.0F, 3.6F * s));
+        }
+    }
+
+    // Pass 6 (FontAtlas): Switch D-Pad Up cross badges on bottom-right rim (+ 2P M / L tags).
+    for (uint8_t p = 0U; p < medallionCount; ++p) {
+        const Rect& r = reserveRects[p];
+        const float cx = r.X + r.W * 0.5F;
+        const float cy = r.Y + r.H * 0.5F;
+        const float outerR = r.W * 0.5F;
+        const float badgeR = (mIs2PCourse ? 5.6F : 6.2F) * scale;
+        const float badgeCx = !mIs2PCourse
+            ? (w * 0.5F + (kReserveDpadBadgeX - 200.0F) * scale)
+            : (cx + outerR * 0.70F);
+        const float badgeCy = !mIs2PCourse
+            ? (kReserveDpadBadgeY * scale)
+            : (cy + outerR * 0.70F);
+        DrawSwitchDpadUpBadge(canvas, badgeCx, badgeCy, badgeR, s, 0.98F);
+
+        if (mIs2PCourse) {
+            const float tagR = 5.2F * scale;
+            const float tagCx = cx - outerR * 0.70F;
+            const float tagCy = cy - outerR * 0.70F;
+            const uint32_t tagFill = (p == 0U) ? Rgba(224, 38, 32, 245) : Rgba(36, 176, 68, 245);
+            const std::string_view tagText = (p == 0U) ? "M" : "L";
+            canvas.FillCircle(tagCx, tagCy + 0.8F * s, tagR, Rgba(12, 14, 20, 150));
+            canvas.FillCircle(tagCx, tagCy, tagR, tagFill);
+            canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.1F * s));
+            const float fSz = tagR * 1.38F;
+            const auto ts = canvas.MeasureText(Font::Title, fSz, tagText);
+            canvas.Text(Font::Title, fSz, tagCx - ts.W * 0.5F, tagCy - ts.H * 0.54F,
+                        kColWhite, tagText);
+        }
+    }
+
+    // Pass 7: Top-Center NSMBUD 1P / 2P P-Meter & P-Wing directly below Reserve medallions.
+    if (mSnap.Valid && mSnap.PMeterValid) {
+        const auto drawPMeterRow = [&](uint8_t playerIdx, uint8_t rowIdx, bool compact2P) noexcept {
+            const Nsmb2PMeterState& pm = mSnap.PMeters[playerIdx];
+            if (!pm.Visible) {
+                return;
+            }
+            const Rect box = ComputePMeterRect(w, h, compact2P, rowIdx);
+            const float rad = box.H * 0.50F;
+            const bool flashBright = !pm.Flashing || (std::fmod(seconds * 12.0, 2.0) < 1.0);
+            const uint32_t pillRim = pm.Flashing
+                ? (flashBright ? Rgba(255, 224, 72, 240) : Rgba(255, 168, 36, 210))
+                : Rgba(240, 234, 212, 165);
+            canvas.FillRect({box.X, box.Y + 1.0F * s, box.W, box.H}, Rgba(10, 12, 18, 120), rad);
+            canvas.FillRect(box, Rgba(16, 20, 32, 168), rad);
+            canvas.StrokeRect(box, pillRim, rad, std::max(1.0F, 1.2F * s));
+
+            float xCur = box.X + box.H * 0.34F;
+            const float rowCy = box.Y + box.H * 0.5F;
+            if (compact2P) {
+                const float badgeR = box.H * 0.38F;
+                const float tagCx = xCur + badgeR;
+                const uint32_t tagFill = (playerIdx == 0U)
+                    ? Rgba(224, 38, 32, 245) : Rgba(36, 176, 68, 245);
+                const std::string_view tagText = (playerIdx == 0U) ? "M" : "L";
+                canvas.FillCircle(tagCx, rowCy, badgeR, tagFill);
+                const float fSz = badgeR * 1.40F;
+                const auto ts = canvas.MeasureText(Font::Title, fSz, tagText);
+                canvas.Text(Font::Title, fSz, tagCx - ts.W * 0.5F, rowCy - ts.H * 0.54F,
+                            kColWhite, tagText);
+                xCur = tagCx + badgeR + box.H * 0.24F;
+            }
+
+            const float pIconSz = box.H * 0.86F;
+            const float arrowsAvailW = std::max(12.0F, (box.X + box.W - box.H * 0.24F - pIconSz) - xCur);
+            const float triPitch = arrowsAvailW / 6.0F;
+            const float triSz = std::min(box.H * 0.68F, triPitch * 0.94F);
+            const uint32_t litTriCol = pm.Flashing
+                ? (flashBright ? Rgba(255, 232, 74, 255) : Rgba(255, 255, 255, 255))
+                : Rgba(255, 252, 232, 255);
+            const uint32_t dimTriCol = Rgba(64, 72, 90, 175);
+
+            for (uint8_t b = 0U; b < 6U; ++b) {
+                const bool lit = (pm.LitBars > b);
+                const float ax = xCur + (static_cast<float>(b) + 0.5F) * triPitch;
+                if (mTexPMeterTriangle != 0U) {
+                    canvas.Image(mTexPMeterTriangle,
+                                 {ax - triSz * 0.5F, rowCy - triSz * 0.5F, triSz, triSz},
+                                 0.0F, 0.0F, 1.0F, 1.0F, lit ? litTriCol : dimTriCol);
+                } else {
+                    const float half = triSz * 0.42F;
+                    canvas.FillTriangle(ax - half, rowCy - half,
+                                        ax + half, rowCy,
+                                        ax - half, rowCy + half,
+                                        lit ? litTriCol : dimTriCol);
+                }
+            }
+
+            const float pCx = box.X + box.W - box.H * 0.24F - pIconSz * 0.5F;
+            const bool pLit = pm.Flashing || (pm.LitBars >= 7U);
+            const uint32_t pCol = pLit
+                ? (flashBright ? Rgba(255, 228, 64, 255) : Rgba(255, 255, 255, 255))
+                : Rgba(96, 104, 122, 185);
+            if (mTexPMeterP != 0U) {
+                canvas.Image(mTexPMeterP,
+                             {pCx - pIconSz * 0.5F, rowCy - pIconSz * 0.5F, pIconSz, pIconSz},
+                             0.0F, 0.0F, 1.0F, 1.0F, pCol);
+            } else {
+                canvas.FillCircle(pCx, rowCy, pIconSz * 0.44F,
+                                  pLit ? Rgba(236, 170, 24, 240) : Rgba(46, 52, 68, 210));
+                const float pfSz = pIconSz * 0.68F;
+                const auto pts = canvas.MeasureText(Font::Title, pfSz, "P");
+                canvas.Text(Font::Title, pfSz, pCx - pts.W * 0.5F, rowCy - pts.H * 0.54F,
+                            pCol, "P");
+            }
+        };
+
+        if (!mIs2PCourse) {
+            if (mSnap.PMeters[0].Visible) {
+                drawPMeterRow(0U, 0U, false);
+            }
+        } else {
+            // Collapse cleanly to the top row if ONLY P2 has Super Leaf / White Tanooki!
+            uint8_t nextRow = 0U;
+            if (mSnap.PMeters[0].Visible) {
+                drawPMeterRow(0U, nextRow++, true);
+            }
+            if (mSnap.PMeters[1].Visible) {
+                drawPMeterRow(1U, nextRow++, true);
+            }
+        }
+    }
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
@@ -1979,6 +2211,11 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     freeTex(mTexPauseBtnLeft);
     freeTex(mTexPauseBtnCenter);
     freeTex(mTexSelectCursorCorner);
+    for (uint32_t& iconTex : mTexReserveIcons) {
+        freeTex(iconTex);
+    }
+    freeTex(mTexPMeterTriangle);
+    freeTex(mTexPMeterP);
     mAssetsLoaded = false;
     mFullWorldMapOpen = false;
     mWorldMapCursor = 0U;

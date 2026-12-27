@@ -74,8 +74,10 @@ enum class Nsmb2DynamicCameraSuspendReason : uint8_t {
 };
 
 struct Nsmb2CoopCameraTuning {
-    // Native 1.0x StageCamera world viewport dimensions (5:3 = 400:240).
+    // Native 1.0x StageCamera world viewport dimensions (5:3 = 400:240) and
+    // true 16:9 widescreen visible world width (320 * (16/9) / (5/3) = 341.333u).
     static constexpr float kBaseViewWidth              = 320.0F;
+    static constexpr float kWidescreenViewWidth        = 320.0F * (16.0F / 15.0F);
     static constexpr float kBaseViewHeight             = 192.0F;
 
     // Clean NSMB U Deluxe-style max dynamic zoom-out (464.0 x 278.4 world units;
@@ -93,6 +95,8 @@ struct Nsmb2CoopCameraTuning {
     // Vertical framing center above player feet (+Y is up in NSMB2 world space).
     static constexpr float kPlayerVerticalCenterOffset = 28.0F;
     static constexpr float kVertJumpDeadzone           = 20.0F;
+    static constexpr float kLowerPlayerBottomMargin    = 24.0F;
+    static constexpr float kVertSplitUpwardBiasMax     = 6.0F;
 
     // Leader-safe edge guard when player separation exceeds max zoomed view:
     // ensures the camera leader stays safely inside the screen so the trailing
@@ -103,8 +107,23 @@ struct Nsmb2CoopCameraTuning {
     // 60 Hz exponential smoothing factors (silky, responsive, zero oscillation).
     static constexpr float kFollowXAlpha               = 0.14F;
     static constexpr float kFollowYAlpha               = 0.085F;
+    static constexpr float kFollowYVerticalSplitAlpha  = 0.16F;
     static constexpr float kZoomOutAlpha               = 0.11F;
     static constexpr float kZoomInAlpha                = 0.065F;
+
+    // Gentle damped horizontal midpoint-velocity look-ahead (+/-24u, alpha=0.04).
+    static constexpr float kLookAheadMaxX              = 24.0F;
+    static constexpr float kLookAheadVelGain           = 8.0F;
+    static constexpr float kLookAheadAlpha             = 0.04F;
+
+    // Zone-clamped spring-back Right-Stick camera peek (works in Solo & 2P Co-op).
+    static constexpr float kPeekMaxX                   = 64.0F;
+    static constexpr float kPeekMaxY                   = 40.0F;
+    static constexpr float kPeekDeadzone               = 0.22F;
+    static constexpr float kPeekCurveExp               = 1.5F;
+    static constexpr float kPeekPushAlpha              = 0.16F;
+    static constexpr float kPeekReturnAlpha            = 0.12F;
+    static constexpr float kPeekActiveEpsilon          = 0.15F;
 
     // Linear blend ramp per frame between native camera (0.0) and dynamic (1.0).
     static constexpr float kBlendInStep                = 0.06F;  // ~0.28s
@@ -119,9 +138,14 @@ struct Nsmb2CoopCameraTuning {
 
 struct Nsmb2DynamicCameraInput {
     bool CoopCourseActive = false;
+    bool CourseActive = false;     // True in ANY ScCourse (Solo or 2P Co-op) for R-Stick peek & narrow-room centering
     bool DynamicSettingEnabled = true;
     uint32_t StageCameraAddr = 0U;
     bool CameraActive = false;
+
+    // Right-stick camera peek input normalized to [-1..+1] (combined P1/P2; +Y = up).
+    float PeekStickX = 0.0F;
+    float PeekStickY = 0.0F;
 
     // Suspension / special-state flags read directly from native NSMB2 singletons.
     bool Paused = false;           // AreaTask + 0x35 == 1
@@ -179,6 +203,11 @@ class Nsmb2DynamicCoopCamera {
         mSmoothCx = 0.0F;
         mSmoothCy = 0.0F;
         mTargetVertAnchor = 0.0F;
+        mPrevMidX = 0.0F;
+        mHasPrevMidX = false;
+        mLookAheadX = 0.0F;
+        mPeekX = 0.0F;
+        mPeekY = 0.0F;
         mSmoothZoom = 1.0F;
         mBlend = 0.0F;
         mPrevOutZoom = 1.0F;
@@ -192,6 +221,9 @@ class Nsmb2DynamicCoopCamera {
 
     [[nodiscard]] float CurrentBlend() const noexcept { return mBlend; }
     [[nodiscard]] float CurrentZoom() const noexcept { return mSmoothZoom; }
+    [[nodiscard]] float CurrentPeekX() const noexcept { return mPeekX; }
+    [[nodiscard]] float CurrentPeekY() const noexcept { return mPeekY; }
+    [[nodiscard]] float CurrentLookAheadX() const noexcept { return mLookAheadX; }
 
     [[nodiscard]] static float ClampZoomToBounds(float desiredZoom,
                                                  float nativeZoom,
@@ -201,7 +233,9 @@ class Nsmb2DynamicCoopCamera {
         if (!bounds.IsFiniteAndValid()) {
             return minAllowed;
         }
-        const float maxZoomX = bounds.Width() / Tuning::kBaseViewWidth;
+        // Use true 16:9 visible width (341.333u) so zooming out never exposes
+        // left/right out-of-bounds black void on 16:9 Switch displays.
+        const float maxZoomX = bounds.Width() / Tuning::kWidescreenViewWidth;
         const float maxZoomY = bounds.Height() / Tuning::kBaseViewHeight;
         const float maxZoneZoom = std::min(maxZoomX, maxZoomY);
         const float cap = std::max(minAllowed, std::min(Tuning::kMaxDynamicZoom, maxZoneZoom));
@@ -214,14 +248,18 @@ class Nsmb2DynamicCoopCamera {
                                                           float zoom,
                                                           const Nsmb2CameraRect& bounds) noexcept {
         const float halfW = 0.5F * Tuning::kBaseViewWidth * zoom;
+        const float wideHalfW = 0.5F * Tuning::kWidescreenViewWidth * zoom;
         const float halfH = 0.5F * Tuning::kBaseViewHeight * zoom;
         float clampedCx = cx;
         float clampedCy = cy;
         if (bounds.IsFiniteAndValid()) {
             const float bw = bounds.Width();
             const float bh = bounds.Height();
-            if (bw >= 2.0F * halfW) {
-                clampedCx = std::clamp(clampedCx, bounds.Left + halfW, bounds.Right - halfW);
+            // Clamp X against the true 16:9 visible half-width; when a room is
+            // narrower than 341.333u * zoom (e.g. W1-Tower secret room), center
+            // horizontally cleanly instead of pinning to one edge with void!
+            if (bw >= 2.0F * wideHalfW) {
+                clampedCx = std::clamp(clampedCx, bounds.Left + wideHalfW, bounds.Right - wideHalfW);
             } else {
                 clampedCx = bounds.CenterX();
             }
@@ -234,6 +272,26 @@ class Nsmb2DynamicCoopCamera {
         return {clampedCx - halfW, clampedCy - halfH, clampedCx + halfW, clampedCy + halfH};
     }
 
+    // Evaluates radial deadzone + ^1.5 response curve for Right-Stick camera peek.
+    static void ComputePeekTarget(float rawX, float rawY, float& outTargetX, float& outTargetY) noexcept {
+        outTargetX = 0.0F;
+        outTargetY = 0.0F;
+        if (!std::isfinite(rawX) || !std::isfinite(rawY)) {
+            return;
+        }
+        const float sx = std::clamp(rawX, -1.0F, 1.0F);
+        const float sy = std::clamp(rawY, -1.0F, 1.0F);
+        const float mag = std::hypot(sx, sy);
+        if (mag <= Tuning::kPeekDeadzone) {
+            return;
+        }
+        const float norm = std::clamp((mag - Tuning::kPeekDeadzone) / (1.0F - Tuning::kPeekDeadzone), 0.0F, 1.0F);
+        const float shaped = std::pow(norm, Tuning::kPeekCurveExp);
+        const float invMag = 1.0F / mag;
+        outTargetX = (sx * invMag) * shaped * Tuning::kPeekMaxX;
+        outTargetY = (sy * invMag) * shaped * Tuning::kPeekMaxY;
+    }
+
     [[nodiscard]] Nsmb2DynamicCameraOutput Step(const Nsmb2DynamicCameraInput& in) noexcept {
         Nsmb2DynamicCameraOutput out{};
         out.Zoom = (std::isfinite(in.NativeZoom) && in.NativeZoom > 0.1F) ? in.NativeZoom : 1.0F;
@@ -242,7 +300,8 @@ class Nsmb2DynamicCoopCamera {
         out.PrevRect = in.NativeRect;
         out.TargetZoom = out.Zoom;
 
-        if (!in.CoopCourseActive) {
+        const bool anyCourse = in.CoopCourseActive || in.CourseActive;
+        if (!anyCourse) {
             Reset();
             out.SuspendReason = Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
             return out;
@@ -261,7 +320,7 @@ class Nsmb2DynamicCoopCamera {
 
         const float nativeCx = in.NativeRect.CenterX();
         const float nativeCy = in.NativeRect.CenterY();
-        const float maxZoneZoom = std::min(in.EffectiveBounds.Width() / Tuning::kBaseViewWidth,
+        const float maxZoneZoom = std::min(in.EffectiveBounds.Width() / Tuning::kWidescreenViewWidth,
                                            in.EffectiveBounds.Height() / Tuning::kBaseViewHeight);
         out.MaxZoneZoom = maxZoneZoom;
 
@@ -288,6 +347,11 @@ class Nsmb2DynamicCoopCamera {
             mSmoothCx = nativeCx;
             mSmoothCy = nativeCy;
             mTargetVertAnchor = nativeCy;
+            mPrevMidX = nativeCx;
+            mHasPrevMidX = false;
+            mLookAheadX = 0.0F;
+            mPeekX = 0.0F;
+            mPeekY = 0.0F;
             mSmoothZoom = in.NativeZoom;
             mBlend = 0.0F;
         } else {
@@ -300,7 +364,9 @@ class Nsmb2DynamicCoopCamera {
         // steady so opening Pause never drifts or snaps the camera.
         if (in.Paused) {
             out.SuspendReason = Nsmb2DynamicCameraSuspendReason::Paused;
-            if (mBlend > Tuning::kBlendActiveEpsilon && mHasPrevOutput) {
+            if ((mBlend > Tuning::kBlendActiveEpsilon ||
+                 std::fabs(mPeekX) > Tuning::kPeekActiveEpsilon ||
+                 std::fabs(mPeekY) > Tuning::kPeekActiveEpsilon) && mHasPrevOutput) {
                 out.Active = true;
                 out.ApplyWrite = true;
                 out.BlendWeight = mBlend;
@@ -313,28 +379,90 @@ class Nsmb2DynamicCoopCamera {
             return out;
         }
 
-        // Classify whether dynamic camera should be active or yield cleanly back to native.
-        Nsmb2DynamicCameraSuspendReason suspend = Nsmb2DynamicCameraSuspendReason::None;
-        if (!in.DynamicSettingEnabled) {
-            suspend = Nsmb2DynamicCameraSuspendReason::DisabledOrClassic;
-        } else if (in.BossOrFixedRoom) {
-            suspend = Nsmb2DynamicCameraSuspendReason::BossOrFixedRoom;
+        // Hard camera suspension conditions that disable BOTH dynamic co-op zoom
+        // and Right-Stick peek (autoscroll, boss/fixed room, goal, wipe, override, event).
+        Nsmb2DynamicCameraSuspendReason hardSuspend = Nsmb2DynamicCameraSuspendReason::None;
+        if (in.BossOrFixedRoom) {
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::BossOrFixedRoom;
         } else if (in.AutoScrollActive) {
-            suspend = Nsmb2DynamicCameraSuspendReason::AutoScroller;
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::AutoScroller;
         } else if (in.GoalOrSpecialZoom || in.ZoneTransitioning) {
-            suspend = Nsmb2DynamicCameraSuspendReason::GoalOrSpecialZoom;
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::GoalOrSpecialZoom;
         } else if (in.CameraOverrideActive) {
-            suspend = Nsmb2DynamicCameraSuspendReason::CameraOverride;
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::CameraOverride;
         } else if (in.ScreenWipeActive) {
-            suspend = Nsmb2DynamicCameraSuspendReason::ScreenWipe;
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::ScreenWipe;
         } else if (in.AreaClosingOrEvent || in.EventMgrActive) {
-            suspend = Nsmb2DynamicCameraSuspendReason::EventOrCutscene;
-        } else if (!in.P1Trackable || !in.P2Trackable ||
-                   !std::isfinite(in.P1X) || !std::isfinite(in.P1Y) ||
-                   !std::isfinite(in.P2X) || !std::isfinite(in.P2Y)) {
-            suspend = Nsmb2DynamicCameraSuspendReason::SingleOrNoPlayer;
+            hardSuspend = Nsmb2DynamicCameraSuspendReason::EventOrCutscene;
+        }
+
+        // Update spring-back Right-Stick camera peek state (auto-yields on hardSuspend).
+        if (in.ScreenWipeActive) {
+            mPeekX = 0.0F;
+            mPeekY = 0.0F;
+        } else {
+            float targetPeekX = 0.0F;
+            float targetPeekY = 0.0F;
+            if (hardSuspend == Nsmb2DynamicCameraSuspendReason::None) {
+                ComputePeekTarget(in.PeekStickX, in.PeekStickY, targetPeekX, targetPeekY);
+            }
+            const bool pushing = (std::fabs(targetPeekX) > 0.001F || std::fabs(targetPeekY) > 0.001F);
+            const float peekAlpha = pushing ? Tuning::kPeekPushAlpha : Tuning::kPeekReturnAlpha;
+            mPeekX += (targetPeekX - mPeekX) * peekAlpha;
+            mPeekY += (targetPeekY - mPeekY) * peekAlpha;
+            if (!pushing && std::fabs(mPeekX) < 0.05F && std::fabs(mPeekY) < 0.05F) {
+                mPeekX = 0.0F;
+                mPeekY = 0.0F;
+            }
+        }
+        const bool peekActive =
+            (std::fabs(mPeekX) > Tuning::kPeekActiveEpsilon ||
+             std::fabs(mPeekY) > Tuning::kPeekActiveEpsilon);
+
+        // Classify whether 2P dynamic midpoint/zoom is active or yielding to native.
+        Nsmb2DynamicCameraSuspendReason suspend = hardSuspend;
+        if (suspend == Nsmb2DynamicCameraSuspendReason::None) {
+            if (!in.CoopCourseActive) {
+                suspend = Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
+            } else if (!in.DynamicSettingEnabled) {
+                suspend = Nsmb2DynamicCameraSuspendReason::DisabledOrClassic;
+            } else if (!in.P1Trackable || !in.P2Trackable ||
+                       !std::isfinite(in.P1X) || !std::isfinite(in.P1Y) ||
+                       !std::isfinite(in.P2X) || !std::isfinite(in.P2Y)) {
+                suspend = Nsmb2DynamicCameraSuspendReason::SingleOrNoPlayer;
+            }
         }
         out.SuspendReason = suspend;
+
+        // Leader-safe guard helper (prevents dynamic midpoint or R-Stick peek from
+        // pushing the active player / camera leader past the screen edge!).
+        const auto clampToLeaderSafe = [&](float& ioCx, float& ioCy, float zoom) noexcept {
+            const float halfW = 0.5F * Tuning::kBaseViewWidth * zoom;
+            const float halfH = 0.5F * Tuning::kBaseViewHeight * zoom;
+            const float maxOffX = std::max(0.0F, halfW - Tuning::kLeaderHorizEdgeGuard);
+            const float maxOffY = std::max(0.0F, halfH - Tuning::kLeaderVertEdgeGuard);
+            bool hasLeader = false;
+            float leaderX = ioCx;
+            float leaderY = ioCy;
+            if (in.P1Trackable && in.P2Trackable) {
+                const bool p2Leads = in.P2IsLeader && !in.P1IsLeader;
+                leaderX = p2Leads ? in.P2X : in.P1X;
+                leaderY = (p2Leads ? in.P2Y : in.P1Y) + Tuning::kPlayerVerticalCenterOffset;
+                hasLeader = true;
+            } else if (in.P1Trackable) {
+                leaderX = in.P1X;
+                leaderY = in.P1Y + Tuning::kPlayerVerticalCenterOffset;
+                hasLeader = true;
+            } else if (in.P2Trackable) {
+                leaderX = in.P2X;
+                leaderY = in.P2Y + Tuning::kPlayerVerticalCenterOffset;
+                hasLeader = true;
+            }
+            if (hasLeader && std::isfinite(leaderX) && std::isfinite(leaderY)) {
+                ioCx = std::clamp(ioCx, leaderX - maxOffX, leaderX + maxOffX);
+                ioCy = std::clamp(ioCy, leaderY - maxOffY, leaderY + maxOffY);
+            }
+        };
 
         if (suspend == Nsmb2DynamicCameraSuspendReason::None) {
             // Fresh ramp-in from rest: seed directly at native camera so frame 0 has zero pop!
@@ -343,6 +471,8 @@ class Nsmb2DynamicCoopCamera {
                 mSmoothCy = nativeCy;
                 mTargetVertAnchor = nativeCy;
                 mSmoothZoom = in.NativeZoom;
+                mHasPrevMidX = false;
+                mLookAheadX = 0.0F;
             }
             mBlend = std::min(1.0F, mBlend + Tuning::kBlendInStep);
 
@@ -360,48 +490,71 @@ class Nsmb2DynamicCoopCamera {
             mSmoothZoom += (targetZoom - mSmoothZoom) * zoomAlpha;
             mSmoothZoom = ClampZoomToBounds(mSmoothZoom, in.NativeZoom, in.EffectiveBounds);
 
-            // Compute midpoint target with gentle vertical jump deadzone.
-            float targetCx = 0.5F * (in.P1X + in.P2X);
+            // Horizontal midpoint + gentle damped midpoint-velocity look-ahead (+/-24u, alpha=0.04).
+            const float rawMidX = 0.5F * (in.P1X + in.P2X);
+            if (mHasPrevMidX) {
+                const float velX = std::clamp(rawMidX - mPrevMidX, -6.0F, 6.0F);
+                const float desiredLook = std::clamp(velX * Tuning::kLookAheadVelGain,
+                                                     -Tuning::kLookAheadMaxX,
+                                                     Tuning::kLookAheadMaxX);
+                mLookAheadX += (desiredLook - mLookAheadX) * Tuning::kLookAheadAlpha;
+            } else {
+                mLookAheadX = 0.0F;
+            }
+            mPrevMidX = rawMidX;
+            mHasPrevMidX = true;
+
+            float targetCx = rawMidX + mLookAheadX;
             const float rawMidY =
                 0.5F * (in.P1Y + in.P2Y) + Tuning::kPlayerVerticalCenterOffset;
 
-            const float curHalfW = 0.5F * Tuning::kBaseViewWidth * mSmoothZoom;
             const float curHalfH = 0.5F * Tuning::kBaseViewHeight * mSmoothZoom;
             const float minPlayerY = std::min(in.P1Y, in.P2Y);
             const float maxPlayerY = std::max(in.P1Y, in.P2Y);
+            // Head-aware vertical deadzone: check maxPlayerY + 28.0F (top of Mario/Luigi's head!).
+            const float maxPlayerHeadY = maxPlayerY + Tuning::kPlayerVerticalCenterOffset;
             const bool playerNearVertEdge =
                 (minPlayerY < (mSmoothCy - curHalfH + Tuning::kLeaderVertEdgeGuard)) ||
-                (maxPlayerY > (mSmoothCy + curHalfH - Tuning::kLeaderVertEdgeGuard));
+                (maxPlayerHeadY > (mSmoothCy + curHalfH - Tuning::kLeaderVertEdgeGuard));
 
             // Hold vertical anchor steady across small hops on flat ground, while
-            // converging cleanly to exact rawMidY whenever players split vertically,
-            // climb past the deadzone, or approach the top/bottom frame margin.
-            if (playerNearVertEdge || dy > 48.0F ||
+            // converging cleanly whenever players split vertically, climb past
+            // the deadzone, or either player's feet/head approach the frame edge.
+            const bool verticalSplit = (dy > 48.0F);
+            if (playerNearVertEdge || verticalSplit ||
                 std::fabs(rawMidY - mTargetVertAnchor) > Tuning::kVertJumpDeadzone) {
                 mTargetVertAnchor = rawMidY;
             }
             float targetCy = mTargetVertAnchor;
+            if (verticalSplit) {
+                // Slight upward framing bias during vertical splits while strictly
+                // keeping the lower player at >= bottom + 24u!
+                const float splitFrac = std::clamp((dy - 48.0F) / 96.0F, 0.0F, 1.0F);
+                targetCy += Tuning::kVertSplitUpwardBiasMax * splitFrac;
+                if (curHalfH > Tuning::kLowerPlayerBottomMargin) {
+                    const float maxCyForLower = minPlayerY + curHalfH - Tuning::kLowerPlayerBottomMargin;
+                    targetCy = std::min(targetCy, maxCyForLower);
+                }
+            }
 
-            // Leader-safe edge guard when player separation exceeds the zoomed viewport:
-            // keep the camera leader inside the screen so the trailing player gracefully
-            // crosses the off-screen tether into NSMB2's native Co-op Bubble rescue.
-            const bool p2Leads = in.P2IsLeader && !in.P1IsLeader;
-            const float leaderX = p2Leads ? in.P2X : in.P1X;
-            const float leaderY = (p2Leads ? in.P2Y : in.P1Y) + Tuning::kPlayerVerticalCenterOffset;
-            const float maxLeaderOffsetX = std::max(0.0F, curHalfW - Tuning::kLeaderHorizEdgeGuard);
-            const float maxLeaderOffsetY = std::max(0.0F, curHalfH - Tuning::kLeaderVertEdgeGuard);
-            targetCx = std::clamp(targetCx, leaderX - maxLeaderOffsetX, leaderX + maxLeaderOffsetX);
-            targetCy = std::clamp(targetCy, leaderY - maxLeaderOffsetY, leaderY + maxLeaderOffsetY);
+            // Leader-safe edge guard when player separation exceeds the zoomed viewport.
+            clampToLeaderSafe(targetCx, targetCy, mSmoothZoom);
 
-            // Clamp targets to effective zone bounds BEFORE damping so walls never build lag.
+            // Clamp targets to 16:9 effective zone bounds BEFORE damping so walls never build lag.
             const Nsmb2CameraRect clampedTarget =
                 BuildClampedRect(targetCx, targetCy, mSmoothZoom, in.EffectiveBounds);
+            const float followYAlpha = (verticalSplit || playerNearVertEdge)
+                ? Tuning::kFollowYVerticalSplitAlpha
+                : Tuning::kFollowYAlpha;
             mSmoothCx += (clampedTarget.CenterX() - mSmoothCx) * Tuning::kFollowXAlpha;
-            mSmoothCy += (clampedTarget.CenterY() - mSmoothCy) * Tuning::kFollowYAlpha;
+            mSmoothCy += (clampedTarget.CenterY() - mSmoothCy) * followYAlpha;
         } else {
-            // Smoothly yield back to native camera (0-snap on bubble, autoscroll, boss, goal, Classic).
+            // Smoothly yield 2P dynamic blend back to native camera.
+            mLookAheadX += (0.0F - mLookAheadX) * Tuning::kYieldFollowAlpha;
+            mHasPrevMidX = false;
             if (in.ScreenWipeActive) {
                 mBlend = 0.0F;
+                mLookAheadX = 0.0F;
             } else {
                 mBlend = std::max(0.0F, mBlend - Tuning::kBlendOutStep);
             }
@@ -412,6 +565,34 @@ class Nsmb2DynamicCoopCamera {
                 mSmoothCy = nativeCy;
                 mTargetVertAnchor = nativeCy;
                 mSmoothZoom = in.NativeZoom;
+
+                // Even when 2P dynamic zoom is inactive (Solo play, Classic setting,
+                // or 1 player bubbled), apply zone-clamped R-Stick peek OR 16:9
+                // narrow-room horizontal centering (fixes W1-Tower secret room void!).
+                const bool narrowRoomNeedsCenter =
+                    hardSuspend == Nsmb2DynamicCameraSuspendReason::None &&
+                    in.EffectiveBounds.Width() < Tuning::kWidescreenViewWidth * in.NativeZoom &&
+                    std::fabs(nativeCx - in.EffectiveBounds.CenterX()) > 0.5F;
+                if (peekActive || narrowRoomNeedsCenter) {
+                    float soloCx = nativeCx + mPeekX;
+                    float soloCy = nativeCy + mPeekY;
+                    if (peekActive) {
+                        clampToLeaderSafe(soloCx, soloCy, in.NativeZoom);
+                    }
+                    const Nsmb2CameraRect soloRect =
+                        BuildClampedRect(soloCx, soloCy, in.NativeZoom, in.EffectiveBounds);
+                    out.Active = true;
+                    out.ApplyWrite = true;
+                    out.BlendWeight = peekActive ? 1.0F : 0.0F;
+                    out.Zoom = in.NativeZoom;
+                    out.Rect = soloRect;
+                    out.PrevZoom = mHasPrevOutput ? mPrevOutZoom : in.NativeZoom;
+                    out.PrevRect = mHasPrevOutput ? mPrevOutRect : in.NativeRect;
+                    mPrevOutZoom = out.Zoom;
+                    mPrevOutRect = soloRect;
+                    mHasPrevOutput = true;
+                    return out;
+                }
                 mHasPrevOutput = false;
                 return out;
             }
@@ -421,14 +602,18 @@ class Nsmb2DynamicCoopCamera {
             mSmoothZoom = ClampZoomToBounds(mSmoothZoom, in.NativeZoom, in.EffectiveBounds);
         }
 
-        // Smoothstep-shaped blend between native camera and dynamic smoothed camera.
+        // Smoothstep-shaped blend between native camera and dynamic smoothed camera,
+        // plus zone-clamped, leader-safe Right-Stick camera peek!
         const float t = mBlend * mBlend * (3.0F - 2.0F * mBlend);
         const float finalZoom = ClampZoomToBounds(
             in.NativeZoom + (mSmoothZoom - in.NativeZoom) * t,
             in.NativeZoom,
             in.EffectiveBounds);
-        const float finalCx = nativeCx + (mSmoothCx - nativeCx) * t;
-        const float finalCy = nativeCy + (mSmoothCy - nativeCy) * t;
+        float finalCx = nativeCx + (mSmoothCx - nativeCx) * t + mPeekX;
+        float finalCy = nativeCy + (mSmoothCy - nativeCy) * t + mPeekY;
+        if (peekActive) {
+            clampToLeaderSafe(finalCx, finalCy, finalZoom);
+        }
         const Nsmb2CameraRect finalRect =
             BuildClampedRect(finalCx, finalCy, finalZoom, in.EffectiveBounds);
 
@@ -451,14 +636,16 @@ class Nsmb2DynamicCoopCamera {
                                      const Nsmb2CoopAddresses& kAddr,
                                      bool coopCourseActive,
                                      bool dynamicSettingEnabled,
-                                     Nsmb2DynamicCameraInput* out) noexcept {
+                                     Nsmb2DynamicCameraInput* out,
+                                     bool courseActive = false) noexcept {
         if (out == nullptr) {
             return false;
         }
         *out = {};
         out->CoopCourseActive = coopCourseActive;
+        out->CourseActive = courseActive || coopCourseActive;
         out->DynamicSettingEnabled = dynamicSettingEnabled;
-        if (!coopCourseActive) {
+        if (!out->CourseActive) {
             return false;
         }
 
@@ -847,6 +1034,11 @@ class Nsmb2DynamicCoopCamera {
     float mSmoothCx = 0.0F;
     float mSmoothCy = 0.0F;
     float mTargetVertAnchor = 0.0F;
+    float mPrevMidX = 0.0F;
+    bool mHasPrevMidX = false;
+    float mLookAheadX = 0.0F;
+    float mPeekX = 0.0F;
+    float mPeekY = 0.0F;
     float mSmoothZoom = 1.0F;
     float mBlend = 0.0F;
     float mPrevOutZoom = 1.0F;

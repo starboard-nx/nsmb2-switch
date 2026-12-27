@@ -170,6 +170,12 @@ struct FakeGuestMemory {
         return v;
     }
 
+    [[nodiscard]] uint16_t GetU16(uint32_t addr) const noexcept {
+        uint16_t v = 0U;
+        (void)Read16(addr, &v);
+        return v;
+    }
+
     [[nodiscard]] uint8_t GetU8(uint32_t addr) const noexcept {
         uint8_t v = 0U;
         (void)Read8(addr, &v);
@@ -953,18 +959,22 @@ void TestEndToEndCoopHooks() {
                 mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U,
             "P1 touchscreen Reserve Item tap must stay on P1 and never leak onto P2");
 
-    // 3f. In-course (ScCourse=16): P1 L+R Bubble, P2 Select Reserve Item, P2 L+R Bubble,
-    //     and P2 Pause forwarding into P1 Start!
+    // 3f. In-course (ScCourse=16): P1 L+R Bubble, P1 D-Pad Up Reserve Item (stripped from guest
+    //     pad while L-Stick Up passes through!), P2 D-Pad Up Reserve Item (stripped from guest
+    //     pad while P2 L-Stick Up passes through!), P2 L+R Bubble, and P2 Pause forwarding!
     mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
     mem.PutU16(kPlayerMgrAddr + Off::kPlayerMgrActiveMask, 0x0003U);
     mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrBubbleMask, 0x0000U);
     mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 0U, 0x14100000U);
     mem.PutU32(kPlayerMgrAddr + Off::kPlayerMgrPlayers + 4U, 0x14102000U);
-    // P1 presses L+R; P2 presses Select (Reserve Item) + Start (Pause) + L+R (Bubble).
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBubbleChord);
-    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBubbleChord);
-    mockP2.GuestButtons = (1U << 2U) | (1U << 3U) | (1U << 8U) | (1U << 9U);
+    // P1 presses L+R + Stick Up (NO D-Pad Up); P2 presses D-Pad Up (Reserve Item) + Stick Up +
+    // Start (Pause) + L+R (Bubble).
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBubbleChord | kSeadStickUp);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBubbleChord | kSeadStickUp);
+    mockP2.GuestButtons = (1U << 6U) | (1U << 30U) | (1U << 3U) | (1U << 8U) | (1U << 9U);
+    mockP2.CirclePadX = 0;
+    mockP2.CirclePadY = 154; // L-Stick Up (bit 30) enters doors/vines natively!
 
     Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Course Hook 1");
     regs[0] = kWipeTopAddr;
@@ -978,13 +988,34 @@ void TestEndToEndCoopHooks() {
                 mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffBubble) == 1U &&
                 mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 0U &&
                 mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U,
-            "Independent P1/P2 Bubble and P2 Reserve Item triggers must write exact packet bytes");
+            "Independent P1/P2 Bubble and P2 D-Pad Up Reserve Item triggers must write exact packet bytes");
+    Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) != 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x0CU) & kSeadBtnUp) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadStickUp) != 0U,
+            "Unpaused Course must strip ONLY D-Pad Up (kSeadBtnUp) from P2 while keeping L-Stick Up intact for doors");
     Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBubbleChord) == 0U &&
                 (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBubbleChord) == 0U,
             "L+R bubble trigger frame must strip shoulder bits to avoid spin/camera wobble");
     Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnStart) != 0U &&
                 (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
             "P2 Start in-course must forward Pause cleanly into SyncedPad[0]");
+
+    // P1 D-Pad Up triggers P1 Reserve Item independently & strips ONLY kSeadBtnUp (keeps kSeadStickUp)!
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, kSeadBtnUp | kSeadStickUp);
+    mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, kSeadBtnUp | kSeadStickUp);
+    mockP2.GuestButtons = 0U;
+    mockP2.CirclePadY = 0;
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "P1 DpadUp Hook 1");
+    regs[0] = kWipeTopAddr;
+    Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc), "P1 DpadUp Hook 2");
+    Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "P1 DpadUp PackPost");
+    Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 1U &&
+                mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnUp) == 0U &&
+                (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) != 0U,
+            "P1 D-Pad Up in-course must trigger P1 Reserve independently and strip ONLY kSeadBtnUp");
 
     // 3f-bis. NSMBUD controls: P2 ZL in-course maps to kSeadBtnDown (Ground Pound /
     //         Crouch) WITHOUT triggering Reserve Item or kSeadBtnL / kSeadBtnA!
@@ -1102,11 +1133,21 @@ void TestEndToEndCoopHooks() {
                     mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
                 "While World Map Pause (ev=35) is still open, mState must stay 0 until Pause finishes closing");
 
-        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 0 -> 50!
+        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 0 -> 50
+        // AND SceneMgr::reloadCurrentScene fires (nextId=18, param=0, trigger@SceneMgr-0xC0=18)!
+        const uint32_t kSceneTriggerAddr = kAddr.SceneMgrStateAddr - Off::kSceneMgrTriggerDelta;
+        mem.MapRange(kSceneTriggerAddr, 4U, 0U);
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrNextId, 0U);
+        mem.PutU32(kAddr.SceneMgrStateAddr + Off::kSceneMgrParam, 99U);
+        mem.PutU16(kSceneTriggerAddr, 0U);
         mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
         Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
-                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
-                "World Map 1P -> 2P toggle must transition dNetGameMgr::mState 0 -> 50 once Pause closes (ev=39)");
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive &&
+                    mem.GetU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrNextId) == 18U &&
+                    mem.GetU32(kAddr.SceneMgrStateAddr + Off::kSceneMgrParam) == 0U &&
+                    mem.GetU16(kSceneTriggerAddr) == 18U &&
+                    coop.GetStats().WorldMapSceneReloads == 1U,
+                "World Map 1P -> 2P toggle must flip mState 0 -> 50 AND trigger live ScCourseSelect reload once Pause closes");
 
         // 2P -> 1P toggle while World Map Pause (ev=35) is open:
         // First cancelling the 1P controller picker must keep 2P Co-op active!
@@ -1133,24 +1174,30 @@ void TestEndToEndCoopHooks() {
                     !coop.Enabled() && !coop.WorldMapCoopSelected() &&
                     !coop.DesiredCoopActive(true),
                 "Confirming 1P controller picker on Switch to Solo must launch picker and update DesiredCoopActive=false");
+        mem.PutU16(kSceneTriggerAddr, 0U);
         Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
-                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
-                "While 2P World Map Pause (ev=35) is still open, mState must stay 50 until Pause finishes closing");
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive &&
+                    mem.GetU16(kSceneTriggerAddr) == 0U,
+                "While 2P World Map Pause (ev=35) is still open, mState must stay 50 with no premature reload");
 
-        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 50 -> 0!
+        // Pause finishes closing -> WorldMapMgr returns to Idle (39) -> mState flips 50 -> 0 AND reloads ScCourseSelect!
         mem.PutU32(kWmMgrAddr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
         Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc) &&
-                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo,
-                "World Map 2P -> 1P toggle must transition dNetGameMgr::mState 50 -> 0 once Pause closes (ev=39)");
+                    mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateSolo &&
+                    mem.GetU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrNextId) == 18U &&
+                    mem.GetU32(kAddr.SceneMgrStateAddr + Off::kSceneMgrParam) == 0U &&
+                    mem.GetU16(kSceneTriggerAddr) == 18U &&
+                    coop.GetStats().WorldMapSceneReloads == 2U,
+                "World Map 2P -> 1P toggle must flip mState 50 -> 0 AND trigger live ScCourseSelect reload once Pause closes");
         Require(coop.Update(mem) && !coop.HooksPatched() && !coop.GetStats().CoursePausePatched,
                 "World Map 2P -> 1P teardown must revert RootTask::calc and CoursePauseMainBegin cleanly");
 
-        // 1P with 2 controllers ALREADY linked -> immediate 2P toggle with ZERO applet launch!
+        // 1P -> 2P ALWAYS opens Switch controller pairing applet even when 2 controllers are already linked!
         twoLinked = true;
-        const auto instantJoin = coop.ToggleWorldMapCoop(false, runApplet);
-        Require(appletCalls == 2 && !instantJoin.LaunchedApplet && instantJoin.Changed &&
-                    instantJoin.CoopActiveAfter && coop.WorldMapCoopSelected(),
-                "World Map 1P -> 2P with 2 controllers already linked must skip redundant applet");
+        const auto alwaysAppletJoin = coop.ToggleWorldMapCoop(false, runApplet);
+        Require(appletCalls == 3 && alwaysAppletJoin.LaunchedApplet && alwaysAppletJoin.Changed &&
+                    alwaysAppletJoin.CoopActiveAfter && coop.WorldMapCoopSelected(),
+                "World Map Switch to Co-op must ALWAYS launch Switch controller pairing applet");
 
         // Returning to Title Mode Select clears session WorldMapCoopSelected cleanly!
         coop.NotifyTitleModeSelectVisible();
@@ -1767,7 +1814,7 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
     Require(mem.GetU32(kNetMgrAddr + Off::kNetMgrState) == kNetStateCoopActive,
             "Co-op must reach active state 50 on World Map");
 
-    // --- Issue #1: Shared Co-op Reserve Item (Course + StockIcon_00 + World Map + Solo carryover) ---
+    // --- Issue #1: Independent P1 & P2 Reserve Items (NO in-course/map mirroring!) ---
     mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::Course));
     mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, Off::kReserveItemNone);
@@ -1778,55 +1825,36 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
     mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
     runFrame();
 
-    // 1a. P2 picks up a Fire Flower (1) -> mirrors to P1 + display mirror + refreshes StockIcon_00!
+    // 1a. P2 picks up a Fire Flower (1) -> P1 stays empty (independent NSMBUD slots)!
     mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, 1U);
     runFrame();
-    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == 1U &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 1U &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP1) == 1U &&
-                mem.GetU8(kStockIcon + Off::kStockIconNextItem) == 1U &&
-                mem.GetU8(kStockIcon + Off::kStockIconChanged) == 1U,
-            "P2 reserve pickup in-course must mirror to P1 and refresh StockIcon_00 HUD");
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == Off::kReserveItemNone &&
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 1U,
+            "P2 reserve pickup in-course must stay independent and NOT overwrite P1");
 
-    // 1b. P1 picks up a Super Leaf (6) -> mirrors to P2 + display mirror!
-    mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
+    // 1b. P1 picks up a Super Leaf (6) -> P2 keeps its Fire Flower (1)!
     mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, 6U);
     runFrame();
     Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == 6U &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 6U &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP2) == 6U,
-            "P1 reserve pickup in-course must mirror to P2");
+                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 1U,
+            "P1 reserve pickup in-course must stay independent and NOT overwrite P2");
 
-    // 1c. P2 deploys reserve item (P2 -> 9) -> clears P1 to 9 without forcing StockIcon mChanged=1!
-    mem.PutU8(kStockIcon + Off::kStockIconChanged, 0U);
+    // 1c. P2 deploys reserve item (P2 -> 9) -> P1 keeps its Super Leaf (6)!
     mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, Off::kReserveItemNone);
     runFrame();
-    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == Off::kReserveItemNone &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == Off::kReserveItemNone &&
-                mem.GetU8(kScCourseAddr + Off::kScCourseReserveMirrorP1) == Off::kReserveItemNone &&
-                mem.GetU8(kStockIcon + Off::kStockIconChanged) == 0U,
-            "P2 deploying reserve item must clear P1 cleanly and let StockIcon_00 handle empty natively");
-
-    // 1d. Simultaneous deploy + pickup conflict: P1 clears to 9 while P2 changes -> clears both (no dupe)!
-    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, 0U); // Mushroom
-    runFrame();
-    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == 0U, "Synced Mushroom");
-    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP1, Off::kReserveItemNone);
-    mem.PutU8(kScCourseAddr + Off::kScCourseReserveP2, 7U); // Gold Flower same frame
-    runFrame();
-    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == Off::kReserveItemNone &&
+    Require(mem.GetU8(kScCourseAddr + Off::kScCourseReserveP1) == 6U &&
                 mem.GetU8(kScCourseAddr + Off::kScCourseReserveP2) == Off::kReserveItemNone,
-            "Simultaneous deploy/change must clear both slots to prevent item duplication");
+            "P2 deploying reserve item must NOT clear P1's independent reserve item");
 
-    // 1e. World Map sync promotes P2 reserve item to P1 when P1 is empty!
+    // 1d. World Map keeps P1 & P2 independent while in Co-op!
     mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
     mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP1, Off::kReserveItemNone);
     mem.PutU8(kGameInfoAddr + Off::kGameInfoReserveP2, 7U); // Gold Flower on P2
     runFrame();
-    Require(mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP1) == 7U &&
+    Require(mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP1) == Off::kReserveItemNone &&
                 mem.GetU8(kGameInfoAddr + Off::kGameInfoReserveP2) == 7U,
-            "World Map Co-op sync must promote P2 reserve item to P1 when P1 slot is empty");
+            "World Map Co-op must keep P1 & P2 reserve slots independent until exiting to Solo");
 
     // --- Issue #2: Co-op Course Pause "Return to Map" guardrails ---
     // 2a. Coin Rush (ScCourse + 0x5C == 1) must pass straight through without enabling button 8!
@@ -1891,6 +1919,16 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
                 (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnDown) != 0U,
             "P2 D-Pad Down while Course Pause is open must pass through into SyncedPadP1");
 
+    // 3b-bis. P2 D-Pad Up while Course Pause is open MUST NOT be stripped (menu nav works!)
+    //         and MUST NOT trigger Reserve Item!
+    const uint64_t resPausedBefore = coop.GetStats().P2ReserveItems;
+    mockP2.GuestButtons = (1U << 6U); // HID D-Pad Up
+    runFrame();
+    Require((mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnUp) != 0U &&
+                coop.GetStats().P2ReserveItems == resPausedBefore,
+            "P2 D-Pad Up while Course Pause is open must navigate Pause without stripping or firing Reserve");
+
     // 3c. P2 diagonal Left Stick (slightly right, strongly down) strips horizontal minor axis!
     mockP2.GuestButtons = (1U << 28U) | (1U << 31U); // Stick Right + Down
     mockP2.CirclePadX = 45;
@@ -1913,7 +1951,8 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
                 coop.GetStats().P2ReserveItems == resBefore,
             "P2 A confirms in Course Pause while Bubble & Reserve Item stay gated while paused");
 
-    // 3e. Sideways single Joy-Con (JoyLeft): Minus (Select) pauses WITHOUT dropping Reserve Item!
+    // 3e. Sideways single Joy-Con (JoyLeft): Minus (Select) pauses WITHOUT dropping Reserve Item,
+    //     and sideways stick-click (ReserveItemTriggered) drops P2 Reserve on rising edge only!
     coursePaused = false;
     guestPauseMenu = false;
     mockP2.GuestButtons = 0U;
@@ -1928,6 +1967,16 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
                 coop.GetStats().P2ReserveItems == resBeforeSideways &&
                 (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
             "Sideways JoyLeft Minus must trigger Pause cleanly without also dropping Reserve Item");
+    mockP2.GuestButtons = (1U << 6U); // Sideways stick-click also sets DpadUp
+    mockP2.ReserveItemTriggered = true;
+    runFrame();
+    Require(coop.GetStats().P2ReserveItems == resBeforeSideways + 1U &&
+                (mem.GetU32(a.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) == 0U,
+            "Sideways Joy-Con stick-click must drop P2 Reserve on rising edge while stripping kSeadBtnUp");
+    runFrame(); // Held continuously -> must NOT double-fire
+    Require(coop.GetStats().P2ReserveItems == resBeforeSideways + 1U,
+            "Holding sideways Joy-Con stick-click must not re-fire Reserve Item");
+    mockP2.ReserveItemTriggered = false;
 
     // 3f. World Map Pause: P2 + opens World Map Pause; while WorldMapOverlayPause is true,
     //     guest SyncedPadP1 is NOT poked (overlay owns P2 input); when native Save/Quit confirm
@@ -2215,8 +2264,8 @@ void TestDynamicCoopCamera() {
                 "Wide/tall zone must smoothly zoom out to kMaxDynamicZoom (~1.45x)");
         Require(std::fabs(last.Rect.CenterX() - 780.0F) < 3.0F,
                 "Horizontal center must converge to P1/P2 midpoint (780.0)");
-        Require(std::fabs(last.Rect.CenterY() - 168.0F) < 4.0F,
-                "Vertical center must smoothly track P1/P2 vertical midpoint + offset");
+        Require(last.Rect.CenterY() >= 166.0F && last.Rect.CenterY() <= 182.0F,
+                "Vertical center must smoothly track P1/P2 vertical midpoint + upward vertical-split bias");
         // Both players comfortably inside zoomed frame!
         Require(in.P1X > last.Rect.Left + 40.0F && in.P2X < last.Rect.Right - 40.0F &&
                     in.P1Y > last.Rect.Bottom + 20.0F && in.P2Y < last.Rect.Top - 20.0F,
@@ -2257,6 +2306,8 @@ void TestDynamicCoopCamera() {
                 "Even at 1.0x zone-clamped height, dynamic camera still pans smoothly toward midpoint");
 
         // 3b. Medium-height zone (boundsH = 240 = 15 tiles -> maxZoneZoom = 1.25x exact!)
+        //     With true 16:9 kWidescreenViewWidth = 341.333F, left wall clamp keeps
+        //     visible 16:9 left edge (cx - 0.5*341.333*1.25) >= 100.0 (native Left >= 113.33).
         Nsmb2DynamicCoopCamera camMed;
         in = makeBaseInput();
         in.ZoneBounds = {100.0F, 40.0F, 2000.0F, 280.0F}; // H = 240 -> 240/192 = 1.25x
@@ -2266,18 +2317,22 @@ void TestDynamicCoopCamera() {
         in.P2X = 520.0F;
         for (int f = 0; f < 100; ++f) {
             out = camMed.Step(in);
+            const float wideHalfW = 0.5F * Tuning::kWidescreenViewWidth * out.Zoom;
             Require(out.Zoom <= 1.2501F &&
-                        out.Rect.Left >= 99.99F && out.Rect.Right <= 2000.01F &&
+                        (out.Rect.CenterX() - wideHalfW) >= 99.99F &&
+                        (out.Rect.CenterX() + wideHalfW) <= 2000.01F &&
                         out.Rect.Bottom >= 39.99F && out.Rect.Top <= 280.01F,
-                    "Medium 240u-tall zone near left wall must clamp zoom to 1.25x and Left >= 100");
+                    "Medium 240u-tall zone near left wall must clamp 16:9 view strictly inside [100, 2000]");
         }
-        Require(std::fabs(out.Zoom - 1.25F) < 0.02F && std::fabs(out.Rect.Left - 100.0F) < 0.1F,
-                "Medium zone must reach exact 1.25x zoom clamped cleanly against left zone wall");
+        const float expectedLeftCx = 100.0F + 0.5F * Tuning::kWidescreenViewWidth * 1.25F;
+        Require(std::fabs(out.Zoom - 1.25F) < 0.02F &&
+                    std::fabs(out.Rect.CenterX() - expectedLeftCx) < 1.0F,
+                "Medium zone must reach exact 1.25x zoom clamped cleanly against 16:9 left zone wall");
 
-        // 3c. Narrow shaft (boundsW = 384 -> maxZoneZoom = 1.20x)
+        // 3c. Narrow shaft (boundsW = 384 -> 16:9 maxZoneZoom = 384 / 341.333 = 1.125x!)
         Nsmb2DynamicCoopCamera camNarrow;
         in = makeBaseInput();
-        in.ZoneBounds = {0.0F, 0.0F, 384.0F, 1200.0F}; // W = 384 -> 384/320 = 1.20x
+        in.ZoneBounds = {0.0F, 0.0F, 384.0F, 1200.0F};
         in.EffectiveBounds = {0.0F, 0.0F, 384.0F, 1200.0F};
         in.NativeRect = {32.0F, 100.0F, 352.0F, 292.0F};
         in.P1X = 120.0F;
@@ -2286,15 +2341,38 @@ void TestDynamicCoopCamera() {
         in.P2Y = 420.0F; // huge vertical split
         for (int f = 0; f < 100; ++f) {
             out = camNarrow.Step(in);
-            Require(out.Zoom <= 1.2001F &&
-                        out.Rect.Left >= -0.01F && out.Rect.Right <= 384.01F,
-                    "Narrow 384u shaft must clamp zoom to 1.20x and keep X inside [0, 384]");
+            const float wideHalfW = 0.5F * Tuning::kWidescreenViewWidth * out.Zoom;
+            Require(out.Zoom <= 1.126F &&
+                        (out.Rect.CenterX() - wideHalfW) >= -0.02F &&
+                        (out.Rect.CenterX() + wideHalfW) <= 384.02F,
+                    "Narrow 384u shaft must clamp 16:9 zoom to 1.125x with zero left/right black void");
         }
-        Require(std::fabs(out.Zoom - 1.20F) < 0.02F,
-                "Narrow vertical shaft must reach exact 1.20x zone-clamped zoom");
+        Require(std::fabs(out.Zoom - 1.125F) < 0.02F,
+                "Narrow vertical shaft must reach exact 1.125x 16:9 zone-clamped zoom");
+
+        // 3d. Narrow secret room (boundsW = 320u < 341.333u, e.g. W1-Tower secret room):
+        //     BOTH Solo and 2P Co-op must center horizontally at bounds.CenterX() (zero one-sided void!).
+        for (const bool coopMode : {false, true}) {
+            Nsmb2DynamicCoopCamera camSecret;
+            in = makeBaseInput();
+            in.CoopCourseActive = coopMode;
+            in.CourseActive = true;
+            in.ZoneBounds = {1000.0F, 0.0F, 1320.0F, 240.0F}; // W = 320u < 341.333u
+            in.EffectiveBounds = {1000.0F, 0.0F, 1320.0F, 240.0F};
+            in.NativeRect = {1012.0F, 0.0F, 1332.0F, 192.0F}; // Pinned right by 12u!
+            in.P1X = 1260.0F;
+            in.P2X = 1280.0F;
+            in.P2Trackable = coopMode;
+            for (int f = 0; f < 40; ++f) {
+                out = camSecret.Step(in);
+            }
+            Require(out.ApplyWrite && std::fabs(out.Rect.CenterX() - 1160.0F) < 0.5F &&
+                        std::fabs(out.Zoom - 1.0F) < 0.005F,
+                    "Narrow room (<341.33u, W1-Tower secret room) must center horizontally in both Solo and 2P");
+        }
     }
 
-    // 4. Vertical jump deadzone: small hops must NOT bounce camera Y!
+    // 4. Head-aware vertical deadzone, vertical-split upward framing, and midpoint look-ahead:
     {
         Nsmb2DynamicCoopCamera camJump;
         auto in = makeBaseInput();
@@ -2308,14 +2386,133 @@ void TestDynamicCoopCamera() {
             base = camJump.Step(in);
         }
         const float restCy = base.Rect.CenterY();
-        // P1 does a short hop (+36u -> midpoint rises +18u <= 20u deadzone)
-        in.P1Y = 100.0F;
+        // P1 does a short hop (+30u -> midY rises +15u <= 20u deadzone and maxY+28=122 < top=192)
+        in.P1Y = 94.0F;
         Nsmb2DynamicCameraOutput hop{};
         for (int f = 0; f < 10; ++f) {
             hop = camJump.Step(in);
         }
         Require(std::fabs(hop.Rect.CenterY() - restCy) < 1.5F,
-                "Small player hop within vertical deadzone must keep camera Y steady");
+                "Small player hop within head-aware vertical deadzone must keep camera Y steady");
+
+        // High jump pushing head (P1Y + 28) near top of screen must break deadzone cleanly!
+        in.P1Y = 180.0F;
+        for (int f = 0; f < 30; ++f) {
+            hop = camJump.Step(in);
+        }
+        Require(hop.Rect.Top >= in.P1Y + 20.0F && hop.Rect.CenterY() > restCy + 10.0F,
+                "High jump pushing maxPlayerY+28 near top edge must raise camera smoothly");
+
+        // Vertical split keeps lower player safely above bottom edge (>= bottom + 24u)!
+        Nsmb2DynamicCoopCamera camVert;
+        in = makeBaseInput();
+        in.ZoneBounds = {0.0F, 0.0F, 2400.0F, 512.0F};
+        in.EffectiveBounds = {0.0F, 0.0F, 2400.0F, 512.0F};
+        in.NativeRect = {440.0F, 60.0F, 760.0F, 252.0F};
+        in.P1X = 600.0F;
+        in.P2X = 640.0F;
+        in.P1Y = 90.0F;
+        in.P2Y = 250.0F; // 160u vertical split!
+        Nsmb2DynamicCameraOutput vOut{};
+        for (int f = 0; f < 60; ++f) {
+            vOut = camVert.Step(in);
+        }
+        Require(in.P1Y >= vOut.Rect.Bottom + 23.0F && in.P2Y <= vOut.Rect.Top - 16.0F,
+                "Vertical split framing must keep lower player >= bottom + 24u and upper player inside view");
+
+        // Running right smoothly adds positive horizontal look-ahead (clamped <= +24u).
+        Nsmb2DynamicCoopCamera camRun;
+        in = makeBaseInput();
+        in.P1X = 500.0F;
+        in.P2X = 540.0F;
+        for (int f = 0; f < 30; ++f) {
+            (void)camRun.Step(in);
+        }
+        Nsmb2DynamicCameraOutput runOut{};
+        for (int f = 0; f < 60; ++f) {
+            in.P1X += 3.0F;
+            in.P2X += 3.0F;
+            in.NativeRect = {in.P1X - 160.0F, 0.0F, in.P1X + 160.0F, 192.0F};
+            runOut = camRun.Step(in);
+        }
+        const float midX = 0.5F * (in.P1X + in.P2X);
+        Require(runOut.Rect.CenterX() > midX + 2.0F && runOut.Rect.CenterX() <= midX + 30.0F,
+                "Sustained horizontal run must add gentle damped midpoint-velocity look-ahead");
+    }
+
+    // 4b. Zone-clamped spring-back R-Stick camera peek (Solo AND 2P Co-op!):
+    {
+        // Solo R-Stick peek right/up -> clamps strictly inside 16:9 bounds -> springs back to 0!
+        Nsmb2DynamicCoopCamera camSoloPeek;
+        auto in = makeBaseInput();
+        in.CoopCourseActive = false;
+        in.CourseActive = true;
+        in.P2Trackable = false;
+        in.NativeRect = {600.0F, 64.0F, 920.0F, 256.0F}; // center (760, 160)
+        in.P1X = 760.0F;
+        in.P1Y = 140.0F;
+
+        // Inside deadzone (0.20 <= 0.22): zero peek movement!
+        in.PeekStickX = 0.20F;
+        in.PeekStickY = 0.0F;
+        const auto dzOut = camSoloPeek.Step(in);
+        Require(!dzOut.ApplyWrite && std::fabs(dzOut.Rect.CenterX() - 760.0F) < 0.01F,
+                "R-Stick deflection inside 0.22 deadzone must produce zero camera peek");
+
+        // Full right + up peek -> smoothly shifts +64u X / +40u Y!
+        in.PeekStickX = 1.0F;
+        in.PeekStickY = 0.0F;
+        Nsmb2DynamicCameraOutput peekOut{};
+        for (int f = 0; f < 40; ++f) {
+            peekOut = camSoloPeek.Step(in);
+        }
+        Require(peekOut.ApplyWrite && peekOut.Rect.CenterX() > 760.0F + 58.0F &&
+                    peekOut.Rect.CenterX() <= 760.0F + 64.5F &&
+                    std::fabs(peekOut.Zoom - 1.0F) < 0.001F,
+                "Solo full R-Stick right peek must smoothly shift camera +64u at native 1.0x zoom");
+
+        // Release R-Stick -> springs back smoothly to exact native rect!
+        in.PeekStickX = 0.0F;
+        for (int f = 0; f < 60; ++f) {
+            peekOut = camSoloPeek.Step(in);
+        }
+        Require(!peekOut.ApplyWrite && std::fabs(peekOut.Rect.CenterX() - 760.0F) < 0.5F,
+                "Releasing Solo R-Stick must smoothly spring back to native rect with zero residue");
+
+        // Autoscroller / Boss / Wipe / Event must auto-yield R-Stick peek immediately!
+        in.PeekStickX = 1.0F;
+        in.AutoScrollActive = true;
+        const auto autoYield = camSoloPeek.Step(in);
+        Require(!autoYield.ApplyWrite && autoYield.SuspendReason == Suspend::AutoScroller,
+                "Solo R-Stick peek must auto-yield during autoscrollers");
+
+        // Left wall 16:9 zone clamp: peeking hard left near left edge must NEVER expose OOB void!
+        in.AutoScrollActive = false;
+        in.NativeRect = {10.0F, 0.0F, 330.0F, 192.0F};
+        in.P1X = 140.0F;
+        in.PeekStickX = -1.0F;
+        for (int f = 0; f < 40; ++f) {
+            peekOut = camSoloPeek.Step(in);
+        }
+        const float wideHalf = 0.5F * Tuning::kWidescreenViewWidth;
+        Require((peekOut.Rect.CenterX() - wideHalf) >= -0.02F,
+                "Solo R-Stick peek near left zone wall must strictly clamp 16:9 visible edge >= EffectiveBounds.Left");
+
+        // 2P Co-op R-Stick peek + leader-safe guard!
+        Nsmb2DynamicCoopCamera camCoopPeek;
+        in = makeBaseInput();
+        in.P1X = 760.0F;
+        in.P2X = 780.0F;
+        in.NativeRect = {600.0F, 64.0F, 920.0F, 256.0F};
+        in.PeekStickX = 1.0F;
+        in.PeekStickY = 0.6F;
+        for (int f = 0; f < 50; ++f) {
+            peekOut = camCoopPeek.Step(in);
+        }
+        Require(peekOut.Active && peekOut.ApplyWrite &&
+                    peekOut.Rect.CenterX() > 770.0F + 50.0F &&
+                    in.P1X >= peekOut.Rect.Left + Tuning::kLeaderHorizEdgeGuard - 2.0F,
+                "2P Co-op R-Stick peek must shift camera smoothly while keeping leader safely framed");
     }
 
     // 5. Leader-safe edge guard when separation exceeds max zoomed view (graceful bubble rescue!).

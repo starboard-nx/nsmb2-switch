@@ -128,14 +128,44 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kStarCoinTargetCenterY = 40.5F;
     static constexpr float kStarCoinScale = 0.56F;
 
-    // Silky-smooth Bottom-Left Reserve Item Medallion synced 1:1 with LowerHudRegions 3 & 4!
-    // WideSide = -1.0F, centered at (32.0, 202.0) in 400x240 logical coords (clear of
-    // bottom-left FPS pill at both 720p and 1080p, matching SM3DL HUD placement).
-    static constexpr float kReserveTargetX = 32.0F;
-    static constexpr float kReserveTargetY = 202.0F;
-    static constexpr float kReserveRingDiameterUpper = 34.0F;
+    // Top-Center NSMBUD Reserve Item & P-Meter Cluster (WideSide = 0.0F centered,
+    // X = 154..226: clear of Top-Left Lives/StarCoins/Coins 12..94, Top-Right
+    // Score/Timer 245..388, Toad's House door, and Bottom-Left FPS pill!).
+    //   1P Solo:   medallion at (200.0, 22.0), diam = 30.0u + D-Pad Up cross at (210.5, 32.5)
+    //              P-Meter directly below at X=[166..234], Y=[41..54]
+    //   2P Co-op:  P1 (Mario) at (170.0, 22.0), diam = 28.0u + mini M + D-Pad Up cross
+    //              P2 (Luigi) at (208.0, 22.0), diam = 28.0u + mini L + D-Pad Up cross
+    //              P-Meters stacked at Y=[40..52] / Y=[54..66] (collapsing to top row if P2-only).
+    static constexpr float kReserveTargetX = 200.0F;
+    static constexpr float kReserveTargetY = 22.0F;
+    static constexpr float kReserveRingDiameterUpper = 30.0F;
+    static constexpr float kReserveDpadBadgeX = 210.5F;
+    static constexpr float kReserveDpadBadgeY = 32.5F;
+    static constexpr float kReserve2PP1TargetX = 170.0F;
+    static constexpr float kReserve2PP2TargetX = 208.0F;
+    static constexpr float kReserve2PTargetY = 22.0F;
+    static constexpr float kReserve2PDiameterUpper = 28.0F;
+    static constexpr size_t kReserveIconCount = 6U;
 
-    // Exact StockIcon_00 lower-screen touch centers (player-driven Minus (-) hold).
+    // Verified StockIcon_00 itemId ([ScCourse+0xDF/+0xE0]) -> preloaded StockIcon
+    // texture index mapping (0=FireFlower, 1=GoldenFlower, 2=Kinoko, 3=MameKinoko,
+    // 4=Konoha, 5=Star; -1 = Empty/None).
+    [[nodiscard]] static constexpr int ReserveIconIndexForItemId(uint8_t itemId) noexcept {
+        switch (itemId) {
+        case 0U: return 2; // Mushroom (tt_Kinoko_00)
+        case 1U: return 0; // Fire Flower (tt_FireFlower_00)
+        case 2U: return 5; // Super Star (ft_Star_00)
+        case 3U: return 2; // Mega/fallback -> Mushroom
+        case 4U: return 3; // Mini Mushroom (tt_MameKinoko_00)
+        case 5U: return 2; // Extra fallback -> Mushroom
+        case 6U: return 4; // Super Leaf (tt_Konoha_00)
+        case 7U: return 1; // Gold Flower (tt_GoldenFlower_00)
+        case 8U: return 4; // White Tanooki -> Super Leaf
+        default: return -1;
+        }
+    }
+
+    // Exact StockIcon_00 lower-screen touch centers (player-driven D-Pad Up hold).
     static constexpr uint16_t kReserve1PTouchX = 248U;
     static constexpr uint16_t kReserve1PTouchY = 147U;
     static constexpr uint16_t kReserve2PTouchX = 276U;
@@ -180,18 +210,40 @@ class Nsmb2NsmbudOverlay {
         };
     }
 
-    // Bottom-left WideSide = -1.0F Reserve Item medallion bounding square matching
-    // CtrUpperScreenViewportFor's exact left-edge anchor formula.
+    // Top-Center WideSide = 0.0F Reserve Item medallion bounding square (1P Solo
+    // centered at (200, 22), diam = 30u; 2P P1=(170, 22), P2=(208, 22), diam = 28u).
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeReserveBoxRect(
-        float canvasWidth, float canvasHeight) noexcept {
+        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
         const float scale = canvasHeight / 240.0F;
-        const float diam = kReserveRingDiameterUpper * scale;
-        const float cx = kReserveTargetX * scale;
-        const float cy = kReserveTargetY * scale;
+        const float logicalX = is2P
+            ? ((playerIndex == 0U) ? kReserve2PP1TargetX : kReserve2PP2TargetX)
+            : kReserveTargetX;
+        const float logicalY = is2P ? kReserve2PTargetY : kReserveTargetY;
+        const float diam = (is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper) * scale;
+        const float cx = canvasWidth * 0.5F + (logicalX - 200.0F) * scale;
+        const float cy = logicalY * scale;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
+    }
+
+    // Top-Center P-Meter bounding rect directly below the Reserve medallions:
+    //   1P Solo: [166..234, 41..54]
+    //   2P Co-op: row 0 = [158..224, 40..52], row 1 = [158..224, 54..66].
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputePMeterRect(
+        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t rowIndex = 0U) noexcept {
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return {};
+        }
+        const float scale = canvasHeight / 240.0F;
+        const float leftLog = is2P ? 158.0F : 166.0F;
+        const float rightLog = is2P ? 224.0F : 234.0F;
+        const float topLog = is2P ? ((rowIndex == 0U) ? 40.0F : 54.0F) : 41.0F;
+        const float botLog = is2P ? ((rowIndex == 0U) ? 52.0F : 66.0F) : 54.0F;
+        const float x = canvasWidth * 0.5F + (leftLog - 200.0F) * scale;
+        const float y = topLog * scale;
+        return {x, y, (rightLog - leftLog) * scale, (botLog - topLog) * scale};
     }
 
     [[nodiscard]] static constexpr Nsmb2WorldMapCardLayout ComputeWorldMapCardLayout(
@@ -630,6 +682,11 @@ class Nsmb2NsmbudOverlay {
         std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnLeft;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnCenter;
         std::optional<StarboardCtr::TitleOverlayPixels> SelectCursorCorner;
+        // 6 StockIcon.arc .bclim icons (FireFlower, GoldenFlower, Kinoko, MameKinoko, Konoha, Star)
+        std::array<std::optional<StarboardCtr::TitleOverlayPixels>, kReserveIconCount> ReserveIcons;
+        // 2 PlaySceneTop.arc .bclim P-Meter textures (TailMeterTriangle, TailMeterP)
+        std::optional<StarboardCtr::TitleOverlayPixels> PMeterTriangle;
+        std::optional<StarboardCtr::TitleOverlayPixels> PMeterP;
     };
 
     enum class PreloadState : uint8_t {
@@ -748,6 +805,9 @@ class Nsmb2NsmbudOverlay {
     uint32_t mTexPauseBtnLeft = 0U;
     uint32_t mTexPauseBtnCenter = 0U;
     uint32_t mTexSelectCursorCorner = 0U;
+    std::array<uint32_t, kReserveIconCount> mTexReserveIcons{};
+    uint32_t mTexPMeterTriangle = 0U;
+    uint32_t mTexPMeterP = 0U;
 
     std::string_view mLangOverride{};
 };

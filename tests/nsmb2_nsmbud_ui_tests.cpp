@@ -299,19 +299,19 @@ void TestProfileInvariants() {
     Require(p.UpperHudRegions[3].Scale >= 0.74F, "World Map Course Name/StarCoins must be >= 0.74x");
     Require(p.UpperHudRegions[4].Scale >= 0.74F, "World Map Lives/ReserveItem must be >= 0.74x");
     Require(p.UpperHudRegions[5].Scale >= 0.74F, "World Map Total StarCoins must be >= 0.74x");
+    Require(std::fabs(p.UpperHudRegions[6].Scale - 0.55F) < 0.01F,
+            "World Map Total Coin counter pill must be ~24% smaller (0.55F)");
 
     // 3. Polished In-Course HUD alignment & proportions:
-    //    Top-Left column: Lives (2) -> 3 Bigger/Tighter Star Coins (5..7) -> Coins (Upper 0)
-    //    Top-Right row:   Score (0=1P, 1=2P) + Timer (Upper 1)
-    //    Bottom-Right:    Sprite-only Reserve Item (3=1P, 4=2P) inside smooth SDF medallion
+    //    Top-Left column: Lives (2) -> 3 Bigger/Tighter Star Coins (3..5) -> Coins (Upper 0)
+    //    Top-Center:      NSMBUD 1P/2P Reserve Medallions + P-Meter / P-Wing (native Upper 2 suppressed!)
+    //    Top-Right row:   Score (0=1P, 1=2P) + Timer (Upper 1); Score snaps flush right when Timer absent!
     const auto& score1p = p.LowerHudRegions[0];
     const auto& score2p = p.LowerHudRegions[1];
     const auto& lives = p.LowerHudRegions[2];
-    const auto& reserve1p = p.LowerHudRegions[3];
-    const auto& reserve2p = p.LowerHudRegions[4];
-    const auto& sc1 = p.LowerHudRegions[5];
-    const auto& sc2 = p.LowerHudRegions[6];
-    const auto& sc3 = p.LowerHudRegions[7];
+    const auto& sc1 = p.LowerHudRegions[3];
+    const auto& sc2 = p.LowerHudRegions[4];
+    const auto& sc3 = p.LowerHudRegions[5];
     const auto& coins = p.UpperHudRegions[0];
     Require(lives.WideSide == -1.0F && sc1.WideSide == -1.0F && coins.WideSide == -1.0F,
             "Lives, Star Coins, and Coins must all be left-anchored (WideSide == -1)");
@@ -328,28 +328,21 @@ void TestProfileInvariants() {
             "Star Coins must sit snugly closer together (0.5u..2.0u crisp gap)");
     Require(lives.TargetY < sc1.TargetY && sc1.TargetY < coins.TargetY,
             "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
-    Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud && p.UpperHudRegions[2].HideWithHud,
+    Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud,
             "Course UpperHudRegions must have HideWithHud=true for 1-frame post-pause lockstep sync");
-    Require(reserve1p.WideSide == -1.0F && reserve2p.WideSide == -1.0F &&
-                std::fabs(reserve1p.TargetX - Nsmb2NsmbudOverlay::kReserveTargetX) < 0.01F &&
-                std::fabs(reserve1p.TargetY - Nsmb2NsmbudOverlay::kReserveTargetY) < 0.01F &&
-                std::fabs(reserve2p.TargetX - Nsmb2NsmbudOverlay::kReserveTargetX) < 0.01F &&
-                std::fabs(reserve2p.TargetY - Nsmb2NsmbudOverlay::kReserveTargetY) < 0.01F &&
-                reserve1p.RequiredTextureWidth == 64U && reserve1p.MaxDrawWidth <= 86.0F &&
-                reserve2p.RequiredTextureWidth == 64U && reserve2p.MaxDrawWidth <= 64.0F,
-            "Reserve Item regions must lift ONLY clean 64x64 item sprites into Bottom-Left medallion (SM3DL parity)");
-    // P-Meter (UpperHudRegion 2) sits cleanly to the right of Bottom-Left Reserve Item with zero overlap!
-    const auto& pMeter = p.UpperHudRegions[2];
-    const float reserveRight3ds =
-        Nsmb2NsmbudOverlay::kReserveTargetX + Nsmb2NsmbudOverlay::kReserveRingDiameterUpper * 0.5F;
-    Require(pMeter.WideSide == -1.0F && pMeter.TargetX >= reserveRight3ds + 6.0F &&
-                pMeter.TargetY <= 220.0F,
-            "P-Meter must sit cleanly right of Bottom-Left Reserve Item and clear of Bottom-Left FPS pill");
+    Require(p.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
+            "Native PlayScenePMeterTop_00 (UpperHudRegion 2) must be suppressed so top-center NSMBUD P-Meter has zero duplicates");
+    Require(p.UpperDrawProbeCount == 3U &&
+                score1p.AlignXWhenUpperProbeMask == (1U << 2U) &&
+                std::fabs(score1p.AbsentTargetX - 304.0F) < 0.01F &&
+                score2p.AlignXWhenUpperProbeMask == (1U << 2U) &&
+                std::fabs(score2p.AbsentTargetX - 308.0F) < 0.01F,
+            "Score must snap flush top-right via UpperDrawProbe 2 whenever Course Timer is absent (Toad's House)");
 
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
-    Require(p.LowerHudRegionCount == 8U, "1P + 2P course HUD defines 8 LowerHudRegions");
+    Require(p.LowerHudRegionCount == 6U, "1P + 2P course HUD defines 6 LowerHudRegions (Reserve moved to top-center overlay)");
     for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
         Require(!p.LowerHudRegions[ri].YieldToUpperUi && p.LowerHudRegions[ri].YieldGroup == 0U,
                 "Course LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
@@ -605,6 +598,54 @@ void TestGuestSnapshotReader() {
         tmMem.Write32(kCwBtn + Nsmb2UiOffsets::kButtonIdOffset, 10U);
         Require(ReadNsmb2UiGuestSnapshot(tmMem, a).CommonWindowCursor == 2,
                 "CommonWindowA raw btnId 10 (3rd Pause item) normalizes to 2");
+    }
+
+    // Verify IsToadHouse ([AreaTask+0x4D]) + 1P/2P P-Meter / P-Wing state reader!
+    {
+        // Exact Nintendo ComputeNsmb2PMeterState math:
+        const auto pmNone = ComputeNsmb2PMeterState(1U, 100U, 0U);
+        Require(!pmNone.Visible, "Non-Leaf/Tanooki powerup hides P-Meter");
+        const auto pmLeafHalf = ComputeNsmb2PMeterState(4U, 63U, 0U);
+        Require(pmLeafHalf.Visible && !pmLeafHalf.Flashing && !pmLeafHalf.Flying && pmLeafHalf.LitBars == 3U,
+                "Super Leaf 63/126 charge lights 3/6 chevrons");
+        const auto pmLeafFull = ComputeNsmb2PMeterState(4U, 126U, 0U);
+        Require(pmLeafFull.Visible && pmLeafFull.Flashing && !pmLeafFull.Flying && pmLeafFull.LitBars == 7U,
+                "Super Leaf 126/126 charge flashes P-Wing (LitBars == 7)");
+        const auto pmTanookiFull = ComputeNsmb2PMeterState(7U, 42U, 0U);
+        Require(pmTanookiFull.Visible && pmTanookiFull.Flashing && pmTanookiFull.LitBars == 7U,
+                "White Tanooki 42/42 charge flashes P-Wing");
+        const auto pmFlying = ComputeNsmb2PMeterState(4U, 0U, 120U);
+        Require(pmFlying.Visible && pmFlying.Flashing && pmFlying.Flying && pmFlying.LitBars == 3U,
+                "Flying timer 120/240 drains P-Meter to 3 bars while flashing");
+
+        MockMemory pmMem;
+        pmMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                      static_cast<uint16_t>(Nsmb2SceneId::Course));
+        constexpr uint32_t kAreaTask = 0x08700000U;
+        constexpr uint32_t kPlayerMgr = 0x08710000U;
+        constexpr uint32_t kP1 = 0x08720000U;
+        constexpr uint32_t kP2 = 0x08730000U;
+        constexpr uint32_t kNet = 0x08740000U;
+        pmMem.Write32(a.CoursePauseMgrInstance, kAreaTask);
+        pmMem.Write8(kAreaTask + Nsmb2UiOffsets::kAreaTaskToadHouseFlagOff, 1U);
+        pmMem.Write32(a.NetGameMgrInstance, kNet);
+        pmMem.Write32(kNet + Nsmb2UiOffsets::kNetMgrStateOffset, 50U);
+        pmMem.Write32(a.PlayerMgrInstance, kPlayerMgr);
+        pmMem.Write32(kPlayerMgr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + 0U, kP1);
+        pmMem.Write32(kPlayerMgr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + 4U, kP2);
+        pmMem.Write8(kP1 + Nsmb2UiOffsets::kPlayerPowerupOff, 4U);
+        pmMem.Write16(kP1 + Nsmb2UiOffsets::kPlayerPMeterChargeOff, 126U);
+        pmMem.Write16(kP1 + Nsmb2UiOffsets::kPlayerPFlyTimerOff, 0U);
+        pmMem.Write8(kP2 + Nsmb2UiOffsets::kPlayerPowerupOff, 7U);
+        pmMem.Write16(kP2 + Nsmb2UiOffsets::kPlayerPMeterChargeOff, 24U);
+        pmMem.Write16(kP2 + Nsmb2UiOffsets::kPlayerPFlyTimerOff, 0U);
+        const auto pmSnap = ReadNsmb2UiGuestSnapshot(pmMem, a);
+        Require(pmSnap.Valid && pmSnap.IsToadHouse && pmSnap.PMeterValid &&
+                    pmSnap.PMeters[0].Visible && pmSnap.PMeters[0].Flashing &&
+                    pmSnap.PMeters[0].LitBars == 7U &&
+                    pmSnap.PMeters[1].Visible && !pmSnap.PMeters[1].Flashing &&
+                    pmSnap.PMeters[1].LitBars == 4U,
+                "Snapshot must decode IsToadHouse and both P1/P2 P-Meter states from guest RAM");
     }
 }
 
@@ -1135,13 +1176,14 @@ void TestOverlayModesAndRendering() {
         snap.CommonWindowLayoutType = 2U;
     }
 
-    // 5. Course HUD: Bigger/Tighter Star Coins, Bottom-Right Reserve Medallion,
-    //    Minus (-) drops Reserve Item (NOT ZL!), ZL stays free for Ground Pound / Crouch!
+    // 5. Course HUD: Bigger/Tighter Star Coins, Top-Center NSMBUD 1P/2P Reserve Medallions
+    //    & P-Meter/P-Wing, Toad's House hiding, D-Pad Up drops Reserve (L-Stick Up enters doors!).
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 6.0;
         in.LowerHudPresent = true;
-        in.Held = StarboardCtr::TitleOverlayButton::Minus;
+        in.Held = StarboardCtr::TitleOverlayButton::Up;
+        in.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
         in.LowerMarkCount = 4U;
         in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeMarioIcon, 217.0F, 5.0F, 245.0F, 35.0F};
         in.LowerMarks[1] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 25.0F, 99.0F, 65.0F, 139.0F};
@@ -1152,7 +1194,7 @@ void TestOverlayModesAndRendering() {
         snap.Valid = true;
         snap.Scene = Nsmb2SceneId::Course;
         snap.ReserveItemValid = true;
-        snap.ReserveItemP1 = 1U; // Occupied (Mushroom)
+        snap.ReserveItemP1 = 0U; // Occupied (Super Mushroom)
         const auto res = ov.HandleInput(in, snap);
         (void)ov.HandleInput(in, snap); // Advance past frame-0 post-pause lockstep hold.
         Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !res.SuppressLowerHud, "CourseHud active");
@@ -1160,9 +1202,33 @@ void TestOverlayModesAndRendering() {
                 "All 3 Star Coins detected collected with zero probe overflow");
         Require(res.GuestTouch && res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
                     res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY,
-                "Holding Minus (-) passes player-driven GuestTouch to StockIcon_00");
-        Require((res.SwallowButtons & StarboardCtr::TitleOverlayButton::Minus) != 0U,
-                "Minus swallowed while dropping Reserve Item");
+                "Holding D-Pad Up passes player-driven GuestTouch to StockIcon_00");
+        Require((res.SwallowButtons & StarboardCtr::TitleOverlayButton::Up) != 0U,
+                "D-Pad Up swallowed in CourseHud so D-Pad Up never enters doors");
+        Require(res.BottomLeftAvoidHeight == 0.0F,
+                "Top-Center Reserve medallion requires zero BottomLeftAvoidHeight");
+
+        // Left Stick Up alone (Held=Up, DpadHeld=0) must NOT swallow Up or trigger Reserve!
+        {
+            auto stickIn = in;
+            stickIn.Held = StarboardCtr::TitleOverlayButton::Up;
+            stickIn.DpadHeld = 0U;
+            const auto stickRes = ov.HandleInput(stickIn, snap);
+            Require(!stickRes.GuestTouch &&
+                        (stickRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Up) == 0U,
+                    "L-Stick Up alone (DpadHeld==0) must pass through cleanly to enter doors/vines/up-pipes");
+        }
+
+        // Minus (-) must NOT trigger Reserve Item in CourseHud!
+        {
+            auto minusIn = in;
+            minusIn.Held = StarboardCtr::TitleOverlayButton::Minus;
+            minusIn.DpadHeld = 0U;
+            const auto mRes = ov.HandleInput(minusIn, snap);
+            Require(!mRes.GuestTouch &&
+                        (mRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Minus) == 0U,
+                    "Minus (-) must stay free of Reserve Item binding in CourseHud");
+        }
 
         // Verify bigger & tighter Top-Left Row 2 Star Coin coordinates at 1080p!
         const auto s0 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(0U, 1920.0F, 1080.0F, false);
@@ -1172,62 +1238,103 @@ void TestOverlayModesAndRendering() {
                     (s1.CenterX - s0.CenterX - s0.Diameter) <= 8.0F,
                 "Star Coins at 1080p must be noticeably bigger (>= 98px) and closer together (<= 8px gap)");
 
-        // Verify Bottom-Left Reserve Item medallion rect aligns with LowerHudRegions 3 & 4
-        // and clears Bottom-Left FPS pill at BOTH 720p and 1080p (SM3DL parity)!
+        // Verify Top-Center Reserve medallions & P-Meter clear Left HUD (12..94) & Right HUD (245..388)
+        // at BOTH 720p and 1080p!
         for (const auto& dim : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
             const float cw = dim.first;
             const float ch = dim.second;
-            const auto rBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch);
-            const float fpsPillTop = ch * (228.9F / 240.0F);
-            Require(rBox.X > 0.0F && rBox.X + rBox.W < cw * 0.20F &&
-                        rBox.Y > ch * 0.70F && rBox.Y + rBox.H <= fpsPillTop - 20.0F * (ch / 720.0F),
-                    "Reserve Item medallion must sit cleanly in Bottom-Left above FPS pill at 720p & 1080p");
+            const auto r1 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, false, 0U);
+            const auto r2p1 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, 0U);
+            const auto r2p2 = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, 1U);
+            const auto pm1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, false, 0U);
+            const auto pm2r0 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 0U);
+            const auto pm2r1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 1U);
+            Require(std::fabs((r1.X + r1.W * 0.5F) - cw * 0.5F) < 1.0F &&
+                        r1.Y > 0.0F && r1.Y + r1.H < ch * 0.20F,
+                    "1P Reserve medallion must sit centered cleanly in Top-Center band");
+            Require(r2p1.X + r2p1.W < r2p2.X &&
+                        r2p1.X > cw * 0.28F && r2p2.X + r2p2.W < cw * 0.62F,
+                    "2P Reserve medallions must sit side-by-side cleanly in Top-Center cluster with zero overlap");
+            Require(pm1.Y > r1.Y + r1.H && pm2r0.Y > r2p1.Y + r2p1.H &&
+                        pm2r1.Y > pm2r0.Y + pm2r0.H,
+                    "1P and stacked 2P P-Meter pills must sit directly below Reserve medallions with zero overlap");
         }
-        Require(res.BottomLeftAvoidHeight >= 170.0F,
-                "CourseHud must reserve BottomLeftAvoidHeight above Bottom-Left Reserve Item");
 
         RecordingCanvas canvasAll3(1920.0F, 1080.0F);
         ov.Draw(canvasAll3, 6.1);
-        Require(canvasAll3.Glyphs == 1, "CourseHud draws [-] badge on Reserve Item medallion");
+        Require(canvasAll3.Circles > 0 && canvasAll3.FillRects >= 3,
+                "CourseHud draws Top-Center Reserve medallion + Switch D-Pad Up cross badge");
 
         // ZL and ZR must NOT be swallowed in CourseHud (ZL = Ground Pound/Crouch, ZR = Spin/Twirl)!
         in.Held = StarboardCtr::TitleOverlayButton::ZL | StarboardCtr::TitleOverlayButton::ZR;
+        in.DpadHeld = 0U;
         const auto zRes = ov.HandleInput(in, snap);
         Require(!zRes.GuestTouch &&
                     (zRes.SwallowButtons & (StarboardCtr::TitleOverlayButton::ZL |
                                             StarboardCtr::TitleOverlayButton::ZR)) == 0U,
                 "ZL and ZR stay unswallowed in CourseHud (ZL=Ground Pound/Crouch, ZR=Spin/Twirl)");
 
-        // 2P Co-op via direct guest RAM + Minus Reserve Item hold:
-        //   - HasActiveReserveItem() MUST check ReserveItemP1 (Host screen's item!)
-        //     even when ReserveItemP2 == None so P1's live item is NEVER dimmed!
-        //   - Permanent "L+R" Bubble HUD pill MUST NOT be drawn!
+        // 2P Co-op via direct guest RAM + D-Pad Up Reserve Item hold + independent P1/P2 P-Meter:
         in.LowerMarkCount = 0U;
-        in.Held = StarboardCtr::TitleOverlayButton::Minus;
+        in.Held = StarboardCtr::TitleOverlayButton::Up;
+        in.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
         snap.CourseStarCoinsValid = true;
         snap.CourseIs2P = true;
         snap.CourseStarCoinsMask = 0x01U;
-        snap.ReserveItemP1 = 2U; // P1 has Fire Flower
-        snap.ReserveItemP2 = Nsmb2UiOffsets::kReserveItemNone; // P2 empty!
+        snap.ReserveItemP1 = 1U; // P1 has Fire Flower
+        snap.ReserveItemP2 = 6U; // P2 has Super Leaf (independent!)
+        snap.PMeterValid = true;
+        snap.PMeters[0] = {false, false, false, 0U}; // P1 has no Leaf
+        snap.PMeters[1] = {true, true, false, 7U};   // ONLY P2 has full flashing P-Wing -> collapses to row 0!
         const auto res2P = ov.HandleInput(in, snap);
         Require(ov.Is2PCourse(), "Direct guest RAM selects 2P Co-op course HUD");
         Require(ov.HasActiveReserveItemForTest(),
-                "2P Co-op HasActiveReserveItem must check ReserveItemP1 (never dim P1's item when P2 is empty!)");
+                "2P Co-op HasActiveReserveItem must check ReserveItemP1");
         Require(ov.CollectedStarCoins()[0] && !ov.CollectedStarCoins()[1] && !ov.CollectedStarCoins()[2],
                 "Direct guest RAM StarCoin mask decoded cleanly");
         Require(res2P.GuestTouch && res2P.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
                     res2P.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
-                "2P Minus hold forwards to 2P StockIcon_00 center (276, 146)");
+                "2P D-Pad Up hold forwards to 2P StockIcon_00 center (276, 146)");
         RecordingCanvas canvas2P(1920.0F, 1080.0F);
         ov.Draw(canvas2P, 6.2);
         bool sawBubblePrompt = false;
+        bool sawM = false, sawL = false;
         for (const auto& txt : canvas2P.Texts) {
-            if (txt == "L+R") {
-                sawBubblePrompt = true;
+            if (txt == "L+R") sawBubblePrompt = true;
+            if (txt == "M") sawM = true;
+            if (txt == "L") sawL = true;
+        }
+        Require(!sawBubblePrompt && sawM && sawL,
+                "2P Co-op CourseHud must draw Mario M + Luigi L badges without permanent L+R Bubble pill");
+        // Verify P2-only P-Meter collapsed cleanly into row 0 (Y near ComputePMeterRect(true, 0).Y)!
+        const auto row0 = Nsmb2NsmbudOverlay::ComputePMeterRect(1920.0F, 1080.0F, true, 0U);
+        bool sawRow0PMeter = false;
+        for (const auto& r : canvas2P.FillRectList) {
+            if (std::fabs(r.Y - row0.Y) < 2.0F && std::fabs(r.W - row0.W) < 2.0F) {
+                sawRow0PMeter = true;
             }
         }
-        Require(!sawBubblePrompt,
-                "2P Co-op CourseHud must NOT draw permanent always-on L+R Bubble pill");
+        Require(sawRow0PMeter, "2P P-Meter with P2-only Super Leaf must collapse cleanly to top row 0");
+
+        // Toad's House clean HUD: hides BOTH Reserve medallions AND all 3 empty Star Coin slots,
+        // and D-Pad Up swallows Up without touching StockIcon!
+        {
+            auto toadSnap = snap;
+            toadSnap.IsToadHouse = true;
+            toadSnap.CourseStarCoinsMask = 0x00U;
+            const auto toadRes = ov.HandleInput(in, toadSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                        (toadRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Up) != 0U &&
+                        !toadRes.GuestTouch,
+                    "Toad's House CourseHud must swallow D-Pad Up without firing StockIcon touch");
+            RecordingCanvas toadCanvas(1920.0F, 1080.0F);
+            ov.Draw(toadCanvas, 6.25);
+            Require(toadCanvas.Circles == 0 && toadCanvas.FillRects == 0 && toadCanvas.Images == 0,
+                    "Toad's House must hide Reserve medallions, P-Meter, and all 3 Star Coin slots");
+        }
+        snap.PMeterValid = false;
+        snap.PMeters[0] = {};
+        snap.PMeters[1] = {};
 
         // When P1 reserve is empty (even if P2 has one), Host StockIcon_00 is empty.
         snap.ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
@@ -1291,7 +1398,7 @@ void TestOverlayModesAndRendering() {
                     "CourseHud stays HideHud=false once LowerHudPresent warms up");
             RecordingCanvas warmupReady(1920.0F, 1080.0F);
             ov.Draw(warmupReady, 6.335);
-            Require(warmupReady.Glyphs == 1,
+            Require(warmupReady.Circles > 0 && warmupReady.FillRects >= 3,
                     "CourseHud draws full HUD chrome in exact lockstep once LowerHudPresent warms up");
 
             // Bounded-warmup deadlock guard: even if LowerHudPresent NEVER warms up,
@@ -1307,7 +1414,7 @@ void TestOverlayModesAndRendering() {
                         "Warmup frames 0..2 keep HideHud=false and SuppressLowerHud=false");
                 RecordingCanvas wCan(1920.0F, 1080.0F);
                 ov.Draw(wCan, seqIn.Seconds);
-                Require(wCan.Glyphs == 0, "Warmup frames 0..2 hold DrawCourseHud");
+                Require(wCan.Circles == 0 && wCan.FillRects == 0, "Warmup frames 0..2 hold DrawCourseHud");
             }
             seqIn.Seconds += 0.016;
             const auto afterCap = ov.HandleInput(seqIn, seqSnap);
@@ -1315,7 +1422,7 @@ void TestOverlayModesAndRendering() {
                     "Warmup cap frame 3 keeps HideHud=false and SuppressLowerHud=false");
             RecordingCanvas afterCapCan(1920.0F, 1080.0F);
             ov.Draw(afterCapCan, seqIn.Seconds);
-            Require(afterCapCan.Glyphs == 1,
+            Require(afterCapCan.Circles > 0 && afterCapCan.FillRects >= 3,
                     "Warmup DrawCourseHud hold MUST release at frame 3 even if LowerHudPresent stays false (zero deadlock!)");
 
             // Frame 3: Level end BottomWipeActive = true while TopWipeActive = false (0.4s early):
@@ -1349,8 +1456,9 @@ void TestOverlayModesAndRendering() {
         snap.ReserveItemP2 = 1U;
 
         in.Held = 0U;
+        in.DpadHeld = 0U;
         const auto releaseRes = ov.HandleInput(in, snap);
-        Require(!releaseRes.GuestTouch, "Releasing Minus immediately stops GuestTouch (zero timers)");
+        Require(!releaseRes.GuestTouch, "Releasing D-Pad Up immediately stops GuestTouch (zero timers)");
 
         // 6. Clean 0-frame Pause-Open & Pause-Resume lockstep with CoursePauseHideHud!
         snap.CourseIs2P = false;
@@ -1380,12 +1488,12 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap); // frame 0 back in CourseHud
         RecordingCanvas resumeF0(1920.0F, 1080.0F);
         ov.Draw(resumeF0, 7.04);
-        Require(resumeF0.Glyphs == 0,
+        Require(resumeF0.Circles == 0 && resumeF0.FillRects == 0,
                 "Pause Resume frame 0 holds CourseHud chrome for 0-frame lockstep");
         (void)ov.HandleInput(in, snap); // frame 1 back in CourseHud
         RecordingCanvas resumeF1(1920.0F, 1080.0F);
         ov.Draw(resumeF1, 7.06);
-        Require(resumeF1.Glyphs == 1,
+        Require(resumeF1.Circles > 0 && resumeF1.FillRects >= 3,
                 "Pause Resume frame 1 restores CourseHud chrome cleanly");
 
         // 7. WipeMgr::sTop / sBottom iris/circle/fade wipes suppress WorldMapHud and CourseHud!
@@ -1449,12 +1557,13 @@ void TestOverlayModesAndRendering() {
             (void)ov.HandleInput(in, courseOpenSnap);
             RecordingCanvas wipeResume0(1280.0F, 720.0F);
             ov.Draw(wipeResume0, 2.04);
-            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && wipeResume0.Glyphs == 0,
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                        wipeResume0.Circles == 0 && wipeResume0.FillRects == 0,
                     "Frame 0 of CutsceneClean->CourseHud holds chrome in lockstep with HideHud clear");
             (void)ov.HandleInput(in, courseOpenSnap);
             RecordingCanvas wipeResume1(1280.0F, 720.0F);
             ov.Draw(wipeResume1, 2.06);
-            Require(wipeResume1.Glyphs == 1,
+            Require(wipeResume1.Circles > 0 && wipeResume1.FillRects >= 3,
                     "Frame 1 of CutsceneClean->CourseHud draws CourseHud chrome cleanly");
 
             // PauseTop_00 exit lockstep: while PauseTop_00 is Closing, keep CoursePauseHideHud + HideHud!
@@ -1485,12 +1594,12 @@ void TestOverlayModesAndRendering() {
                     "CourseHud returns cleanly once PauseTop_00 reaches Hidden");
             RecordingCanvas ptResume0(1280.0F, 720.0F);
             ov.Draw(ptResume0, 2.08);
-            Require(ptResume0.Glyphs == 0,
+            Require(ptResume0.Circles == 0 && ptResume0.FillRects == 0,
                     "Frame 0 after PauseTop_00 Hidden holds chrome in 0-frame lockstep");
             (void)ov.HandleInput(in, pauseTopDoneSnap);
             RecordingCanvas ptResume1(1280.0F, 720.0F);
             ov.Draw(ptResume1, 2.10);
-            Require(ptResume1.Glyphs == 1,
+            Require(ptResume1.Circles > 0 && ptResume1.FillRects >= 3,
                     "Frame 1 after PauseTop_00 Hidden draws CourseHud chrome cleanly");
 
             // World Map PauseTop_00 exit lockstep & Pause banner lift check.
@@ -1541,14 +1650,15 @@ void TestOverlayModesAndRendering() {
             auto settingsIn = in;
             settingsIn.SettingsMenuOpen = true;
             settingsIn.Blocked = true;
-            settingsIn.Held = StarboardCtr::TitleOverlayButton::Minus;
+            settingsIn.Held = StarboardCtr::TitleOverlayButton::Up;
+            settingsIn.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
             const auto setRes = ov.HandleInput(settingsIn, pauseTopDoneSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
                         setRes.SwallowButtons == 0U && !setRes.GuestTouch,
                     "SettingsMenuOpen keeps CourseHud visible behind Settings without eating input");
             RecordingCanvas setCanvas(1280.0F, 720.0F);
             ov.Draw(setCanvas, 2.12);
-            Require(setCanvas.Glyphs == 1,
+            Require(setCanvas.Circles > 0 && setCanvas.FillRects >= 3,
                     "CourseHud draws intact chrome under Settings dim scrim");
         }
 
@@ -2203,7 +2313,7 @@ void TestAuditStep1Fixes() {
                     "Bug B: ScCourse with DialogVisible toggling during COURSE CLEAR! must stay steadily in CourseHud");
             RecordingCanvas c(1920.0F, 1080.0F);
             ov.Draw(c, in.Seconds);
-            Require(c.Glyphs == 1 && c.Circles >= 4,
+            Require(c.Circles >= 4 && c.FillRects >= 3,
                     "Bug B: CourseHud must keep drawing all 3 empty Star Coin rings + Reserve Medallion during COURSE CLEAR!");
         }
 
@@ -2477,9 +2587,8 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         const float rCy = reserveBox.Y + reserveBox.H * 0.5F;
 
         // Every valid NSMB2 reserve power-up ID (0=Mushroom, 1=FireFlower, 2=Star,
-        // 4=MiniMushroom, 6=SuperLeaf, 7=GoldFlower, plus 3/5/8 coverage) MUST render
-        // at 100% full vibrant brightness: ZERO dark interior FillCircle + pure white
-        // Rgba(255,255,255,255) ring tint!
+        // 4=MiniMushroom, 6=SuperLeaf, 7=GoldFlower, plus 3/5/8 coverage) renders
+        // inside the Top-Center medallion with full vibrant Rgba(255,255,255,255) ring tint!
         for (const uint8_t itemId : {uint8_t{0U}, uint8_t{1U}, uint8_t{2U}, uint8_t{3U},
                                      uint8_t{4U}, uint8_t{5U}, uint8_t{6U}, uint8_t{7U}, uint8_t{8U}}) {
             mem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseReserveP1Off, itemId);
@@ -2493,14 +2602,6 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
 
             RecordingCanvas can(1920.0F, 1080.0F);
             ov.Draw(can, 40.1);
-            bool anyDarkDiskAtReserve = false;
-            for (const auto& c : can.FillCircleList) {
-                if (std::fabs(c.Cx - rCx) < 2.0F && std::fabs(c.Cy - rCy) < 2.0F) {
-                    anyDarkDiskAtReserve = true;
-                }
-            }
-            Require(!anyDarkDiskAtReserve,
-                    "Populated Reserve Item must draw ZERO dark interior FillCircle over PICA P_Item_00");
             bool sawFullWhiteRing = false;
             for (const auto& img : can.ImageList) {
                 if (img.Texture == 104U) {
@@ -2524,7 +2625,7 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
             bool sawEmptyGlassDisk = false;
             for (const auto& c : can.FillCircleList) {
                 if (std::fabs(c.Cx - rCx) < 2.0F && std::fabs(c.Cy - rCy) < 2.0F &&
-                    c.Color == StarboardCtr::PackRgba32(18U, 24U, 36U, 118U)) {
+                    c.Color == StarboardCtr::PackRgba32(18U, 24U, 36U, 134U)) {
                     sawEmptyGlassDisk = true;
                 }
             }
@@ -2605,7 +2706,7 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
                 "Batched CourseHud (3 empty slots) must emit exactly 4 ImGui DrawCmd batches with [-] badge on top of ring");
 
         // 2b. CourseHud (all 3 collected & PICA-lifted + populated Reserve):
-        //     Batched: RingTex(1 img) -> FontAtlas([-] badge) = 2 DrawCmd batches!
+        //     Batched: FontAtlas(well+fallback) -> RingTex(1 img) -> FontAtlas(D-Pad Up badge) = 3 DrawCmd batches!
         snap.CourseStarCoinsMask = 0x07U;
         snap.CourseStarCoinsLiveMask = 0x07U;
         snap.ReserveItemP1 = 1U; // Fire Flower
@@ -2616,9 +2717,9 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas cFull(1920.0F, 1080.0F);
         ov.Draw(cFull, 50.2);
-        Require(cFull.DrawCmdBatches == 2U && cFull.DrawCmdTextures[0] == kTexRing &&
-                    cFull.DrawCmdTextures[1] == 0U,
-                "Batched CourseHud (all lifted + populated Reserve) must emit exactly 2 DrawCmd batches");
+        Require(cFull.DrawCmdBatches == 3U && cFull.DrawCmdTextures[0] == 0U &&
+                    cFull.DrawCmdTextures[1] == kTexRing && cFull.DrawCmdTextures[2] == 0U,
+                "Batched CourseHud (all lifted + populated Reserve) must emit exactly 3 DrawCmd batches");
 
         // 2c. WorldMapPause (4 buttons, textured):
         //     Batched: CardBg -> BtnLeft(x8) -> BtnCenter(x4) -> FontAtlas(Text x8) -> CursorCorner(x4)
@@ -2771,8 +2872,8 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         std::printf("  [bench] ReadNsmb2UiGuestSnapshot(Course unpaused): %llu guest RAM reads\n",
                     static_cast<unsigned long long>(courseReads));
         Require(cSnap.Valid && cSnap.CourseStarCoinsValid && cSnap.ReserveItemValid &&
-                    cSnap.ReserveItemP1 == 0U && courseReads <= 36U,
-                "Scene-gated Course snapshot must decode all live fields in <= 36 guest RAM reads (down from ~75+)");
+                    cSnap.ReserveItemP1 == 0U && courseReads <= 42U,
+                "Scene-gated Course snapshot must decode all live fields (incl. Toad's House + P-Meter) in <= 42 guest RAM reads");
 
         fullMem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
                         static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));

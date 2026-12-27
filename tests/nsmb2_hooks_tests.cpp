@@ -3,6 +3,7 @@
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
 #include "nsmb2_coop_signatures.h"
+#include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
@@ -244,6 +245,8 @@ void TestIdentityAndHooks() {
             "NSMB2 must opt in to Maxwell GPU 2x ScaleForce world & dynamic-atlas upscaling");
     Require(hooks.DefaultDeko3dMsaa == 2U,
             "NSMB2 must default to Tegra X1 GM20B hardware 2x MSAA (docked & handheld) for locked 60 FPS");
+    Require(std::fabs(hooks.InitialDockedDrsScale - 3.0F) < 1e-5F,
+            "NSMB2 must start docked DRS at 3.0F for smooth zero-hitch boot climb");
     Require(Fast::Deko3d::ResolveDeko3dMsaaSamples(hooks.DefaultDeko3dMsaa, true, false) == 2U &&
                 Fast::Deko3d::ResolveDeko3dMsaaSamples(hooks.DefaultDeko3dMsaa, false, false) == 2U,
             "DefaultDeko3dMsaa = 2U must resolve to 2x MSAA in both docked and handheld modes");
@@ -257,8 +260,8 @@ void TestIdentityAndHooks() {
             "NSMB2 must wire both BuildVirtualRomFsFiles (sync <= 24 MiB) and PlanBootRomFsWarmRanges (async)");
     Require(hooks.InstallGraphicsDefaults != nullptr,
             "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
-    Require(hooks.DefaultConfigFiles.size() == 6U,
-            "NSMB2 DefaultConfigFiles must seed all 6 v4 graphics defaults");
+    Require(hooks.DefaultConfigFiles.size() == 8U,
+            "NSMB2 DefaultConfigFiles must seed all 8 v5 zero-hitch 4K graphics defaults");
     const auto findDefaultConfig = [&](std::string_view name) -> std::optional<std::string_view> {
         for (const auto& entry : hooks.DefaultConfigFiles) {
             if (entry.Filename == name) {
@@ -269,12 +272,14 @@ void TestIdentityAndHooks() {
     };
     Require(findDefaultConfig("post_tune") == std::optional<std::string_view>("look=neutral cas=0.0 edgeaa=1.0\n") &&
                 findDefaultConfig("fxaa") == std::optional<std::string_view>("1\n") &&
-                findDefaultConfig("deko3d_aniso") == std::optional<std::string_view>("8\n") &&
+                findDefaultConfig("deko3d_aniso") == std::optional<std::string_view>("4\n") &&
+                findDefaultConfig("hd_texture_max_dim") == std::optional<std::string_view>("2048\n") &&
+                findDefaultConfig("deko3d_early_submit") == std::optional<std::string_view>("0\n") &&
                 findDefaultConfig("post_grade") == std::optional<std::string_view>("1\n") &&
                 findDefaultConfig("post_ao") == std::optional<std::string_view>("0\n") &&
                 findDefaultConfig("post_bloom") == std::optional<std::string_view>("0\n") &&
                 !findDefaultConfig("gl_texture_budget_mb").has_value(),
-            "NSMB2 DefaultConfigFiles must seed v4 fxaa=1, neutral cas=0.0 edgeaa=1.0 post_tune, aniso=8, crisp grade, and must NOT hardcode gl_texture_budget_mb");
+            "NSMB2 DefaultConfigFiles must seed v5 fxaa=1, neutral cas=0.0 edgeaa=1.0 post_tune, aniso=4, hd_texture_max_dim=2048, deko3d_early_submit=0, crisp grade, and must NOT hardcode gl_texture_budget_mb");
     const Fast::Deko3d::PicaPostTuning parsedTune =
         Fast::Deko3d::ParsePicaPostTuning(kNsmb2DefaultPostTune);
     Require(std::fabs(parsedTune.Exposure - 1.0F) < 1e-5F &&
@@ -448,6 +453,8 @@ void TestProfileAndLayoutBounds() {
     Require(profile.Name == "nsmb2", "profile name should be nsmb2");
     Require(!profile.SingleScreen, "Day-1 bringup starts in dual-screen PiP mode");
     Require(profile.WidescreenUpperScreen, "NSMB2 should run in true 16:9 widescreen");
+    Require(profile.FilterSkipsRightEye,
+            "NSMB2 must set FilterSkipsRightEye=true to eliminate World Map/Title/Pause/Wipe right-eye spikes");
     Require(profile.BottomScreenPictureInPicture, "lower screen PiP should be enabled");
     Require(profile.BottomScreenCenteredOverlay, "centered overlay mode should be configured");
     Require(!profile.BottomScreenAutoHideAfterBoot,
@@ -464,11 +471,16 @@ void TestProfileAndLayoutBounds() {
     Require(profile.OverlayModalDarkRim,
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");
     Require(profile.UpperHudRegionCount == 16U,
-            "profile should register 10 relocated + 4 pause-suppress + 2 2P-underline UpperHudRegions");
-    Require(profile.UpperDrawProbeCount == 2U,
-            "profile should register 2 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon)");
-    Require(profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
-            "Total Coin ribbon must keep slide margin so unpause fade-out never pops or clips");
+            "profile should register 10 relocated/suppressed + 4 pause-suppress + 2 2P-underline UpperHudRegions");
+    Require(profile.UpperDrawProbeCount == 3U,
+            "profile should register 3 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon + Course Timer)");
+    Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
+            "Native PlayScenePMeterTop_00 (UpperHudRegion 2) must be suppressed in favor of NSMBUD top-center P-Meter");
+    Require(std::fabs(profile.UpperHudRegions[6].Scale - 0.55F) < 0.01F &&
+                std::fabs(profile.UpperHudRegions[6].TargetX - 400.0F) < 0.01F &&
+                std::fabs(profile.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
+                profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
+            "Total Coin ribbon must be ~24% smaller (0.55F), flush-docked at (400,240), and keep slide margin");
     Require(profile.UpperHudRegions[3].HideWithHud &&
                 profile.UpperHudRegions[4].HideWithHud &&
                 profile.UpperHudRegions[5].HideWithHud &&
@@ -484,8 +496,13 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
                 profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
             "PauseTop_00 suppresses Pause HUD and Regions 14/15 handle 2P Coin underline cleanly");
-    Require(profile.LowerHudRegionCount == 8U,
-            "profile should register 8 verified LowerHudRegions (1P + 2P co-op HUD parity)");
+    Require(profile.LowerHudRegionCount == 6U,
+            "profile should register 6 verified LowerHudRegions (1P/2P Score, Lives, 3 Star Coins; Reserve moved to NSMBUD top-center overlay)");
+    Require(profile.LowerHudRegions[0].AlignXWhenUpperProbeMask == (1U << 2U) &&
+                std::fabs(profile.LowerHudRegions[0].AbsentTargetX - 304.0F) < 0.01F &&
+                profile.LowerHudRegions[1].AlignXWhenUpperProbeMask == (1U << 2U) &&
+                std::fabs(profile.LowerHudRegions[1].AbsentTargetX - 308.0F) < 0.01F,
+            "Score LowerHudRegions 0 & 1 must snap flush top-right via UpperDrawProbe 2 when Course Timer is absent (Toad's House)");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
@@ -604,23 +621,22 @@ void TestProfileAndLayoutBounds() {
 
     // Verify exact .bclyt lower-screen gameplay HUD matching:
     //   0 = 1P Score (presence), 1 = 2P Score (presence), 2 = Lives,
-    //   3 = 1P Reserve Item sprite ONLY (excludes rough 32x32 W_Item_00!),
-    //   4 = 2P Reserve Item sprite ONLY, 5..7 = Bigger & tighter 1P Star Coins 1..3.
+    //   3..5 = Bigger & tighter 1P Star Coins 1..3 (Reserve moved to NSMBUD overlay!).
     Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, false) == 0,
             "1P T_ScoreNumber_00 must match LowerHudRegion 0 (1P presence anchor)");
     Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, false) == 1,
             "2P T_ScoreNumber_00 ([98..222]) must match LowerHudRegion 1 (2P presence anchor)");
     Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, true, (1U << 0U)) == -1,
-            "Rough 32x32 StockIcon W_Item_00 box must NOT be lifted into Reserve Item medallion");
+            "Rough 32x32 StockIcon W_Item_00 box must NOT be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 64U, 64U}, true, (1U << 0U)) == -1,
-            "Rough 111x79 W_SelectItemS_00 shadow frame must NOT be lifted into Reserve Item medallion");
-    Require(MatchLowerRegion(profile, {211.1F, 109.5F, 283.1F, 181.5F, 64U, 64U}, true, (1U << 0U)) == 3,
-            "1P StockIcon P_Item_00 (72x72, 64x64) must match LowerHudRegion 3");
-    Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 1U)) == 4,
-            "2P 0.70x StockIcon P_Item_00 (50.4x50.4, 64x64) must match LowerHudRegion 4");
+            "Rough 111x79 W_SelectItemS_00 shadow frame must NOT be lifted into gameplay HUD");
+    Require(MatchLowerRegion(profile, {211.1F, 109.5F, 283.1F, 181.5F, 64U, 64U}, true, (1U << 0U)) == -1,
+            "1P StockIcon P_Item_00 must NOT be PICA-lifted (top-center NSMBUD overlay renders Reserve)");
+    Require(MatchLowerRegion(profile, {250.2F, 118.4F, 300.6F, 168.8F, 64U, 64U}, true, (1U << 1U)) == -1,
+            "2P StockIcon P_Item_00 must NOT be PICA-lifted (top-center NSMBUD overlay renders independent P1+P2 Reserve)");
     Require(MatchLowerRegion(profile, {192.0F, 72.0F, 242.0F, 122.0F, 64U, 64U}, true, (1U << 0U)) == -1 &&
                 MatchLowerRegion(profile, {241.0F, 109.0F, 276.0F, 144.0F, 64U, 64U}, true, (1U << 1U)) == -1,
-            "StockIcon W_SelectItem_00 64x64 tt_StockW_LU_00 corner quads (50x50 1P / 35x35 2P) must NOT match Regions 3/4");
+            "StockIcon W_SelectItem_00 corner quads must NOT match any LowerHudRegion");
     Require(MatchLowerRegion(profile, {235.4F, 104.4F, 316.6F, 163.2F, 32U, 32U}, true, (1U << 1U)) == -1,
             "2P rough 32x32 W_Item_00 box must NOT be lifted");
     Require(MatchLowerRegion(profile, {279.0F, 115.6F, 301.4F, 160.4F, 32U, 64U}, true, (1U << 0U)) == -1,
@@ -632,12 +648,12 @@ void TestProfileAndLayoutBounds() {
     Require(MatchLowerRegion(profile, {192.0F, 5.0F, 220.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2 &&
                 MatchLowerRegion(profile, {216.0F, 3.0F, 248.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2,
             "2P Mario + Luigi life icons must both match Region 2");
-    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 5,
-            "1P StarCoin_00 slot 0 must match LowerHudRegion 5");
-    Require(MatchLowerRegion(profile, {76.0F, 99.0F, 116.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 6,
-            "1P StarCoin_00 slot 1 must match LowerHudRegion 6");
-    Require(MatchLowerRegion(profile, {127.0F, 99.0F, 167.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 7,
-            "1P StarCoin_00 slot 2 must match LowerHudRegion 7");
+    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 3,
+            "1P StarCoin_00 slot 0 must match LowerHudRegion 3");
+    Require(MatchLowerRegion(profile, {76.0F, 99.0F, 116.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 4,
+            "1P StarCoin_00 slot 1 must match LowerHudRegion 4");
+    Require(MatchLowerRegion(profile, {127.0F, 99.0F, 167.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 5,
+            "1P StarCoin_00 slot 2 must match LowerHudRegion 5");
     Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true, (1U << 0U)) == -1,
             "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false, 0U) == -1 &&
@@ -774,29 +790,22 @@ void TestProfileAndLayoutBounds() {
             "In-course gameplay with Score HUD must suppress all LowerScreenAutoModeRules");
 
     // Verify polished NSMBUD gameplay HUD layout:
-    //   Top-left stack: Lives (2) -> 3 Bigger/Tighter Star Coins (5..7) -> Coins (Upper 0)
-    //   Top-right row:  Score (0/1) left of Timer (Upper 1)
-    //   Bottom-left:    Sprite-only Reserve Item (3/4) inside smooth SDF medallion
-    //                   (SM3DL parity) with P-Meter (Upper 2) cleanly to its right
-    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[5].TargetY &&
-                profile.LowerHudRegions[5].TargetY < profile.UpperHudRegions[0].TargetY &&
+    //   Top-left stack: Lives (2) -> 3 Bigger/Tighter Star Coins (3..5) -> Coins (Upper 0)
+    //   Top-center:     NSMBUD 1P/2P Reserve Medallions + P-Meter (native Upper 2 suppressed!)
+    //   Top-right row:  Score (0/1) left of Timer (Upper 1); Score snaps flush right when Timer absent!
+    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[3].TargetY &&
+                profile.LowerHudRegions[3].TargetY < profile.UpperHudRegions[0].TargetY &&
                 profile.LowerHudRegions[2].WideSide < 0.0F &&
-                profile.LowerHudRegions[5].WideSide < 0.0F &&
+                profile.LowerHudRegions[3].WideSide < 0.0F &&
                 profile.UpperHudRegions[0].WideSide < 0.0F,
             "Top-left stack must order Lives -> Star Coins -> Coins vertically");
     Require(profile.LowerHudRegions[0].WideSide > 0.0F &&
                 profile.LowerHudRegions[0].TargetX < 345.0F &&
                 profile.LowerHudRegions[0].TargetY < 16.0F,
             "Score digits must sit cleanly in top-right row to the left of Timer");
-    Require(profile.LowerHudRegions[3].WideSide < 0.0F &&
-                profile.LowerHudRegions[4].WideSide < 0.0F &&
-                profile.LowerHudRegions[3].TargetX <= 40.0F &&
-                profile.LowerHudRegions[3].TargetY >= 190.0F &&
-                profile.LowerHudRegions[3].TargetY <= 210.0F &&
-                profile.LowerHudRegions[3].RequiredTextureWidth == 64U &&
-                profile.UpperHudRegions[2].WideSide < 0.0F &&
-                profile.UpperHudRegions[2].TargetX >= profile.LowerHudRegions[3].TargetX + 24.0F,
-            "Reserve Item sprite-only region sits in Bottom-Left medallion clear of FPS pill & P-Meter");
+    Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                profile.LowerHudRegionCount == 6U,
+            "Native P-Meter is suppressed and old bottom-left Reserve LowerHudRegions are removed");
     Require(profile.UpperHudRegions[0].Scale <= 0.64F && profile.UpperHudRegions[1].Scale <= 0.70F,
             "upper gameplay HUD must use crisp Switch-native NSMBUD scale");
     Require(profile.CornerMinimap.HeightFraction >= 0.175F,
@@ -1621,9 +1630,33 @@ void TestGraphicsDefaultsAndMigration() {
         }
     };
 
-    // 1. Existing v3 Switch SD config (.nsmb2_v3_1080p + default post_tune="look=neutral cas=0.20\n"):
-    //    v3->v4 migration upgrades post_tune to "look=neutral cas=0.0 edgeaa=1.0\n",
-    //    preserves v3 fxaa/aniso/grade flags and marker, writes .nsmb2_v4_msaa_edgeaa.
+    // 1. Existing v4 Switch SD config (.nsmb2_v4_msaa_edgeaa + deko3d_aniso="8\n"):
+    //    v4->v5 migration upgrades default aniso 8->4, seeds hd_texture_max_dim="2048\n"
+    //    and deko3d_early_submit="0\n", preserves post_tune/fxaa/grade, writes .nsmb2_v5_zero_hitch_4k.
+    writeFile(dir / ".nsmb2_v4_msaa_edgeaa", "1\n");
+    writeFile(dir / "fxaa", "1\n");
+    writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=1.0\n");
+    writeFile(dir / "deko3d_aniso", "8\n");
+    writeFile(dir / "post_grade", "1\n");
+    writeFile(dir / "post_ao", "0\n");
+    writeFile(dir / "post_bloom", "0\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "v4->v5 migration must run when .nsmb2_v5_zero_hitch_4k marker is absent");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "post_grade") == "1\n" &&
+                readFile(dir / "post_ao") == "0\n" &&
+                readFile(dir / "post_bloom") == "0\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa") &&
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v4->v5 migration must upgrade aniso 8->4, seed hd_texture_max_dim=2048 and early_submit=0, and write v5 marker");
+
+    // 1b. Existing v3 Switch SD config (.nsmb2_v3_1080p + default post_tune="look=neutral cas=0.20\n"):
+    //     v3->v5 migration upgrades post_tune -> cas=0.0 edgeaa=1.0, aniso 8->4, seeds dim=2048 & early_submit=0.
+    clearDir(dir);
     writeFile(dir / ".nsmb2_v3_1080p", "1\n");
     writeFile(dir / "fxaa", "1\n");
     writeFile(dir / "post_tune", "look=neutral cas=0.20\n");
@@ -1632,57 +1665,66 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v3->v4 migration must run when .nsmb2_v4_msaa_edgeaa marker is absent");
+            "v3->v5 migration must run when .nsmb2_v5_zero_hitch_4k marker is absent");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v3_1080p") &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "v3->v4 migration must upgrade default v3 post_tune to cas=0.0 edgeaa=1.0 and write v4 marker");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v3->v5 migration must upgrade default v3 post_tune, aniso 8->4, seed 2048/early_submit=0, and write v5 marker");
 
-    // 2. Idempotency: user disabling fxaa=0 or editing post_tune/aniso/budget AFTER v4
+    // 2. Idempotency: user editing fxaa/post_tune/aniso/dim/early_submit/budget AFTER v5
     //    migration must survive subsequent boots untouched.
     writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "post_tune", "look=neutral cas=0.20\n");
     writeFile(dir / "deko3d_aniso", "0\n");
+    writeFile(dir / "hd_texture_max_dim", "1024\n");
+    writeFile(dir / "deko3d_early_submit", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "subsequent boot with .nsmb2_v4_msaa_edgeaa marker must be a no-op");
+            "subsequent boot with .nsmb2_v5_zero_hitch_4k marker must be a no-op");
     Require(readFile(dir / "fxaa") == "0\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
                 readFile(dir / "deko3d_aniso") == "0\n" &&
+                readFile(dir / "hd_texture_max_dim") == "1024\n" &&
+                readFile(dir / "deko3d_early_submit") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n",
-            "v4 marker must prevent re-migrating explicit user edits after migration");
+            "v5 marker must prevent re-migrating explicit user edits after migration");
 
-    // 3. Existing v3 SD config WITH explicit user customizations (fxaa=0, custom post_tune,
-    //    custom aniso/grade/budget): must preserve ALL explicit post-v3 overrides.
+    // 3. Existing v4 SD config WITH explicit user customizations (fxaa=0, custom post_tune,
+    //    custom aniso=16, custom dim=1024, custom early_submit=1, grade/budget): must preserve ALL.
     clearDir(dir);
-    writeFile(dir / ".nsmb2_v3_1080p", "1\n");
+    writeFile(dir / ".nsmb2_v4_msaa_edgeaa", "1\n");
     writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "post_tune", "look=cinematic cas=0.45\n");
-    writeFile(dir / "deko3d_aniso", "4\n");
+    writeFile(dir / "deko3d_aniso", "16\n");
+    writeFile(dir / "hd_texture_max_dim", "1024\n");
+    writeFile(dir / "deko3d_early_submit", "1\n");
     writeFile(dir / "post_grade", "0\n");
     writeFile(dir / "post_ao", "1\n");
     writeFile(dir / "post_bloom", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v3 dir with custom user overrides must still write v4 marker once");
+            "v4 dir with custom user overrides must still write v5 marker once");
     Require(readFile(dir / "fxaa") == "0\n" &&
                 readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
-                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "deko3d_aniso") == "16\n" &&
+                readFile(dir / "hd_texture_max_dim") == "1024\n" &&
+                readFile(dir / "deko3d_early_submit") == "1\n" &&
                 readFile(dir / "post_grade") == "0\n" &&
                 readFile(dir / "post_ao") == "1\n" &&
                 readFile(dir / "post_bloom") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "v3->v4 migration must preserve explicit post-v3 fxaa=0, custom post_tune, aniso, grade, and budget");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v4->v5 migration must preserve explicit custom fxaa, post_tune, aniso, hd_texture_max_dim, early_submit, grade, and budget");
 
     // 4. Existing v2 Switch SD config (.nsmb2_v2_1080p + fxaa=0, no post_tune/aniso):
-    //    migration upgrades v2 fxaa 0->1, seeds post_tune="look=neutral cas=0.0 edgeaa=1.0\n"
-    //    and deko3d_aniso="8\n", preserves v2 grade flags and marker, writes .nsmb2_v4_msaa_edgeaa.
+    //    migration upgrades v2 fxaa 0->1, seeds post_tune, aniso=4, dim=2048, early_submit=0.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v2_1080p", "1\n");
     writeFile(dir / "fxaa", "0\n");
@@ -1690,60 +1732,62 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v2->v4 migration must run when .nsmb2_v4_msaa_edgeaa marker is absent");
+            "v2->v5 migration must run when .nsmb2_v5_zero_hitch_4k marker is absent");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v2_1080p") &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "v2->v4 migration must upgrade v2 fxaa=0->1, seed cas=0.0 edgeaa=1.0 post_tune and 8x aniso, and write v4 marker");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v2->v5 migration must upgrade v2 fxaa=0->1, seed v5 defaults, and write v5 marker");
 
     // 5. Existing v2 SD config WITH explicit user customizations away from v2 defaults:
-    //    must preserve custom post_tune, deko3d_aniso, post_grade, post_ao, post_bloom,
-    //    and post-v2 gl_texture_budget_mb while upgrading v2-default fxaa=0->1.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v2_1080p", "1\n");
     writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "post_tune", "look=cinematic cas=0.45\n");
-    writeFile(dir / "deko3d_aniso", "4\n");
+    writeFile(dir / "deko3d_aniso", "2\n");
     writeFile(dir / "post_grade", "0\n");
     writeFile(dir / "post_ao", "1\n");
     writeFile(dir / "post_bloom", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v2 dir with custom user overrides must still run one-time v4 migration");
+            "v2 dir with custom user overrides must still run one-time v5 migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
-                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "deko3d_aniso") == "2\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
                 readFile(dir / "post_grade") == "0\n" &&
                 readFile(dir / "post_ao") == "1\n" &&
                 readFile(dir / "post_bloom") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "v2->v4 migration must preserve all explicit user overrides away from v2 defaults");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v2->v5 migration must preserve all explicit user overrides away from v2 defaults");
 
-    // 6. Direct pre-v2 (v1) SD upgrade (no v2/v3 markers, fxaa=1, stale budget=256):
-    //    must keep fxaa=1, remove stale <=256 MiB budget, seed v4 defaults, write marker.
+    // 6. Direct pre-v2 (v1) SD upgrade (no v2/v3/v4 markers, fxaa=1, stale budget=256):
     clearDir(dir);
     writeFile(dir / "fxaa", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "256\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "pre-v2 dir without markers must run v4 migration");
+            "pre-v2 dir without markers must run v5 migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 !std::filesystem::exists(dir / "gl_texture_budget_mb") &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "v1->v4 migration must clear stale gl_texture_budget_mb=256 and seed v4 defaults");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "v1->v5 migration must clear stale gl_texture_budget_mb=256 and seed v5 defaults");
 
     // 7. Direct pre-v2 SD with custom higher budget (512 MiB & 1024 MiB) & missing fxaa:
-    //    must seed fxaa=1 and v4 defaults while preserving custom >256 MiB budget.
     clearDir(dir);
     writeFile(dir / "gl_texture_budget_mb", "512\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
@@ -1751,7 +1795,7 @@ void TestGraphicsDefaultsAndMigration() {
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "512\n",
-            "v4 migration must seed missing fxaa=1/post_tune and preserve custom 512 MiB budget");
+            "v5 migration must seed missing fxaa=1/post_tune and preserve custom 512 MiB budget");
 
     clearDir(dir);
     writeFile(dir / "fxaa", "0\n");
@@ -1760,10 +1804,9 @@ void TestGraphicsDefaultsAndMigration() {
             "pre-v2 dir with custom 1024 MiB budget must run migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "1024\n",
-            "v4 migration must preserve custom 1024 MiB budget");
+            "v5 migration must preserve custom 1024 MiB budget");
 
     // 8. Direct pre-v2 SD with stale lower budget (128 MiB) & empty fxaa / whitespace post_tune:
-    //    must remove stale <=256 MiB budget and normalize empty/whitespace files.
     clearDir(dir);
     writeFile(dir / "fxaa", "");
     writeFile(dir / "post_tune", "  \n");
@@ -1773,10 +1816,9 @@ void TestGraphicsDefaultsAndMigration() {
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
                 !std::filesystem::exists(dir / "gl_texture_budget_mb"),
-            "v4 migration must clear stale <=256 MiB budget and normalize empty fxaa/post_tune");
+            "v5 migration must clear stale <=256 MiB budget and normalize empty fxaa/post_tune");
 
     // 9. Full Switch boot order (SeedMissingConfigFiles followed by migration) on a v2 card:
-    //    SeedMissingConfigFiles seeds missing post_tune/aniso, then migration upgrades fxaa 0->1.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v2_1080p", "1\n");
     writeFile(dir / "fxaa", "0\n");
@@ -1784,17 +1826,19 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     const auto seedRes = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
-    Require(seedRes.Written == 2U && readFile(dir / "fxaa") == "0\n" &&
+    Require(seedRes.Written == 4U && readFile(dir / "fxaa") == "0\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                readFile(dir / "deko3d_aniso") == "8\n",
-            "SeedMissingConfigFiles must only seed missing post_tune and deko3d_aniso on a v2 SD card");
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n",
+            "SeedMissingConfigFiles must only seed missing post_tune, aniso, hd_texture_max_dim, and early_submit on a v2 SD card");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) && readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "full Switch boot order must leave a v2 SD card cleanly upgraded to v4 defaults");
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "full Switch boot order must leave a v2 SD card cleanly upgraded to v5 defaults");
 
-    // 10. Full Switch boot order on a v3 card: SeedMissingConfigFiles writes 0 files, then
-    //     migration upgrades v3 default post_tune -> v4 cas=0.0 edgeaa=1.0 and writes v4 marker.
+    // 10. Full Switch boot order on a v3 card: SeedMissingConfigFiles seeds dim=2048 & early_submit=0,
+    //     then migration upgrades v3 default post_tune + aniso 8->4 and writes v5 marker.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v3_1080p", "1\n");
     writeFile(dir / "fxaa", "1\n");
@@ -1804,12 +1848,15 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     const auto seedV3Res = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
-    Require(seedV3Res.Written == 0U && readFile(dir / "post_tune") == "look=neutral cas=0.20\n",
-            "SeedMissingConfigFiles must not overwrite existing files on a v3 SD card");
+    Require(seedV3Res.Written == 2U && readFile(dir / "post_tune") == "look=neutral cas=0.20\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n",
+            "SeedMissingConfigFiles must seed only new v5 keys without overwriting existing v3 files");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v4_msaa_edgeaa"),
-            "full Switch boot order must upgrade a v3 SD card cleanly to v4 cas=0.0 edgeaa=1.0");
+                readFile(dir / "deko3d_aniso") == "4\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k"),
+            "full Switch boot order must upgrade a v3 SD card cleanly to v5 defaults");
 
     // 11. Null / empty dir path safety.
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(nullptr) &&
@@ -2072,6 +2119,370 @@ void TestDynamicAtlasCoinSubTileRules() {
     const std::vector<uint8_t> wrongEntrySarc = MakeSyntheticSarc("BG_tex/other.ctpk", coinCtpk);
     Require(BuildNsmb2CoinSubTileRulesFromSarc(wrongEntrySarc).empty(),
             "SARC missing BG_tex/coin.ctpk must gracefully return 0 rules");
+
+    // 6. Full 4-quadrant (Pa0..Pa3) + animated vines/blocks stage atlas discovery:
+    //    Verify J_Kihon (Pa0 12 static bands + tsuta vines + hatena/renga/gold),
+    //    M_Toride (Pa1 8 strips), S1_Kinoko (Pa2 512x512), S2_Test (Pa3 512x512).
+    {
+        auto makeMultiEntrySarc = [](const std::vector<std::pair<std::string, std::vector<uint8_t>>>& entries) {
+            const auto putLe16 = [](std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+                buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+                buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+            };
+            const auto putLe32 = [](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+                buf[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+                buf[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+                buf[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+                buf[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+            };
+            std::vector<size_t> nameOffs;
+            size_t sfntBody = 0U;
+            for (const auto& [name, _] : entries) {
+                nameOffs.push_back(sfntBody);
+                sfntBody += ((name.size() + 1U) + 3U) & ~size_t{3U};
+            }
+            const size_t sfatOff = 0x14U;
+            const size_t sfntOff = sfatOff + 0x0CU + entries.size() * 16U;
+            const size_t rawDataOff = sfntOff + 0x08U + sfntBody;
+            const size_t dataOff = (rawDataOff + 0x7FU) & ~size_t{0x7FU};
+            std::vector<size_t> payloadOffs;
+            size_t relOff = 0U;
+            for (const auto& [_, data] : entries) {
+                payloadOffs.push_back(relOff);
+                relOff = ((relOff + data.size()) + 0x7FU) & ~size_t{0x7FU};
+            }
+            std::vector<uint8_t> sarc(dataOff + relOff, 0U);
+            std::memcpy(sarc.data(), "SARC", 4U);
+            putLe16(sarc, 0x04U, 0x14U);
+            putLe16(sarc, 0x06U, 0xFEFFU);
+            putLe32(sarc, 0x08U, static_cast<uint32_t>(sarc.size()));
+            putLe32(sarc, 0x0CU, static_cast<uint32_t>(dataOff));
+            putLe16(sarc, 0x10U, 0x0100U);
+            std::memcpy(sarc.data() + sfatOff, "SFAT", 4U);
+            putLe16(sarc, sfatOff + 0x04U, 0x0CU);
+            putLe16(sarc, sfatOff + 0x06U, static_cast<uint16_t>(entries.size()));
+            putLe32(sarc, sfatOff + 0x08U, 0x65U);
+            for (size_t i = 0U; i < entries.size(); ++i) {
+                const size_t nOff = sfatOff + 0x0CU + i * 16U;
+                putLe32(sarc, nOff + 0x00U, subtile_detail::CalcSarcNameHash(entries[i].first, 0x65U));
+                putLe32(sarc, nOff + 0x04U, 0x01000000U | static_cast<uint32_t>(nameOffs[i] / 4U));
+                putLe32(sarc, nOff + 0x08U, static_cast<uint32_t>(payloadOffs[i]));
+                putLe32(sarc, nOff + 0x0CU, static_cast<uint32_t>(payloadOffs[i] + entries[i].second.size()));
+            }
+            std::memcpy(sarc.data() + sfntOff, "SFNT", 4U);
+            putLe16(sarc, sfntOff + 0x04U, 0x08U);
+            for (size_t i = 0U; i < entries.size(); ++i) {
+                std::memcpy(sarc.data() + sfntOff + 0x08U + nameOffs[i],
+                            entries[i].first.data(), entries[i].first.size());
+                std::memcpy(sarc.data() + dataOff + payloadOffs[i],
+                            entries[i].second.data(), entries[i].second.size());
+            }
+            return sarc;
+        };
+
+        auto makeSheet512 = [](uint8_t seed, std::vector<uint8_t>* outRaw = nullptr) {
+            std::vector<uint8_t> raw;
+            auto ctpk = MakeSyntheticCoinCtpk(512U, 512U, 13U, &raw);
+            const size_t texSecOff = 0x80U;
+            for (size_t i = 0U; i < raw.size(); ++i) {
+                const uint8_t b = static_cast<uint8_t>((seed * 37U + (i >> 6U) * 13U + (i & 63U)) & 0xFFU);
+                ctpk[texSecOff + i] = b;
+                raw[i] = b;
+            }
+            if (outRaw != nullptr) {
+                *outRaw = std::move(raw);
+            }
+            return ctpk;
+        };
+
+        std::vector<uint8_t> pa0Raw, pa1Raw, pa2Raw, pa3Raw, tsutaRaw;
+        const auto pa0Ctpk = makeSheet512(1U, &pa0Raw);
+        const auto pa1Ctpk = makeSheet512(2U, &pa1Raw);
+        const auto pa2Ctpk = makeSheet512(3U, &pa2Raw);
+        const auto pa3Ctpk = makeSheet512(4U, &pa3Raw);
+        const auto tsutaCtpk = MakeSyntheticCoinCtpk(32U, 128U, 13U, &tsutaRaw);
+        const auto hatenaCtpk = MakeSyntheticCoinCtpk(32U, 512U, 13U);
+
+        struct FullUnitRomFs : FakeRomFs {
+            StarboardCtr::TitleRomFsReader FullReader() noexcept {
+                auto r = Reader();
+                r.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                                 std::vector<std::string>& outPaths) {
+                    auto* self = static_cast<FakeRomFs*>(ctx);
+                    for (const auto& [path, _] : self->Files) {
+                        if (dirPrefix.empty() || path.starts_with(dirPrefix)) {
+                            outPaths.push_back(path);
+                        }
+                    }
+                };
+                return r;
+            }
+        };
+
+        FullUnitRomFs stageRomFs;
+        stageRomFs.Add("/Unit/J_Kihon.sarc", makeMultiEntrySarc({
+            {"BG_tex/J_Kihon.ctpk", pa0Ctpk},
+            {"BG_tex/coin.ctpk", coinCtpk},
+            {"BG_tex/tsuta.ctpk", tsutaCtpk},
+            {"BG_tex/block_hatena.ctpk", hatenaCtpk},
+        }));
+        stageRomFs.Add("/Unit/M_Toride.sarc", makeMultiEntrySarc({
+            {"BG_tex/M_Toride.ctpk", pa1Ctpk},
+            {"BG_tex/beltconveyor.ctpk", hatenaCtpk},
+        }));
+        stageRomFs.Add("/Unit/S1_Kinoko.sarc", makeMultiEntrySarc({
+            {"BG_tex/S1_Kinoko.ctpk", pa2Ctpk},
+        }));
+        stageRomFs.Add("/Unit/S2_Test.sarc", makeMultiEntrySarc({
+            {"BG_tex/S2_Test.ctpk", pa3Ctpk},
+        }));
+
+        const auto dummyPackHash = [](uint16_t w, uint16_t h, uint8_t fmt,
+                                      std::span<const uint8_t> data, void*) noexcept -> uint64_t {
+            uint64_t acc = 0x14650FB0739D0383ULL ^ (static_cast<uint64_t>(w) << 32U) ^
+                           (static_cast<uint64_t>(h) << 16U) ^ fmt;
+            const size_t step = std::max<size_t>(1U, data.size() / 256U);
+            for (size_t i = 0U; i < data.size(); i += step) {
+                acc = (acc ^ data[i]) * 0x100000001B3ULL;
+            }
+            return acc;
+        };
+
+        const auto stageRules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+            stageRomFs.FullReader(), dummyPackHash);
+        bool sawPa0 = false, sawPa1 = false, sawPa2 = false, sawPa3 = false;
+        bool sawVine = false, sawHatena = false, sawCoin = false;
+        size_t pa0Count = 0U, pa1Count = 0U;
+        for (const auto& r : stageRules) {
+            Require(r.AtlasWidth == 1024U && r.AtlasHeight == 1024U && r.AtlasFormat == 13U &&
+                        r.RawTileHash != 0U && r.PackSourceHash != 0U,
+                    "Every stage atlas sub-tile rule must target 1024x1024 ETC1A4 with valid hashes");
+            if (r.PackSourceWidth == 512U && r.PackSourceHeight == 512U) {
+                if (r.CellX < 512U && r.CellY < 512U) { sawPa0 = true; ++pa0Count; }
+                if (r.CellX >= 512U && r.CellY < 512U) { sawPa1 = true; ++pa1Count; }
+                if (r.CellX < 512U && r.CellY >= 512U && r.CellW == 512U && r.CellH == 512U) { sawPa2 = true; }
+                if (r.CellX >= 512U && r.CellY >= 512U && r.CellW == 512U && r.CellH == 512U) { sawPa3 = true; }
+            }
+            if (r.CellX == 360U && r.CellY == 0U && r.CellW == 24U && r.CellH == 24U) sawCoin = true;
+            if (r.CellX == 240U && r.CellY == 72U && r.CellW == 24U && r.CellH == 24U) sawVine = true;
+            if (r.CellX == 0U && r.CellY == 24U && r.CellW == 24U && r.CellH == 24U) sawHatena = true;
+        }
+        Require(sawPa0 && pa0Count == 12U && sawPa1 && pa1Count == 8U &&
+                    sawPa2 && sawPa3 && sawCoin && sawVine && sawHatena,
+                "Stage atlas discovery must emit Pa0 (12 static bands), Pa1 (8 M_Toride strips), Pa2 (512x512), Pa3 (512x512), coin, vines (tsuta), and block_hatena");
+
+        // Verify live 1024x1024 atlas matching on Pa2 (0,512) and Pa3 (512,512)!
+        Fast::Deko3d::DynamicAtlasSubTileIndex stageIndex;
+        stageIndex.Build(stageRules);
+        std::vector<uint8_t> liveAtlas(1024U * 1024U, 0U);
+        // Copy 64x64 8x8 ETC1A4 tiles of pa2Raw into quadrant (0, 512) = tile (0, 64)
+        // and pa3Raw into quadrant (512, 512) = tile (64, 64).
+        for (uint32_t ty = 0U; ty < 64U; ++ty) {
+            std::memcpy(liveAtlas.data() + (static_cast<size_t>(64U + ty) * 128U + 0U) * 64U,
+                        pa2Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
+            std::memcpy(liveAtlas.data() + (static_cast<size_t>(64U + ty) * 128U + 64U) * 64U,
+                        pa3Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
+        }
+        const std::array<Fast::Deko3d::DirtyAtlasRect, 1U> fullDirty{{{0U, 512U, 1024U, 512U}}};
+        std::vector<const Fast::Deko3d::DynamicAtlasSubTileReplacement*> quadMatches;
+        stageIndex.MatchTouchedCells(1024U, 1024U, 13U, liveAtlas, fullDirty, quadMatches);
+        Require(quadMatches.size() == 2U,
+                "Live 1024x1024 ETC1A4 atlas must match both Pa2 (S1_Kinoko) and Pa3 (S2_Test) quadrants");
+    }
+}
+
+void TestDoorStickIconRewrite() {
+    // Construct a minimal valid CGFX container with 2 SOBJ shapes:
+    //   - Shape 0: 22-tri lock/handle at U=-1.467 (must stay 100% untouched!)
+    //   - Shape 1: 44-tri / 52-vert isolated D-Pad '+' cross at U=[-0.16..0.06],
+    //              V=[0.74..0.96], Y=[23.7..36.0], Z=[1.9..5.1] + 8-tri '^' arrow
+    //              at Y=[36.5..43.0] (arrow must stay 100% untouched!).
+    const auto putLe16 = [](std::vector<uint8_t>& b, size_t off, uint16_t v) {
+        b[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        b[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+    };
+    const auto putLe32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+        b[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        b[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        b[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        b[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    };
+    const auto putF32 = [&](std::vector<uint8_t>& b, size_t off, float v) {
+        putLe32(b, off, std::bit_cast<uint32_t>(v));
+    };
+
+    const auto buildSyntheticDoorBcres = [&](bool useU16Indices) -> std::vector<uint8_t> {
+        constexpr uint32_t kStride = 36U;
+        // Shape 0: 12 lock verts (U=-1.467), 4 tris.
+        // Shape 1: 52 cross verts + 10 arrow verts = 62 verts; 44 cross tris + 8 arrow tris = 52 tris.
+        constexpr size_t kShape0Base = 0x40U;
+        constexpr size_t kShape1Base = 0x140U;
+        constexpr size_t kPs0Off = 0x240U;
+        constexpr size_t kPs1Off = 0x280U;
+        constexpr size_t kPr0Off = 0x2C0U;
+        constexpr size_t kPr1Off = 0x2E0U;
+        constexpr size_t kVStream0Off = 0x300U;
+        constexpr size_t kVStream1Off = 0x340U;
+        constexpr size_t kIStream0Off = 0x380U;
+        constexpr size_t kIStream1Off = 0x3A0U;
+        constexpr size_t kVert0DataOff = 0x400U;
+        constexpr size_t kVert1DataOff = kVert0DataOff + 12U * kStride;
+        const size_t kIdx0DataOff = kVert1DataOff + 62U * kStride;
+        const size_t idxElem = useU16Indices ? 2U : 1U;
+        const size_t kIdx1DataOff = kIdx0DataOff + 12U * idxElem;
+        const size_t totalSize = kIdx1DataOff + 52U * 3U * idxElem + 64U;
+
+        std::vector<uint8_t> buf(totalSize, 0U);
+        std::memcpy(buf.data(), "CGFX", 4U);
+
+        auto writeShape = [&](size_t sBase, size_t psOff, size_t prOff, size_t vStreamOff,
+                              size_t iStreamOff, size_t vDataOff, uint32_t vCount,
+                              size_t iDataOff, uint32_t idxCount) {
+            putLe32(buf, sBase + 0x00U, 0x10000001U); // kCgfxShapeFlags
+            std::memcpy(buf.data() + sBase + 0x04U, "SOBJ", 4U);
+            // PrimitiveSet table: count=1 @+0x2C, rel @+0x30
+            putLe32(buf, sBase + 0x2CU, 1U);
+            const size_t psList = sBase + 0x60U;
+            putLe32(buf, sBase + 0x30U, static_cast<uint32_t>(psList - (sBase + 0x30U)));
+            putLe32(buf, psList, static_cast<uint32_t>(psOff - psList));
+            // VertexStream table: count=1 @+0x38, rel @+0x3C
+            putLe32(buf, sBase + 0x38U, 1U);
+            const size_t vbList = sBase + 0x70U;
+            putLe32(buf, sBase + 0x3CU, static_cast<uint32_t>(vbList - (sBase + 0x3CU)));
+            putLe32(buf, vbList, static_cast<uint32_t>(vStreamOff - vbList));
+
+            // PrimitiveSet -> Primitive list: count=1 @+0x0C, rel @+0x10
+            putLe32(buf, psOff + 0x0CU, 1U);
+            const size_t prList = psOff + 0x20U;
+            putLe32(buf, psOff + 0x10U, static_cast<uint32_t>(prList - (psOff + 0x10U)));
+            putLe32(buf, prList, static_cast<uint32_t>(prOff - prList));
+
+            // Primitive -> IndexStream list: count=1 @+0x00, rel @+0x04
+            putLe32(buf, prOff + 0x00U, 1U);
+            const size_t isList = prOff + 0x10U;
+            putLe32(buf, prOff + 0x04U, static_cast<uint32_t>(isList - (prOff + 0x04U)));
+            putLe32(buf, isList, static_cast<uint32_t>(iStreamOff - isList));
+
+            // InterleavedVertexStream (0x40000002): rawSize @+0x14, relOff @+0x18, stride @+0x24
+            putLe32(buf, vStreamOff + 0x00U, 0x40000002U);
+            putLe32(buf, vStreamOff + 0x14U, vCount * kStride);
+            putLe32(buf, vStreamOff + 0x18U, static_cast<uint32_t>(vDataOff - (vStreamOff + 0x18U)));
+            putLe32(buf, vStreamOff + 0x24U, kStride);
+
+            // IndexStream: fmt @+0x00 (1=u8, 3=u16), faceDataSize @+0x08, faceDataRel @+0x0C
+            buf[iStreamOff + 0x00U] = useU16Indices ? 3U : 1U;
+            putLe32(buf, iStreamOff + 0x08U, idxCount * static_cast<uint32_t>(idxElem));
+            putLe32(buf, iStreamOff + 0x0CU, static_cast<uint32_t>(iDataOff - (iStreamOff + 0x0CU)));
+        };
+
+        writeShape(kShape0Base, kPs0Off, kPr0Off, kVStream0Off, kIStream0Off,
+                   kVert0DataOff, 12U, kIdx0DataOff, 12U);
+        writeShape(kShape1Base, kPs1Off, kPr1Off, kVStream1Off, kIStream1Off,
+                   kVert1DataOff, 62U, kIdx1DataOff, 52U * 3U);
+
+        // Populate Shape 0 lock verts (U=-1.467 -> must NOT match!)
+        for (uint32_t v = 0U; v < 12U; ++v) {
+            const size_t off = kVert0DataOff + v * kStride;
+            putF32(buf, off + 0U, -6.0F + static_cast<float>(v) * 0.5F);
+            putF32(buf, off + 4U, 26.0F);
+            putF32(buf, off + 8U, 3.0F);
+            putF32(buf, off + 24U, -1.467F);
+            putF32(buf, off + 28U, 0.80F);
+        }
+        for (uint32_t i = 0U; i < 12U; ++i) {
+            if (useU16Indices) putLe16(buf, kIdx0DataOff + i * 2U, static_cast<uint16_t>(i));
+            else buf[kIdx0DataOff + i] = static_cast<uint8_t>(i);
+        }
+
+        // Populate Shape 1 verts 0..51 (D-Pad cross) and 52..61 ('^' arrow above Y=36.5)
+        for (uint32_t v = 0U; v < 52U; ++v) {
+            const size_t off = kVert1DataOff + v * kStride;
+            const float x = -6.0F + 12.0F * (static_cast<float>(v % 13U) / 12.0F);
+            const float y = 23.7F + 12.2F * (static_cast<float>(v / 13U) / 3.0F);
+            const float z = (v < 26U) ? 1.9F : 5.1F;
+            putF32(buf, off + 0U, x);
+            putF32(buf, off + 4U, y);
+            putF32(buf, off + 8U, z);
+            putF32(buf, off + 12U, 0.0F);
+            putF32(buf, off + 16U, 0.0F);
+            putF32(buf, off + 20U, 1.0F);
+            putF32(buf, off + 24U, -0.05F);
+            putF32(buf, off + 28U, 0.85F);
+            putLe32(buf, off + 32U, 0xFFFFFFFFU);
+        }
+        for (uint32_t v = 52U; v < 62U; ++v) {
+            const size_t off = kVert1DataOff + v * kStride;
+            putF32(buf, off + 0U, -3.0F + static_cast<float>(v - 52U) * 0.6F);
+            putF32(buf, off + 4U, 38.0F + static_cast<float>((v - 52U) % 3U) * 2.0F);
+            putF32(buf, off + 8U, 3.5F);
+            putF32(buf, off + 24U, -0.05F);
+            putF32(buf, off + 28U, 0.85F);
+            putLe32(buf, off + 32U, 0xAABBCCDDU);
+        }
+        // 44 cross tris using ALL verts 0..51, then 8 arrow tris using verts 52..61.
+        for (uint32_t t = 0U; t < 44U; ++t) {
+            const uint16_t a = static_cast<uint16_t>((t * 3U) % 52U);
+            const uint16_t b = static_cast<uint16_t>((t * 3U + 1U) % 52U);
+            const uint16_t c = static_cast<uint16_t>((t * 3U + 2U) % 52U);
+            if (useU16Indices) {
+                putLe16(buf, kIdx1DataOff + (t * 3U + 0U) * 2U, a);
+                putLe16(buf, kIdx1DataOff + (t * 3U + 1U) * 2U, b);
+                putLe16(buf, kIdx1DataOff + (t * 3U + 2U) * 2U, c);
+            } else {
+                buf[kIdx1DataOff + t * 3U + 0U] = static_cast<uint8_t>(a);
+                buf[kIdx1DataOff + t * 3U + 1U] = static_cast<uint8_t>(b);
+                buf[kIdx1DataOff + t * 3U + 2U] = static_cast<uint8_t>(c);
+            }
+        }
+        for (uint32_t t = 0U; t < 8U; ++t) {
+            const uint16_t a = static_cast<uint16_t>(52U + (t % 8U));
+            const uint16_t b = static_cast<uint16_t>(52U + ((t + 1U) % 8U));
+            const uint16_t c = static_cast<uint16_t>(52U + ((t + 2U) % 8U));
+            const size_t ti = 44U + t;
+            if (useU16Indices) {
+                putLe16(buf, kIdx1DataOff + (ti * 3U + 0U) * 2U, a);
+                putLe16(buf, kIdx1DataOff + (ti * 3U + 1U) * 2U, b);
+                putLe16(buf, kIdx1DataOff + (ti * 3U + 2U) * 2U, c);
+            } else {
+                buf[kIdx1DataOff + ti * 3U + 0U] = static_cast<uint8_t>(a);
+                buf[kIdx1DataOff + ti * 3U + 1U] = static_cast<uint8_t>(b);
+                buf[kIdx1DataOff + ti * 3U + 2U] = static_cast<uint8_t>(c);
+            }
+        }
+        return buf;
+    };
+
+    for (const bool u16 : {false, true}) {
+        std::vector<uint8_t> orig = buildSyntheticDoorBcres(u16);
+        std::vector<uint8_t> rewritten = orig;
+        const Nsmb2DoorIconRewriteResult stats = RewriteNsmb2DoorBcresStickIcon(rewritten);
+        Require(stats.Rewritten,
+                "RewriteNsmb2DoorBcresStickIcon must succeed on both u8 and u16 CGFX door models");
+        Require(rewritten.size() == orig.size(),
+                "In-place CGFX door icon rewrite must preserve exact file size");
+        Require(stats.ReplacedTriangles == 44U && stats.ReplacedVertices == 52U &&
+                    stats.NewTriangles == 40U && stats.NewVertices == 45U,
+                "3D (L) stick cap rewrite must replace 44 tris / 52 verts with 40 active tris / 45 verts");
+        Require(rewritten != orig, "Rewritten CGFX buffer must differ from original D-Pad mesh");
+        // Verify Shape 0 lock verts (0x400..0x400+12*36) and Shape 1 '^' arrow verts stayed untouched!
+        const size_t lockStart = 0x400U;
+        const size_t lockEnd = lockStart + 12U * 36U;
+        const size_t arrowStart = lockEnd + 52U * 36U;
+        const size_t arrowEnd = arrowStart + 10U * 36U;
+        Require(std::memcmp(orig.data() + lockStart, rewritten.data() + lockStart, lockEnd - lockStart) == 0 &&
+                    std::memcmp(orig.data() + arrowStart, rewritten.data() + arrowStart, arrowEnd - arrowStart) == 0,
+                "CGFX door rewrite must leave doorknob/lock and '^' Up arrow geometry 100% bit-identical");
+    }
+
+    // Bad magic / truncated / empty buffers fail closed without modifying bytes.
+    {
+        std::vector<uint8_t> bad(64U, 0x5AU);
+        const std::vector<uint8_t> badOrig = bad;
+        Require(!RewriteNsmb2DoorBcresStickIcon(bad).Rewritten && bad == badOrig,
+                "Non-CGFX buffer must fail closed without mutation");
+        std::vector<uint8_t> empty;
+        Require(!RewriteNsmb2DoorBcresStickIcon(empty).Rewritten, "Empty buffer must fail closed");
+    }
 }
 
 void TestTitleSubPanelZeroBlinkAndBootPrewarm() {
@@ -2600,6 +3011,7 @@ int main() {
     TestUiGuestStateAndRealCodeBinsAllRegions();
     TestGraphicsDefaultsAndMigration();
     TestDynamicAtlasCoinSubTileRules();
+    TestDoorStickIconRewrite();
     TestStarCoinSlotsOverlayAndDecoders();
     TestTitleSubPanelZeroBlinkAndBootPrewarm();
     TestBootRomFsPreload();

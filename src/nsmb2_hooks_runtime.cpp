@@ -2,6 +2,7 @@
 
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_coop_hooks.h"
+#include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
@@ -10,6 +11,8 @@
 
 #if defined(__SWITCH__)
 #include "fast/backends/gfx_deko3d.h"
+#include "sm3dl/renderer/azahar_texture_pack.h"
+#include "sm3dl/renderer/pica_texture_decode.h"
 #include "sm3dl_hang_watchdog.h"
 #include "sm3dl_native_hid_edge_capture.h"
 #include "sm3dl_switch_loading_screen.h"
@@ -40,6 +43,11 @@ std::atomic<bool>& P1ZrHeld() noexcept {
 }
 
 std::atomic<bool>& P1ZlHeld() noexcept {
+    static std::atomic<bool> held{false};
+    return held;
+}
+
+std::atomic<bool>& P1DpadUpHeld() noexcept {
     static std::atomic<bool> held{false};
     return held;
 }
@@ -80,6 +88,10 @@ bool ReadNsmb2P1ZrHeld(void*) noexcept {
 
 bool ReadNsmb2P1ZlHeld(void*) noexcept {
     return P1ZlHeld().load(std::memory_order_acquire);
+}
+
+bool ReadNsmb2P1DpadUpHeld(void*) noexcept {
+    return P1DpadUpHeld().load(std::memory_order_acquire);
 }
 
 bool ReadNsmb2P1CoursePaused(void*) noexcept {
@@ -235,7 +247,7 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
     hidLaCreateControllerSupportArg(&arg);
     arg.hdr.player_count_min = 2;
     arg.hdr.player_count_max = 2;
-    arg.hdr.enable_take_over_connection = 1;
+    arg.hdr.enable_take_over_connection = 0;
     arg.hdr.enable_left_justify = 1;
     arg.hdr.enable_permit_joy_dual = 1;
     arg.hdr.enable_single_mode = 0;
@@ -283,7 +295,7 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
     hidLaCreateControllerSupportArg(&arg);
     arg.hdr.player_count_min = 1;
     arg.hdr.player_count_max = 1;
-    arg.hdr.enable_take_over_connection = 1;
+    arg.hdr.enable_take_over_connection = 0;
     arg.hdr.enable_left_justify = 1;
     arg.hdr.enable_permit_joy_dual = 1;
     arg.hdr.enable_single_mode = 1;
@@ -349,6 +361,31 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
 #endif
 }
 
+void ReadNsmb2P1RightStick(void*, float* outX, float* outY) noexcept {
+    float rx = 0.0F;
+    float ry = 0.0F;
+    if (!HostUiHoldingInput().load(std::memory_order_acquire)) {
+#if defined(__SWITCH__)
+        Sm3dlNativeGame::SwitchNpadStyleKind style = Sm3dlNativeGame::SwitchNpadStyleKind::None;
+        uint64_t buttons = 0U;
+        int32_t lx = 0, ly = 0, rRawX = 0, rRawY = 0;
+        if (ReadSwitchNpadRaw(HidNpadIdType_No1, style, buttons, lx, ly, rRawX, rRawY) &&
+            !Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style)) {
+            rx = std::clamp(static_cast<float>(rRawX) / 32767.0F, -1.0F, 1.0F);
+            ry = std::clamp(static_cast<float>(rRawY) / 32767.0F, -1.0F, 1.0F);
+        } else if (IsSwitchHandheldConnected()) {
+            HidNpadHandheldState st{};
+            if (hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &st, 1U) > 0U) {
+                rx = std::clamp(static_cast<float>(st.analog_stick_r.x) / 32767.0F, -1.0F, 1.0F);
+                ry = std::clamp(static_cast<float>(st.analog_stick_r.y) / 32767.0F, -1.0F, 1.0F);
+            }
+        }
+#endif
+    }
+    if (outX != nullptr) *outX = rx;
+    if (outY != nullptr) *outY = ry;
+}
+
 Nsmb2CoopHooks& CoopHooks() noexcept;
 
 [[nodiscard]] StarboardCtr::CoopPortInput ReadNsmb2Port1Input(void*) noexcept {
@@ -391,8 +428,12 @@ Nsmb2CoopHooks& CoopHooks() noexcept;
 
     const int32_t cpx = std::clamp((static_cast<int32_t>(sticks.LeftX) * 154) / 32767, -154, 154);
     const int32_t cpy = std::clamp((static_cast<int32_t>(sticks.LeftY) * 154) / 32767, -154, 154);
+    const int32_t csx = std::clamp((static_cast<int32_t>(sticks.RightX) * 154) / 32767, -154, 154);
+    const int32_t csy = std::clamp((static_cast<int32_t>(sticks.RightY) * 154) / 32767, -154, 154);
     out.CirclePadX = static_cast<int16_t>(cpx);
     out.CirclePadY = static_cast<int16_t>(cpy);
+    out.CStickX = static_cast<int16_t>(csx);
+    out.CStickY = static_cast<int16_t>(csy);
     out.Sideways = sideways;
     out.GuestButtons = GamepadMaskToCtrHidButtons(gbMask) |
                        StarboardCtr::CoopCirclePadDirections(out.CirclePadX, out.CirclePadY);
@@ -412,6 +453,9 @@ Nsmb2CoopHooks& CoopHooks() noexcept {
         hooks.SetConnectedControllerCountSource(&CountConnectedSwitchControllers, nullptr);
         hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
         hooks.SetP1ZlSource(&ReadNsmb2P1ZlHeld, nullptr);
+        hooks.SetP1DpadUpSource(&ReadNsmb2P1DpadUpHeld, nullptr);
+        hooks.SetP1RightStickSource(&ReadNsmb2P1RightStick, nullptr);
+        hooks.SetSoloCameraEnabled(true);
         hooks.SetP1CoursePausedSource(&ReadNsmb2P1CoursePaused, nullptr);
         hooks.SetWorldMapOverlayPauseSource(&ReadNsmb2WorldMapOverlayPause, nullptr);
         hooks.SetGuestPauseMenuSource(&ReadNsmb2GuestPauseMenuActive, nullptr);
@@ -589,8 +633,11 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const bool guestPauseMenu = !input.Blocked && !input.SettingsMenuOpen && snap.Valid &&
                                 (IsPanelVisible(snap.CommonWindowState) ||
                                  IsPanelVisible(snap.CoursePauseTopState));
+    const bool dpadUpHeld = !input.Blocked && !input.SettingsMenuOpen &&
+                            (input.DpadHeld & StarboardCtr::TitleOverlayButton::Up) != 0U;
     P1ZrHeld().store(zrHeld, std::memory_order_release);
     P1ZlHeld().store(zlHeld, std::memory_order_release);
+    P1DpadUpHeld().store(dpadUpHeld, std::memory_order_release);
     P1CoursePaused().store(coursePaused, std::memory_order_release);
     WorldMapOverlayPause().store(
         NsmbudOverlay().Mode() == Nsmb2OverlayMode::WorldMapPause,
@@ -619,6 +666,7 @@ void Nsmb2OverlayShutdown() noexcept {
     PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
+    P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
@@ -745,6 +793,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
+    P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
@@ -761,6 +810,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
+    P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
@@ -783,6 +833,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     PendingPauseButtonId().store(-1, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
+    P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
@@ -908,21 +959,23 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         return false;
     }
     // One-time safe migration for existing Switch SD cards upgrading from
-    // v1/v2/v3 defaults to v4 MSAA + Edge-Only AA defaults (hardware MSAA +
-    // zero-CAS edge-only silhouette AA edgeaa=1.0 + 3D-only FXAA fallback +
-    // 8x aniso + crisp grade without bloom or depth AO).
-    // Upgrades the exact v3 default post_tune ("look=neutral cas=0.20") while
-    // preserving explicit user customizations (custom post_tune, post-v3 fxaa,
-    // deko3d_aniso, post_grade, post_ao, post_bloom, any post-v2
-    // gl_texture_budget_mb, and any pre-v2 >256 MiB budget) and writes
-    // .nsmb2_v4_msaa_edgeaa so subsequent user changes in Settings are always
-    // respected.
+    // v1/v2/v3/v4 defaults to v5 Zero-Hitch 4K defaults:
+    //   - hd_texture_max_dim = 2048 (fixes 1.6x-2.3x blur on W1-Tower & Toad's House!)
+    //   - deko3d_aniso = 4          (eliminates aniso stall while keeping 4x crispness)
+    //   - deko3d_early_submit = 0   (removes gpu_idle_ms & mid-scene barriers)
+    //   - post_tune = "look=neutral cas=0.0 edgeaa=1.0" + fxaa=1 + post_grade=1
+    // Preserves any explicit custom user tweaks (custom post_tune, post-v3 fxaa,
+    // custom non-8 aniso, custom hd_texture_max_dim / deko3d_early_submit, grade,
+    // and budgets) and writes .nsmb2_v5_zero_hitch_4k so later Settings edits stay!
     const std::string dir(configDir);
-    const std::string markerPath = dir + "/.nsmb2_v4_msaa_edgeaa";
-    struct stat markerSt {};
-    if (stat(markerPath.c_str(), &markerSt) == 0) {
+    const std::string v5MarkerPath = dir + "/.nsmb2_v5_zero_hitch_4k";
+    struct stat v5MarkerSt {};
+    if (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0) {
         return false;
     }
+    const std::string v4MarkerPath = dir + "/.nsmb2_v4_msaa_edgeaa";
+    struct stat v4MarkerSt {};
+    const bool hasV4Marker = (stat(v4MarkerPath.c_str(), &v4MarkerSt) == 0);
     const std::string v2MarkerPath = dir + "/.nsmb2_v2_1080p";
     struct stat v2MarkerSt {};
     const bool hasV2Marker = (stat(v2MarkerPath.c_str(), &v2MarkerSt) == 0);
@@ -958,53 +1011,70 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
     };
 
     std::string cur;
-    const std::string fxaaPath = dir + "/fxaa";
-    if (!readTrimmed(fxaaPath, cur) || cur.empty() || (!hasV3Marker && cur == "0")) {
-        writeAtomic(fxaaPath, "1\n");
-    }
+    if (!hasV4Marker) {
+        const std::string fxaaPath = dir + "/fxaa";
+        if (!readTrimmed(fxaaPath, cur) || cur.empty() || (!hasV3Marker && cur == "0")) {
+            writeAtomic(fxaaPath, "1\n");
+        }
 
-    const std::string postTunePath = dir + "/post_tune";
-    if (!readTrimmed(postTunePath, cur) || cur.empty() || cur == "look=neutral cas=0.20") {
-        writeAtomic(postTunePath, kNsmb2DefaultPostTune);
-    }
+        const std::string postTunePath = dir + "/post_tune";
+        if (!readTrimmed(postTunePath, cur) || cur.empty() || cur == "look=neutral cas=0.20") {
+            writeAtomic(postTunePath, kNsmb2DefaultPostTune);
+        }
 
-    const std::string anisoPath = dir + "/deko3d_aniso";
-    if (!readTrimmed(anisoPath, cur) || cur.empty()) {
-        writeAtomic(anisoPath, "8\n");
-    }
+        const std::string postGradePath = dir + "/post_grade";
+        if (!readTrimmed(postGradePath, cur) || cur.empty()) {
+            writeAtomic(postGradePath, "1\n");
+        }
 
-    const std::string postGradePath = dir + "/post_grade";
-    if (!readTrimmed(postGradePath, cur) || cur.empty()) {
-        writeAtomic(postGradePath, "1\n");
-    }
+        const std::string postAoPath = dir + "/post_ao";
+        if (!readTrimmed(postAoPath, cur) || cur.empty()) {
+            writeAtomic(postAoPath, "0\n");
+        }
 
-    const std::string postAoPath = dir + "/post_ao";
-    if (!readTrimmed(postAoPath, cur) || cur.empty()) {
-        writeAtomic(postAoPath, "0\n");
-    }
+        const std::string postBloomPath = dir + "/post_bloom";
+        if (!readTrimmed(postBloomPath, cur) || cur.empty()) {
+            writeAtomic(postBloomPath, "0\n");
+        }
 
-    const std::string postBloomPath = dir + "/post_bloom";
-    if (!readTrimmed(postBloomPath, cur) || cur.empty()) {
-        writeAtomic(postBloomPath, "0\n");
-    }
-
-    if (!hasV2Marker && !hasV3Marker) {
-        const std::string budgetPath = dir + "/gl_texture_budget_mb";
-        if (readTrimmed(budgetPath, cur)) {
-            uint64_t megabytes = 0U;
-            size_t digits = 0U;
-            while (digits < cur.size() && cur[digits] >= '0' && cur[digits] <= '9' &&
-                   digits < 5U) {
-                megabytes = megabytes * 10U + static_cast<uint64_t>(cur[digits] - '0');
-                ++digits;
-            }
-            if (digits > 0U && digits == cur.size() && megabytes <= 256U) {
-                (void)std::remove(budgetPath.c_str());
+        if (!hasV2Marker && !hasV3Marker) {
+            const std::string budgetPath = dir + "/gl_texture_budget_mb";
+            if (readTrimmed(budgetPath, cur)) {
+                uint64_t megabytes = 0U;
+                size_t digits = 0U;
+                while (digits < cur.size() && cur[digits] >= '0' && cur[digits] <= '9' &&
+                       digits < 5U) {
+                    megabytes = megabytes * 10U + static_cast<uint64_t>(cur[digits] - '0');
+                    ++digits;
+                }
+                if (digits > 0U && digits == cur.size() && megabytes <= 256U) {
+                    (void)std::remove(budgetPath.c_str());
+                }
             }
         }
+
+        writeAtomic(v4MarkerPath, "1\n");
     }
 
-    writeAtomic(markerPath, "1\n");
+    // v4 -> v5 Zero-Hitch + 4K-Reference defaults (upgrade exact old aniso=8 -> 4,
+    // seed hd_texture_max_dim=2048 and deko3d_early_submit=0 without clobbering
+    // explicit user values!).
+    const std::string anisoPath = dir + "/deko3d_aniso";
+    if (!readTrimmed(anisoPath, cur) || cur.empty() || cur == "8") {
+        writeAtomic(anisoPath, "4\n");
+    }
+
+    const std::string hdMaxDimPath = dir + "/hd_texture_max_dim";
+    if (!readTrimmed(hdMaxDimPath, cur) || cur.empty()) {
+        writeAtomic(hdMaxDimPath, "2048\n");
+    }
+
+    const std::string earlySubmitPath = dir + "/deko3d_early_submit";
+    if (!readTrimmed(earlySubmitPath, cur) || cur.empty()) {
+        writeAtomic(earlySubmitPath, "0\n");
+    }
+
+    writeAtomic(v5MarkerPath, "1\n");
     return true;
 }
 
@@ -1017,28 +1087,53 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
 #endif
 }
 
+#if defined(__SWITCH__)
+uint64_t ComputeNsmb2SwitchCtpkLegacyHash(uint16_t width, uint16_t height,
+                                          uint8_t format,
+                                          std::span<const uint8_t> rawBlocks,
+                                          void*) noexcept {
+    std::vector<uint8_t> rgba;
+    if (!Sm3dl::Renderer::DecodePicaTextureRgba8(format, width, height, rawBlocks, rgba, nullptr)) {
+        return 0ULL;
+    }
+    Sm3dl::Renderer::AzaharTextureRequest req{};
+    req.Width = width;
+    req.Height = height;
+    req.NativeFormat = format;
+    req.NativeBytes = rawBlocks;
+    req.NativeRgba8 = rgba;
+    return Sm3dl::Renderer::ComputeAzaharTextureHash(req, /*useNewHash=*/false);
+}
+#endif
+
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
     const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(
         reader, outFiles, QueryNsmb2SyncBootPreloadBudgetBytes());
-    const auto rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
+    const uint32_t doorIconsApplied = ApplyNsmb2DoorStickIconOverrides(reader, outFiles);
 #if defined(__SWITCH__)
+    const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+        reader, &ComputeNsmb2SwitchCtpkLegacyHash, nullptr, outFiles);
     if (!rules.empty()) {
         Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
     }
+#else
+    const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+        reader, nullptr, nullptr, outFiles);
 #endif
     std::fprintf(
         stderr,
         "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) sync_budget=%llu (%.0f MiB) "
-        "skipped_budget=%zu failed=%zu\n",
+        "skipped_budget=%zu failed=%zu door_icons=%u\n",
         preloadStats.FilesLoaded,
         static_cast<unsigned long long>(preloadStats.BytesLoaded),
         static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
         static_cast<unsigned long long>(preloadStats.BudgetBytes),
         static_cast<double>(preloadStats.BudgetBytes) / (1024.0 * 1024.0),
         preloadStats.FilesSkippedBudget,
-        preloadStats.FilesFailedRead);
+        preloadStats.FilesFailedRead,
+        doorIconsApplied);
     std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
 }
 

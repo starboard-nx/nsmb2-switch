@@ -174,6 +174,7 @@ class Nsmb2CoopHooks {
         uint64_t TitleSoloPickerConfirms = 0U;
         uint64_t TitleSoloPickerCancellations = 0U;
         uint64_t WorldMapCoopToggles = 0U;
+        uint64_t WorldMapSceneReloads = 0U;
         uint64_t PlayerCollisionsSuppressed = 0U;
         uint64_t DynamicCameraFrames = 0U;
         uint64_t MenuDiagonalSticksFiltered = 0U;
@@ -190,6 +191,8 @@ class Nsmb2CoopHooks {
     using Port1SourceFn = StarboardCtr::CoopPortInput (*)(void* context) noexcept;
     using P1ZrSourceFn = bool (*)(void* context) noexcept;
     using P1ZlSourceFn = bool (*)(void* context) noexcept;
+    using P1DpadUpSourceFn = bool (*)(void* context) noexcept;
+    using P1RightStickSourceFn = void (*)(void* context, float* outX, float* outY) noexcept;
     using P1CoursePausedSourceFn = bool (*)(void* context) noexcept;
     using WorldMapOverlayPauseSourceFn = bool (*)(void* context) noexcept;
     using GuestPauseMenuSourceFn = bool (*)(void* context) noexcept;
@@ -206,6 +209,15 @@ class Nsmb2CoopHooks {
 
     [[nodiscard]] static bool DefaultP1ZlSource(void* /*context*/) noexcept {
         return false;
+    }
+
+    [[nodiscard]] static bool DefaultP1DpadUpSource(void* /*context*/) noexcept {
+        return false;
+    }
+
+    static void DefaultP1RightStickSource(void* /*context*/, float* outX, float* outY) noexcept {
+        if (outX != nullptr) *outX = 0.0F;
+        if (outY != nullptr) *outY = 0.0F;
     }
 
     [[nodiscard]] static bool DefaultP1CoursePausedSource(void* /*context*/) noexcept {
@@ -253,6 +265,7 @@ class Nsmb2CoopHooks {
             mSettingsEnabled.store(false, std::memory_order_release);
             mWorldMapCoopDisabledPending.store(true, std::memory_order_release);
         }
+        mPendingWorldMapReload.store(true, std::memory_order_release);
         ++mStats.WorldMapCoopToggles;
         mStats.Enabled = EffectiveEnabled();
     }
@@ -281,11 +294,8 @@ class Nsmb2CoopHooks {
         WorldMapCoopToggleResult out{};
         const bool currentlyCoop = DesiredCoopActive(guestNetCoopActive);
         if (!currentlyCoop) {
-            bool paired = HasTwoControllersLinked();
-            if (!paired) {
-                out.LaunchedApplet = true;
-                paired = runCoopApplet();
-            }
+            out.LaunchedApplet = true;
+            const bool paired = runCoopApplet();
             if (paired) {
                 SetWorldMapCoopEnabled(true);
                 out.CoopActiveAfter = true;
@@ -320,6 +330,7 @@ class Nsmb2CoopHooks {
 
     void NotifyTitleModeSelectVisible() noexcept {
         mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+        mPendingWorldMapReload.store(false, std::memory_order_release);
         if (mTitleCoopSelected.exchange(false, std::memory_order_acq_rel) ||
             mWorldMapCoopSelected.exchange(false, std::memory_order_acq_rel)) {
             mStats.Enabled = EffectiveEnabled();
@@ -340,6 +351,14 @@ class Nsmb2CoopHooks {
 
     [[nodiscard]] bool DynamicCameraEnabled() const noexcept {
         return mDynamicCameraEnabled.load(std::memory_order_acquire);
+    }
+
+    void SetSoloCameraEnabled(bool enabled) noexcept {
+        mSoloCameraEnabled.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool SoloCameraEnabled() const noexcept {
+        return mSoloCameraEnabled.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool Enabled() const noexcept { return EffectiveEnabled(); }
@@ -408,6 +427,16 @@ class Nsmb2CoopHooks {
         mP1ZlContext = context;
     }
 
+    void SetP1DpadUpSource(P1DpadUpSourceFn fn, void* context) noexcept {
+        mP1DpadUpSource = (fn != nullptr) ? fn : &DefaultP1DpadUpSource;
+        mP1DpadUpContext = context;
+    }
+
+    void SetP1RightStickSource(P1RightStickSourceFn fn, void* context) noexcept {
+        mP1RightStickSource = (fn != nullptr) ? fn : &DefaultP1RightStickSource;
+        mP1RightStickContext = context;
+    }
+
     void SetP1CoursePausedSource(P1CoursePausedSourceFn fn, void* context) noexcept {
         mP1CoursePausedSource = (fn != nullptr) ? fn : &DefaultP1CoursePausedSource;
         mP1CoursePausedContext = context;
@@ -441,7 +470,7 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
-               mStats.RootTaskPatched || mStats.CoursePausePatched ||
+               SoloCameraEnabled() || mStats.RootTaskPatched || mStats.CoursePausePatched ||
                mStats.CourseSceneExecPatched || mStats.PlayerObjExecPatched ||
                mGuestCoopActive || !PlayerCollisionEnabled() ||
                mStats.PlayerCollisionHookPatched;
@@ -525,9 +554,13 @@ class Nsmb2CoopHooks {
         mP2ChordLatched = false;
         mPrevP1ZrHeld = false;
         mPrevP1ZlBit = 0U;
+        mPrevP1DpadUpHeld = false;
+        mPrevP2DpadUpHeld = false;
+        mPrevP2SidewaysReserveHeld = false;
         mTitleCoopSelected.store(false, std::memory_order_release);
         mWorldMapCoopSelected.store(false, std::memory_order_release);
         mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+        mPendingWorldMapReload.store(false, std::memory_order_release);
         mPairingState.store(PairingState::Idle, std::memory_order_release);
         mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
@@ -632,7 +665,10 @@ class Nsmb2CoopHooks {
             mStats.WipeMgrPatched = (wipeState == starboard::coop::SlotState::Patched);
         }
 
-        if (EffectiveEnabled() || mGuestCoopActive) {
+        const bool wantCoopHooks = EffectiveEnabled() || mGuestCoopActive;
+        const bool wantCameraHooks = wantCoopHooks || SoloCameraEnabled();
+
+        if (wantCoopHooks) {
             if (mStats.WipeMgrPatched) {
                 if (!mStats.RootTaskPatched) {
                     const auto s1 = starboard::coop::ApplySlotPatch(memory, rootSpec);
@@ -645,6 +681,18 @@ class Nsmb2CoopHooks {
                 const auto cpState = starboard::coop::ApplySlotPatch(memory, coursePauseSpec);
                 mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
             }
+        } else {
+            if (!mPackChain.Active() && mStats.RootTaskPatched) {
+                const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
+                mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
+            }
+            if (!mCoursePauseChain.Active() && mStats.CoursePausePatched) {
+                const auto cpState = starboard::coop::RevertSlotPatch(memory, coursePauseSpec);
+                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
+            }
+        }
+
+        if (wantCameraHooks) {
             if (!mStats.CourseSceneExecPatched) {
                 const auto csState = starboard::coop::ApplySlotPatch(memory, courseExecSpec);
                 mStats.CourseSceneExecPatched = (csState == starboard::coop::SlotState::Patched);
@@ -663,14 +711,6 @@ class Nsmb2CoopHooks {
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
             mStats.PeakCameraZoom = 1.0F;
-            if (!mPackChain.Active() && mStats.RootTaskPatched) {
-                const auto s1 = starboard::coop::RevertSlotPatch(memory, rootSpec);
-                mStats.RootTaskPatched = (s1 == starboard::coop::SlotState::Patched);
-            }
-            if (!mCoursePauseChain.Active() && mStats.CoursePausePatched) {
-                const auto cpState = starboard::coop::RevertSlotPatch(memory, coursePauseSpec);
-                mStats.CoursePausePatched = (cpState == starboard::coop::SlotState::Patched);
-            }
             if (mStats.CourseSceneExecPatched) {
                 const auto csState = starboard::coop::RevertSlotPatch(memory, courseExecSpec);
                 mStats.CourseSceneExecPatched = (csState == starboard::coop::SlotState::Patched);
@@ -938,10 +978,21 @@ class Nsmb2CoopHooks {
             mStats.LastNetState == nsmb2_coop::kNetStateCoopActive &&
             static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
                 nsmb2_coop::Nsmb2SceneId::Course;
+        bool inCourse = inCoopCourse;
+        if (!inCourse && SoloCameraEnabled()) {
+            uint16_t rawSceneId = mStats.LastSceneId;
+            if (mem.Read16(
+                    kAddr.SceneMgrStateAddr + nsmb2_coop::Nsmb2CoopOffsets::kSceneMgrCurrentId,
+                    &rawSceneId)) {
+                mStats.LastSceneId = rawSceneId;
+            }
+            inCourse = (static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
+                        nsmb2_coop::Nsmb2SceneId::Course);
+        }
 
         nsmb2_coop::Nsmb2DynamicCameraInput camIn{};
         if (!nsmb2_coop::Nsmb2DynamicCoopCamera::ReadGuestCameraInput(
-                mem, kAddr, inCoopCourse, DynamicCameraEnabled(), &camIn)) {
+                mem, kAddr, inCoopCourse, DynamicCameraEnabled(), &camIn, inCourse)) {
             mDynamicCamera.Reset();
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
@@ -949,6 +1000,23 @@ class Nsmb2CoopHooks {
                 nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
             return origPc;
         }
+
+        // Feed P1 & P2 Right-Stick peek (larger deflection wins in 2P Co-op).
+        float peekX = 0.0F;
+        float peekY = 0.0F;
+        if (mP1RightStickSource != nullptr) {
+            mP1RightStickSource(mP1RightStickContext, &peekX, &peekY);
+        }
+        if (inCoopCourse && mLastPort1.Joined && mLastPort1.Connected) {
+            const float p2Rx = static_cast<float>(mLastPort1.CStickX) / 154.0F;
+            const float p2Ry = static_cast<float>(mLastPort1.CStickY) / 154.0F;
+            if ((p2Rx * p2Rx + p2Ry * p2Ry) > (peekX * peekX + peekY * peekY)) {
+                peekX = p2Rx;
+                peekY = p2Ry;
+            }
+        }
+        camIn.PeekStickX = peekX;
+        camIn.PeekStickY = peekY;
 
         const auto camOut = mDynamicCamera.Step(camIn);
         mStats.DynamicCameraActive = camOut.Active;
@@ -1067,138 +1135,14 @@ class Nsmb2CoopHooks {
         }
     }
 
+    // Independent 2P Reserve Items (NSMBUD-style dual top-center HUD medallions):
+    // Vanilla NSMB2 natively tracks P1 ([ScCourse+0xDF], [GameInfo+0x93]) and
+    // P2 ([ScCourse+0xE0], [GameInfo+0x94]) independently; leave both slots
+    // unmirrored during Course & World Map so Mario and Luigi each hold and
+    // deploy their own Reserve Item (CarryOverReserveItemToP1 still preserves
+    // P2's item when exiting Co-op -> Solo if P1's slot is empty).
     template <typename Memory>
-    void SyncCoopReserveItems(Memory& mem, nsmb2_coop::Nsmb2SceneId scene) noexcept {
-        using Off = nsmb2_coop::Nsmb2CoopOffsets;
-        const auto& kAddr = mBuild->Addresses;
-        if (scene == nsmb2_coop::Nsmb2SceneId::Course) {
-            mLastMapReserveP1 = 0xFFU;
-            mLastMapReserveP2 = 0xFFU;
-            uint32_t scCourse = 0U;
-            uint8_t p1 = Off::kReserveItemNone;
-            uint8_t p2 = Off::kReserveItemNone;
-            if (!ReadGuestPtr(mem, kAddr.ScCoursePtr, &scCourse) ||
-                !mem.Read8(scCourse + Off::kScCourseReserveP1, &p1) ||
-                !mem.Read8(scCourse + Off::kScCourseReserveP2, &p2)) {
-                return;
-            }
-            if (mLastCourseReserveP1 == 0xFFU || mLastCourseReserveP2 == 0xFFU) {
-                if (p1 != p2) {
-                    const uint8_t shared = (p1 < Off::kReserveItemNone) ? p1 : p2;
-                    const bool p1Updated = (p1 != shared);
-                    (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
-                    (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
-                    (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
-                    (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
-                    if (p1Updated) {
-                        RefreshStockIconHud(mem, shared);
-                    }
-                    p1 = shared;
-                    p2 = shared;
-                    ++mStats.ReserveItemsSynced;
-                }
-                mLastCourseReserveP1 = p1;
-                mLastCourseReserveP2 = p2;
-                return;
-            }
-            const bool p1Changed = (p1 != mLastCourseReserveP1);
-            const bool p2Changed = (p2 != mLastCourseReserveP2);
-            if (p1Changed && !p2Changed) {
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, p1);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, p1);
-                p2 = p1;
-                ++mStats.ReserveItemsSynced;
-            } else if (p2Changed && !p1Changed) {
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, p2);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, p2);
-                RefreshStockIconHud(mem, p2);
-                p1 = p2;
-                ++mStats.ReserveItemsSynced;
-            } else if (p1Changed && p2Changed && p1 != p2) {
-                const uint8_t shared =
-                    (p1 >= Off::kReserveItemNone || p2 >= Off::kReserveItemNone)
-                        ? Off::kReserveItemNone
-                        : p2;
-                const bool p1Updated = (p1 != shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
-                if (p1Updated) {
-                    RefreshStockIconHud(mem, shared);
-                }
-                p1 = shared;
-                p2 = shared;
-                ++mStats.ReserveItemsSynced;
-            } else if (p1 != p2) {
-                const uint8_t shared = (p1 < Off::kReserveItemNone) ? p1 : p2;
-                const bool p1Updated = (p1 != shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP1, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveP2, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP1, shared);
-                (void)mem.Write8(scCourse + Off::kScCourseReserveMirrorP2, shared);
-                if (p1Updated) {
-                    RefreshStockIconHud(mem, shared);
-                }
-                p1 = shared;
-                p2 = shared;
-                ++mStats.ReserveItemsSynced;
-            }
-            mLastCourseReserveP1 = p1;
-            mLastCourseReserveP2 = p2;
-            return;
-        }
-
-        if (scene == nsmb2_coop::Nsmb2SceneId::CourseSelect) {
-            mLastCourseReserveP1 = 0xFFU;
-            mLastCourseReserveP2 = 0xFFU;
-            uint32_t gameInfo = 0U;
-            uint8_t p1 = Off::kReserveItemNone;
-            uint8_t p2 = Off::kReserveItemNone;
-            if (!ReadGuestPtr(mem, kAddr.GameInfoPtr, &gameInfo) ||
-                !mem.Read8(gameInfo + Off::kGameInfoReserveP1, &p1) ||
-                !mem.Read8(gameInfo + Off::kGameInfoReserveP2, &p2)) {
-                return;
-            }
-            if (mLastMapReserveP1 == 0xFFU || mLastMapReserveP2 == 0xFFU) {
-                if (p1 != p2) {
-                    if (p1 >= Off::kReserveItemNone && p2 < Off::kReserveItemNone) {
-                        (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, p2);
-                        p1 = p2;
-                    } else {
-                        (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, p1);
-                        p2 = p1;
-                    }
-                    ++mStats.ReserveItemsSynced;
-                }
-                mLastMapReserveP1 = p1;
-                mLastMapReserveP2 = p2;
-                return;
-            }
-            const bool p1Changed = (p1 != mLastMapReserveP1);
-            const bool p2Changed = (p2 != mLastMapReserveP2);
-            if (p1Changed && !p2Changed) {
-                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, p1);
-                p2 = p1;
-                ++mStats.ReserveItemsSynced;
-            } else if (p2Changed && !p1Changed) {
-                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, p2);
-                p1 = p2;
-                ++mStats.ReserveItemsSynced;
-            } else if (p1 != p2) {
-                const uint8_t shared =
-                    (p1 >= Off::kReserveItemNone && p2 < Off::kReserveItemNone) ? p2 : p1;
-                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP1, shared);
-                (void)mem.Write8(gameInfo + Off::kGameInfoReserveP2, shared);
-                p1 = shared;
-                p2 = shared;
-                ++mStats.ReserveItemsSynced;
-            }
-            mLastMapReserveP1 = p1;
-            mLastMapReserveP2 = p2;
-            return;
-        }
-
+    void SyncCoopReserveItems(Memory& /*mem*/, nsmb2_coop::Nsmb2SceneId /*scene*/) noexcept {
         mLastCourseReserveP1 = 0xFFU;
         mLastCourseReserveP2 = 0xFFU;
         mLastMapReserveP1 = 0xFFU;
@@ -1711,6 +1655,28 @@ class Nsmb2CoopHooks {
         return true;
     }
 
+    // Triggers NSMB2's native SceneMgr::reloadCurrentScene (EUR 0x00483B38..0x00483B58)
+    // for ScCourseSelect (18) so live 1P <-> 2P World Map switching spawns/despawns
+    // Luigi and rebuilds the 1P/2P World Map HUD cleanly on the spot.
+    template <typename Memory>
+    void TriggerCourseSelectReload(Memory& mem) noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        if (kAddr.SceneMgrStateAddr < Off::kSceneMgrTriggerDelta) {
+            return;
+        }
+        const uint32_t triggerAddr = kAddr.SceneMgrStateAddr - Off::kSceneMgrTriggerDelta;
+        if (!mBuild->IsDataAddress(triggerAddr, 2U) ||
+            !mBuild->IsDataAddress(kAddr.SceneMgrStateAddr + Off::kSceneMgrParam, 4U)) {
+            return;
+        }
+        const uint16_t courseSelectId = static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect);
+        (void)mem.Write16(kAddr.SceneMgrStateAddr + Off::kSceneMgrNextId, courseSelectId);
+        (void)mem.Write32(kAddr.SceneMgrStateAddr + Off::kSceneMgrParam, 0U);
+        (void)mem.Write16(triggerAddr, courseSelectId);
+        ++mStats.WorldMapSceneReloads;
+    }
+
     // Hook 1: RootTask::calc pre-hook (fires once at start of each main loop frame).
     template <typename Memory>
     uint32_t OnMainLoopPre(Memory& mem) noexcept {
@@ -1734,6 +1700,9 @@ class Nsmb2CoopHooks {
         (void)mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId);
         const auto sceneId = static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId);
         mStats.LastSceneId = rawSceneId;
+        if (sceneId != nsmb2_coop::Nsmb2SceneId::CourseSelect) {
+            mPendingWorldMapReload.store(false, std::memory_order_release);
+        }
 
         uint32_t currentState = 0U;
         if (!mem.Read32(netMgr + Off::kNetMgrState, &currentState)) {
@@ -1755,6 +1724,7 @@ class Nsmb2CoopHooks {
         // Fast-path passthrough when completely solo and not requesting co-op.
         if (currentState == nsmb2_coop::kNetStateSolo && !wantCoopActive) {
             mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
+            mPendingWorldMapReload.store(false, std::memory_order_release);
             mGuestCoopActive = false;
             mStats.LastNetState = currentState;
             mDynamicCamera.Reset();
@@ -1816,6 +1786,12 @@ class Nsmb2CoopHooks {
             mStats.DynamicCameraActive = false;
             mStats.LastCameraZoom = 1.0F;
             mStats.PeakCameraZoom = 1.0F;
+            if (!wantCoopActive &&
+                sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect &&
+                courseSelectIdle &&
+                mPendingWorldMapReload.exchange(false, std::memory_order_acq_rel)) {
+                TriggerCourseSelectReload(mem);
+            }
             return kAddr.RootTaskCalcOrigPc;
         }
 
@@ -1834,6 +1810,13 @@ class Nsmb2CoopHooks {
         mGuestCoopActive = true;
         mStats.LastNetState = nextState;
         mPendingMidFrameSync = (nextState == nsmb2_coop::kNetStateCoopActive);
+        if (wantCoopActive &&
+            nextState == nsmb2_coop::kNetStateCoopActive &&
+            sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect &&
+            courseSelectIdle &&
+            mPendingWorldMapReload.exchange(false, std::memory_order_acq_rel)) {
+            TriggerCourseSelectReload(mem);
+        }
 
         // Snapshot PlayerMgr telemetry when in-course for live verification logs.
         uint32_t playerMgr = 0U;
@@ -1886,19 +1869,36 @@ class Nsmb2CoopHooks {
         //   - In ScCourse (active gameplay, NOT paused):
         //       * ZL -> kSeadBtnDown (Ground Pound in mid-air / Crouch on ground)
         //       * L / R / ZR -> native NSMB2 Spin / Mid-Air Twirl (never regular ground jump!)
-        //       * Minus (-) -> Drop Reserve Item (handled cleanly in Nsmb2NsmbudOverlay)
+        //       * D-Pad Up -> Drop Reserve Item (stripped from guest D-pad so L-Stick Up
+        //         enters doors/vines/up-pipes cleanly without D-Pad Up triggering doors!)
         //   - On World Map (CourseSelect):
         //       * ZL -> kSeadBtnL (World Prev), ZR -> kSeadBtnR (World Next)
+        //   - Also restores saved Solo StageCamera state before StageCamera::execute()
+        //     for R-Stick peek and 16:9 narrow-room centering.
         if (!mPendingMidFrameSync) {
+            mCameraAppliedThisFrame = false;
+            if (mDynamicCamera.HasSavedNativeState()) {
+                mDynamicCamera.RestoreSavedNativeStageCamera(mem, kAddr.StageCameraPtr);
+            }
             uint16_t rawSceneId = 0U;
             if (mem.Read16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId, &rawSceneId)) {
+                mStats.LastSceneId = rawSceneId;
                 const auto scene = static_cast<nsmb2_coop::Nsmb2SceneId>(rawSceneId);
                 FilterMenuDiagonalStick(mem, scene);
                 const bool onCourse = (scene == nsmb2_coop::Nsmb2SceneId::Course);
                 const bool onWorldMap = (scene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
+                if (!onCourse) {
+                    if (mStats.DynamicCameraActive || mDynamicCamera.HasSavedNativeState()) {
+                        mDynamicCamera.Reset();
+                        mStats.DynamicCameraActive = false;
+                        mStats.LastCameraZoom = 1.0F;
+                        mStats.PeakCameraZoom = 1.0F;
+                    }
+                }
                 if (onCourse || onWorldMap) {
+                    const bool courseUnpaused = onCourse && !IsCoursePaused();
                     const uint32_t zlTargetBit =
-                        (onCourse && !IsCoursePaused())
+                        courseUnpaused
                             ? nsmb2_coop::kSeadBtnDown
                             : (onWorldMap ? nsmb2_coop::kSeadBtnL : 0U);
                     const bool zrHeldNow =
@@ -1906,25 +1906,40 @@ class Nsmb2CoopHooks {
                     const bool zlHeldNow =
                         (zlTargetBit != 0U) && (mP1ZlSource != nullptr) &&
                         mP1ZlSource(mP1ZlContext);
+                    const bool dpadUpHeldNow =
+                        courseUnpaused && (mP1DpadUpSource != nullptr) &&
+                        mP1DpadUpSource(mP1DpadUpContext);
                     // Skip all 5 SyncedPadP1 guest RAM reads on idle 1P frames
-                    // when neither ZR nor ZL is pressed or releasing!
-                    if (zrHeldNow || mPrevP1ZrHeld || zlHeldNow || mPrevP1ZlBit != 0U) {
+                    // when none of ZR, ZL, or unpaused D-Pad Up is active/releasing!
+                    if (zrHeldNow || mPrevP1ZrHeld || zlHeldNow || mPrevP1ZlBit != 0U ||
+                        dpadUpHeldNow || mPrevP1DpadUpHeld) {
                         nsmb2_coop::Nsmb2SyncedPad p1Pad{};
                         if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
                             bool modified = MirrorP1ZrIntoPad(p1Pad, true);
                             modified = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || modified;
+                            if (courseUnpaused &&
+                                ((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) &
+                                 nsmb2_coop::kSeadBtnUp) != 0U) {
+                                p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
+                                p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
+                                p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
+                                modified = true;
+                            }
                             if (modified) {
                                 WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
                             }
                         }
                     }
+                    mPrevP1DpadUpHeld = dpadUpHeldNow;
                 } else {
                     mPrevP1ZrHeld = false;
                     mPrevP1ZlBit = 0U;
+                    mPrevP1DpadUpHeld = false;
                 }
             } else {
                 mPrevP1ZrHeld = false;
                 mPrevP1ZlBit = 0U;
+                mPrevP1DpadUpHeld = false;
             }
             return kAddr.WipeMgrCalcOrigPc;
         }
@@ -1956,8 +1971,8 @@ class Nsmb2CoopHooks {
             (onWorldMap && guestPauseMenu && !worldMapOverlayPause);
 
         // 2. Inspect P1 SyncedPad[0] for live ZL (Ground Pound/Crouch or World Prev),
-        //    ZR (Spin/World Next), and L+R Bubble chord (P1 Reserve Item is mapped
-        //    to Minus (-) in Nsmb2NsmbudOverlay).
+        //    ZR (Spin/World Next), D-Pad Up (Reserve Item; stripped from guest pad so
+        //    only L-Stick Up enters doors/vines/up-pipes), and L+R Bubble chord.
         bool p1Bubble = false;
         bool p1Reserve = false;
         nsmb2_coop::Nsmb2SyncedPad p1Pad{};
@@ -1974,7 +1989,22 @@ class Nsmb2CoopHooks {
             mPrevP1ZrHeld = false;
             mPrevP1ZlBit = 0U;
         }
+        const bool p1DpadUpRaw =
+            ((mP1DpadUpSource != nullptr) && mP1DpadUpSource(mP1DpadUpContext)) ||
+            (haveP1Pad && ((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadBtnUp) != 0U);
         if (haveP1Pad && inCourse && !coursePaused) {
+            if (p1DpadUpRaw && !mPrevP1DpadUpHeld) {
+                p1Reserve = true;
+                ++mStats.P1ReserveItems;
+            }
+            // Strip ONLY physical 3DS D-Pad Up (0x00010000); preserve kSeadStickUp
+            // (0x00100000) and StickY so L-Stick Up enters doors/vines/up-pipes natively!
+            if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) & nsmb2_coop::kSeadBtnUp) != 0U) {
+                p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
+                p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
+                p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
+                p1PadDirty = true;
+            }
             if (nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
                                                   nsmb2_coop::kSeadBubbleChord)) {
                 p1Bubble = true;
@@ -1990,25 +2020,34 @@ class Nsmb2CoopHooks {
         } else {
             mP1ChordLatched = false;
         }
+        mPrevP1DpadUpHeld = inCourse ? p1DpadUpRaw : false;
 
         // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1]:
         //    - P2 ZL (HID bit 14) -> D-Pad Down (Ground Pound / Crouch) in-course
         //      (stripping kHidKeyZl so ZL never triggers kSeadBtnL!).
         //    - P2 ZR (HID bit 15) -> R (Spin / Twirl).
-        //    - P2 Minus / Select (upright) or sideways stick-click -> Reserve Item drop.
+        //    - P2 D-Pad Up (upright) or sideways stick-click -> Reserve Item drop
+        //      (stripping ONLY kHidKeyDpadUp during unpaused courses so P2 L-Stick Up
+        //      enters doors/vines/up-pipes natively while D-Pad Up never enters doors!).
         //    - P2 + (Start; or +/- on sideways Joy-Con) -> Pause on Course & World Map.
         //    - During native guest pause/confirm menus, pass P2 D-pad/Stick/A/B live
         //      into SyncedPad[0] so P2 can fully navigate/confirm/cancel!
+        constexpr uint32_t kHidKeyDpadUp = 1U << 6U;
         constexpr uint32_t kHidKeyDpadDown = 1U << 7U;
         constexpr uint32_t kHidKeyZl = 1U << 14U;
         constexpr uint32_t kHidKeyZr = 1U << 15U;
         constexpr uint32_t kHidKeyR = 1U << 8U;
         uint32_t p2RawHid = mLastPort1.GuestButtons | mLastPort1.TapLatchedButtons;
+        const bool p2RawDpadUp = (p2RawHid & kHidKeyDpadUp) != 0U;
         const bool p2ZlHeld = (p2RawHid & kHidKeyZl) != 0U;
         if (inCourse) {
             p2RawHid &= ~kHidKeyZl;
             if (p2ZlHeld && !coursePaused) {
                 p2RawHid |= kHidKeyDpadDown;
+            }
+            if (!coursePaused) {
+                // Strip ONLY physical D-Pad Up (bit 6); keep CirclePadY & bit 30 intact!
+                p2RawHid &= ~kHidKeyDpadUp;
             }
         }
         if ((p2RawHid & kHidKeyZr) != 0U) {
@@ -2039,22 +2078,26 @@ class Nsmb2CoopHooks {
                     } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
                         mP2ChordLatched = false;
                     }
-                    // Rising edge of Minus (Select) on upright controllers drops P2's
-                    // Reserve Item cleanly (sideways single Joy-Con uses stick click via
-                    // ReserveItemTriggered so sideways Minus stays dedicated to Pause).
-                    const bool p2SelectReserve =
-                        !mLastPort1.Sideways &&
-                        ((mP2State.Pad.Trig & nsmb2_coop::kSeadBtnSelect) != 0U);
-                    if (p2SelectReserve ||
-                        (mLastPort1.Sideways && mLastPort1.ReserveItemTriggered)) {
+                    // Rising edge of D-Pad Up on upright controllers OR stick-click on
+                    // sideways single Joy-Con drops P2's independent Reserve Item cleanly.
+                    const bool p2DpadReserve =
+                        !mLastPort1.Sideways && p2RawDpadUp && !mPrevP2DpadUpHeld;
+                    const bool p2SidewaysReserve =
+                        mLastPort1.Sideways && mLastPort1.ReserveItemTriggered &&
+                        !mPrevP2SidewaysReserveHeld;
+                    if (p2DpadReserve || p2SidewaysReserve) {
                         p2Reserve = true;
                         ++mStats.P2ReserveItems;
                     }
                 } else {
                     mP2ChordLatched = false;
                 }
+                mPrevP2DpadUpHeld = p2RawDpadUp;
+                mPrevP2SidewaysReserveHeld = mLastPort1.ReserveItemTriggered;
             } else {
                 mP2ChordLatched = false;
+                mPrevP2DpadUpHeld = false;
+                mPrevP2SidewaysReserveHeld = false;
                 // Mid-course P2 leave or temporary controller disconnect: PlayerMgr +0x50
                 // (mActiveMask) bit 1 is 1 while Luigi is alive & unbubbled and cleared by
                 // PlayerObject::onEnterBubble (0x002724DC), so pulsing P2 Bubble while bit 1
@@ -2066,6 +2109,8 @@ class Nsmb2CoopHooks {
             }
         } else {
             mP2ChordLatched = false;
+            mPrevP2DpadUpHeld = false;
+            mPrevP2SidewaysReserveHeld = false;
         }
 
         // Allow P2 to open/close Pause on both Courses and the World Map
@@ -2293,9 +2338,11 @@ class Nsmb2CoopHooks {
     std::atomic<bool> mSettingsEnabled{false};
     std::atomic<bool> mPlayerCollisionEnabled{true}; // Default: Vanilla (1)
     std::atomic<bool> mDynamicCameraEnabled{true};   // Default: Dynamic (1)
+    std::atomic<bool> mSoloCameraEnabled{false};     // Enabled by runtime for Solo peek/centering
     std::atomic<bool> mTitleCoopSelected{false};
     std::atomic<bool> mWorldMapCoopSelected{false};
     std::atomic<bool> mWorldMapCoopDisabledPending{false};
+    std::atomic<bool> mPendingWorldMapReload{false};
     std::atomic<PairingState> mPairingState{PairingState::Idle};
     std::atomic<PairingState> mSoloPairingState{PairingState::Idle};
     const nsmb2_coop::Nsmb2CoopBuild* mBuild = nullptr;
@@ -2324,12 +2371,19 @@ class Nsmb2CoopHooks {
     bool mP2ChordLatched = false;
     bool mPrevP1ZrHeld = false;
     uint32_t mPrevP1ZlBit = 0U;
+    bool mPrevP1DpadUpHeld = false;
+    bool mPrevP2DpadUpHeld = false;
+    bool mPrevP2SidewaysReserveHeld = false;
     Port1SourceFn mPort1Source = &DefaultPort1Source;
     void* mPort1Context = nullptr;
     P1ZrSourceFn mP1ZrSource = &DefaultP1ZrSource;
     void* mP1ZrContext = nullptr;
     P1ZlSourceFn mP1ZlSource = &DefaultP1ZlSource;
     void* mP1ZlContext = nullptr;
+    P1DpadUpSourceFn mP1DpadUpSource = &DefaultP1DpadUpSource;
+    void* mP1DpadUpContext = nullptr;
+    P1RightStickSourceFn mP1RightStickSource = &DefaultP1RightStickSource;
+    void* mP1RightStickContext = nullptr;
     P1CoursePausedSourceFn mP1CoursePausedSource = &DefaultP1CoursePausedSource;
     void* mP1CoursePausedContext = nullptr;
     WorldMapOverlayPauseSourceFn mWorldMapOverlayPauseSource =

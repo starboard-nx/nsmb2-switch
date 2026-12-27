@@ -123,6 +123,9 @@ struct Nsmb2UiAddressTable {
 
     // GameInfo::sInstance (+0x93 = P1 Reserve Item, +0x94 = P2 Reserve Item; 9 = None).
     uint32_t GameInfoInstance = 0U;
+
+    // PlayerMgr::sInstance (+0x40 + idx*4 = PlayerObject*, verified across all 10 builds).
+    uint32_t PlayerMgrInstance = 0U;
 };
 
 // Verified across EUR (CTR-P-ABEP), USA (CTR-P-ABEE), and JPN (CTR-P-ABEJ) code.bin
@@ -156,6 +159,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005E6048U, // CoursePauseActor::sInstance (+0x40 = PauseTop_00*)
     0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*)
     0x005E6130U, // GameInfo::sInstance (+0x93 P1 Reserve Item, +0x94 P2 Reserve Item)
+    0x005EA4C0U, // PlayerMgr::sInstance (+0x40 + idx*4 = PlayerObject*)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsUsaV0 = kNsmb2UiAddrsEurV0;
@@ -192,6 +196,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsKorV0{
     0x005E6048U, // CoursePauseActor::sInstance (+0x00 vs EUR)
     0x005E47D8U, // MapPauseMgr::sInstance (+0x00 vs EUR)
     0x005E6130U, // GameInfo::sInstance (+0x00 vs EUR)
+    0x005EA500U, // PlayerMgr::sInstance (+0x40 vs EUR)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsTwnV0 = kNsmb2UiAddrsKorV0;
@@ -233,6 +238,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsGoldEdition{
     0x005E7048U, // CoursePauseActor::sInstance (+0x1000 vs EUR Std)
     0x005E57D8U, // MapPauseMgr::sInstance (+0x1000 vs EUR Std)
     0x005E7158U, // GameInfo::sInstance (+0x1028 vs EUR Std)
+    0x005EB530U, // PlayerMgr::sInstance (+0x1070 vs EUR Std)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurSpecial = kNsmb2UiAddrsGoldEdition;
@@ -282,7 +288,7 @@ static_assert([]() constexpr {
         if (a == nullptr || !a->Supported) {
             return false;
         }
-        const std::array<uint32_t, 21U> dataPtrs{{
+        const std::array<uint32_t, 22U> dataPtrs{{
             a->SceneMgrStateAddr, a->StateIdNull, a->TitleModeSelectInstance,
             a->PlayerSelectInstance, a->MarioSelectInstance, a->FileSelectInstance,
             a->OptionInstance, a->CommonWindowAInstance, a->CourseSelectInstance,
@@ -290,6 +296,7 @@ static_assert([]() constexpr {
             a->GameDataInstance, a->SaveMgrInstance, a->SaveBufferPtr,
             a->OpeningDemoMgrInstance, a->WipeMgrTopInstance, a->WipeMgrBottomInstance,
             a->CoursePauseMgrInstance, a->MapPauseMgrInstance, a->GameInfoInstance,
+            a->PlayerMgrInstance,
         }};
         for (const uint32_t ptr : dataPtrs) {
             if (!build.IsDataAddress(ptr)) {
@@ -492,7 +499,63 @@ inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42880000U; // +68.0F (
 inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;
 inline constexpr uint32_t kGameInfoReserveP2Off = 0x94U;
 inline constexpr uint8_t kReserveItemNone = 9U;
+
+// Toad's House flag on AreaTask::sInstance (CoursePauseMgrInstance, verified EUR 0x00351778).
+inline constexpr uint32_t kAreaTaskToadHouseFlagOff = 0x4DU;
+
+// PlayerMgr + PlayerObject P-Meter / P-Wing offsets (verified EUR PlayScenePMeterTop_00 0x0037C980):
+//   PlayerObject* p = [PlayerMgr + 0x40 + idx*4] (idx 0 = P1 Mario, idx 1 = P2 Luigi)
+//   powerup  = uint8_t  [p + 0x11F1] (visible iff 4 = Super Leaf or 7 = White Tanooki)
+//   charge   = uint16_t [p + 0x4884] (max 126 for Super Leaf, 42 for White Tanooki)
+//   flyTimer = uint16_t [p + 0x488C] (max 240 while flying)
+inline constexpr uint32_t kPlayerMgrPlayersOff = 0x40U;
+inline constexpr uint32_t kPlayerPowerupOff = 0x11F1U;
+inline constexpr uint32_t kPlayerPMeterChargeOff = 0x4884U;
+inline constexpr uint32_t kPlayerPFlyTimerOff = 0x488CU;
+inline constexpr uint8_t kPlayerPowerupSuperLeaf = 4U;
+inline constexpr uint8_t kPlayerPowerupWhiteTanooki = 7U;
+inline constexpr uint16_t kPMeterMaxChargeLeaf = 126U;
+inline constexpr uint16_t kPMeterMaxChargeTanooki = 42U;
+inline constexpr uint16_t kPMeterMaxFlyTimer = 240U;
 } // namespace Nsmb2UiOffsets
+
+struct Nsmb2PMeterState {
+    bool Visible = false;
+    bool Flashing = false;
+    bool Flying = false;
+    uint8_t LitBars = 0U; // 0..7 (0..6 chevrons; 7 = full P-Wing lit)
+};
+
+// Exact Nintendo PlayScenePMeterTop_00 calculation (verified EUR 0x0037C980..0x0037CAA8).
+[[nodiscard]] constexpr Nsmb2PMeterState ComputeNsmb2PMeterState(
+    uint8_t powerup, uint16_t charge, uint16_t flyTimer) noexcept {
+    Nsmb2PMeterState st{};
+    if (powerup != Nsmb2UiOffsets::kPlayerPowerupSuperLeaf &&
+        powerup != Nsmb2UiOffsets::kPlayerPowerupWhiteTanooki) {
+        return st;
+    }
+    st.Visible = true;
+    const uint32_t maxCharge = (powerup == Nsmb2UiOffsets::kPlayerPowerupWhiteTanooki)
+        ? static_cast<uint32_t>(Nsmb2UiOffsets::kPMeterMaxChargeTanooki)
+        : static_cast<uint32_t>(Nsmb2UiOffsets::kPMeterMaxChargeLeaf);
+    if (flyTimer > 0U) {
+        st.Flying = true;
+        st.Flashing = true;
+        const uint32_t bars = (static_cast<uint32_t>(flyTimer) * 7U) /
+                              static_cast<uint32_t>(Nsmb2UiOffsets::kPMeterMaxFlyTimer);
+        st.LitBars = static_cast<uint8_t>(bars > 7U ? 7U : bars);
+    } else if (static_cast<uint32_t>(charge) >= maxCharge) {
+        st.Flashing = true;
+        st.Flying = false;
+        st.LitBars = 7U;
+    } else {
+        st.Flashing = false;
+        st.Flying = false;
+        const uint32_t bars = (static_cast<uint32_t>(charge) * 7U) / maxCharge;
+        st.LitBars = static_cast<uint8_t>(bars > 6U ? 6U : bars);
+    }
+    return st;
+}
 
 struct Nsmb2SaveSlotSummary {
     bool Exists = false;
@@ -581,10 +644,15 @@ struct Nsmb2UiGuestSnapshot {
     // Live dNetGameMgr::mState == 50 (2P Co-op active in guest RAM).
     bool NetCoopActive = false;
 
-    // Live Reserve Item state from GameInfo (+0x93 P1, +0x94 P2; 9 = None).
+    // Live Reserve Item state from ScCourse (+0xDF/+0xE0) / GameInfo (+0x93/+0x94; 9 = None).
     bool ReserveItemValid = false;
     uint8_t ReserveItemP1 = Nsmb2UiOffsets::kReserveItemNone;
     uint8_t ReserveItemP2 = Nsmb2UiOffsets::kReserveItemNone;
+
+    // Live Toad's House state ([AreaTask + 0x4D] != 0) and per-player P-Meter / P-Wing state.
+    bool IsToadHouse = false;
+    bool PMeterValid = false;
+    std::array<Nsmb2PMeterState, 2U> PMeters{};
 };
 
 namespace ui_detail {
@@ -1203,10 +1271,47 @@ template <typename Memory>
         uint32_t pauseMgrPtr = 0U;
         uint32_t pauseTopPtr = 0U;
         if (memory.Read32(pauseMgrAddr, &pauseMgrPtr) &&
-            ui_detail::IsValidGuestPtr(pauseMgrPtr) &&
-            memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
-            ui_detail::IsValidGuestPtr(pauseTopPtr)) {
-            snap.CoursePauseTopState = ui_detail::ReadPanelLifecycle(memory, pauseTopPtr, addrs);
+            ui_detail::IsValidGuestPtr(pauseMgrPtr)) {
+            if (snap.Scene == Nsmb2SceneId::Course) {
+                uint8_t toadFlag = 0U;
+                if (memory.Read8(pauseMgrPtr + Nsmb2UiOffsets::kAreaTaskToadHouseFlagOff, &toadFlag)) {
+                    snap.IsToadHouse = (toadFlag != 0U);
+                }
+            }
+            if (memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
+                ui_detail::IsValidGuestPtr(pauseTopPtr)) {
+                snap.CoursePauseTopState = ui_detail::ReadPanelLifecycle(memory, pauseTopPtr, addrs);
+            }
+        }
+    }
+
+    // Live per-player P-Meter / P-Wing state during active courses (P1 Mario & P2 Luigi).
+    if (snap.Scene == Nsmb2SceneId::Course && addrs.PlayerMgrInstance != 0U) {
+        uint32_t playerMgrPtr = 0U;
+        if (memory.Read32(addrs.PlayerMgrInstance, &playerMgrPtr) &&
+            ui_detail::IsValidGuestPtr(playerMgrPtr)) {
+            const uint32_t playerCount = netCoopActive ? 2U : 1U;
+            bool anyPlayerRead = false;
+            for (uint32_t idx = 0U; idx < playerCount; ++idx) {
+                uint32_t playerPtr = 0U;
+                uint8_t powerup = 0U;
+                if (!memory.Read32(playerMgrPtr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + idx * 4U,
+                                   &playerPtr) ||
+                    !ui_detail::IsValidGuestPtr(playerPtr) ||
+                    !memory.Read8(playerPtr + Nsmb2UiOffsets::kPlayerPowerupOff, &powerup)) {
+                    continue;
+                }
+                anyPlayerRead = true;
+                if (powerup == Nsmb2UiOffsets::kPlayerPowerupSuperLeaf ||
+                    powerup == Nsmb2UiOffsets::kPlayerPowerupWhiteTanooki) {
+                    uint16_t charge = 0U;
+                    uint16_t flyTimer = 0U;
+                    (void)memory.Read16(playerPtr + Nsmb2UiOffsets::kPlayerPMeterChargeOff, &charge);
+                    (void)memory.Read16(playerPtr + Nsmb2UiOffsets::kPlayerPFlyTimerOff, &flyTimer);
+                    snap.PMeters[idx] = ComputeNsmb2PMeterState(powerup, charge, flyTimer);
+                }
+            }
+            snap.PMeterValid = anyPlayerRead;
         }
     }
 

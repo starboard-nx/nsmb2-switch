@@ -81,8 +81,8 @@ inline constexpr std::array<std::string_view, 14U> kNsmb2NsmbudButtonMapLabels =
     "ZL (Ground Pound / Crouch)",
     "ZR (Spin / World Next)",
     "Start (+ Pause)",
-    "Select (- Reserve Item / Map)",
-    "D-Pad Up",
+    "Select (- Full Map)",
+    "D-Pad Up (Reserve Item)",
     "D-Pad Down",
     "D-Pad Left",
     "D-Pad Right",
@@ -98,6 +98,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.SingleScreen = false;
     p.WidescreenUpperScreen = true;
     p.WidenDepthTestedOrthoDraws = true;
+    // Skip redundant 3DS right-eye stereo draws at the PICA filter stage
+    // (eliminates -6.0 to -7.5 ms World Map, Title, Pause, and Iris Wipe spikes).
+    p.FilterSkipsRightEye = true;
     p.BottomScreenPictureInPicture = true;
     p.BottomScreenCornerTopRight = false;
     p.FpsCounterTopLeft = false;
@@ -123,7 +126,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Keep Switch shoulders 1:1 by label (SetSwitchCrossedShoulders(false)) so
     // physical L/R map to 3DS L/R (Spin Jump, World Prev/Next, 2P L+R Bubble),
     // physical ZL maps cleanly to Ground Pound / Crouch (in-course kSeadBtnDown)
-    // and World Prev (World Map kSeadBtnL), Minus (-) drops the Reserve Item,
+    // and World Prev (World Map kSeadBtnL), Minus (-) toggles the World Map
+    // (D-Pad Up drops the Reserve Item independently for P1 & P2),
     // and physical ZR maps cleanly to 3DS ZR (mirrored 1:1 to kSeadBtnR in
     // Nsmb2CoopHooks::OnMidFramePre for both 1P and 2P Spin Jump & World Next).
     p.ZlZrAsShoulders = false;
@@ -198,10 +202,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddUpperHudRegion(r);
     }
 
-    // Region 2: In-Course bottom-left P-Meter (PlayScenePMeterTop_00),
-    // placed cleanly to the right of the Bottom-Left Reserve Item medallion
-    // (Reserve right edge X=49.0u -> P-Meter X=[58.0..136.1], Y=[196.6..217.1],
-    // zero overlap with Reserve Item or Bottom-Left FPS pill at 720p & 1080p).
+    // Region 2: Suppress native bottom-left P-Meter (PlayScenePMeterTop_00) so
+    // Nsmb2NsmbudOverlay renders crisp 1P & 2P P-Meters / P-Wings directly below
+    // the top-center Reserve Item medallions with zero duplicates.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 4.0F;
@@ -210,12 +213,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcBottom = 250.0F;
         r.MaxDrawWidth = 136.0F;
         r.MaxDrawHeight = 38.0F;
-        r.AnchorX = 8.0F;
-        r.AnchorY = 238.0F;
-        r.TargetX = 58.0F;
-        r.TargetY = 212.0F;
-        r.Scale = 0.64F;
-        r.WideSide = -1.0F;
+        r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
         r.SuppressDuringWideOverlay = false;
@@ -306,6 +304,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 6: Title / TotalCoin / Coin Rush Result bottom-right Total Coins ribbon.
+    // Compact 0.55x scale (~24% smaller than old 0.72x), flush-docked to the
+    // bottom-right corner (400, 240) since the metallic ribbon has an open right edge.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 218.0F;
@@ -320,7 +320,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 240.0F;
         r.TargetX = 400.0F;
         r.TargetY = 240.0F;
-        r.Scale = 0.72F;
+        r.Scale = 0.55F;
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
         r.SuppressDuringWideOverlay = false;
@@ -429,6 +429,21 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         worldMapProbe.RequiredTextureWidth = 32U;
         worldMapProbe.RequiredTextureHeight = 32U;
         p.AddUpperDrawProbe(worldMapProbe);
+    }
+    // UpperDrawProbe 2: In-Course Timer (PlaySceneTop1P_00 T_TimerSuuji_00).
+    // When absent (such as inside Toad's House), LowerHudRegions 0 & 1 snap
+    // Score flush to the top-right edge (X = 388) via AlignXWhenUpperProbeMask!
+    {
+        CtrTitleProfile::UpperDrawProbe timerProbe{};
+        timerProbe.SrcLeft = 320.0F;
+        timerProbe.SrcTop = 2.0F;
+        timerProbe.SrcRight = 400.0F;
+        timerProbe.SrcBottom = 36.0F;
+        timerProbe.MinDrawWidth = 10.0F;
+        timerProbe.MaxDrawWidth = 80.0F;
+        timerProbe.MinDrawHeight = 14.0F;
+        timerProbe.MaxDrawHeight = 34.0F;
+        p.AddUpperDrawProbe(timerProbe);
     }
     // Region 10: Suppress stranded Course Coins whenever LowerHudPresent == false
     // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,
@@ -581,7 +596,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.LowerHudSuppressOnLowerDimOverlay = true;
 
     // Region 0: 1P In-Course Score digits (PlaySceneInfoMeter_00 T_ScoreNumber_00
-    // [31..165, 169..197]) -> Top-Right left of Timer + 1P HUD presence anchor.
+    // [31..165, 169..197]) -> Top-Right left of Timer (or flush top-right at
+    // X=304..388 when Timer probe bit 2 is absent, e.g. Toad's House) + 1P anchor.
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 26.0F;
@@ -597,6 +613,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorToMeasuredLeft = true;
         r.TargetX = 245.0F;
         r.TargetY = 7.0F;
+        r.AlignXWhenUpperProbeMask = (1U << 2U);
+        r.AbsentTargetX = 304.0F;
         r.Scale = 0.66F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = false;
@@ -607,7 +625,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 1: 2P In-Course Score digits (PlaySceneInfoMeter_2P_00 T_ScoreNumber_00
     // [98..222, 171.2..194.8], MinRight=176 distinguishes 2P cleanly from 1P) ->
-    // Top-Right left of Timer + 2P HUD presence anchor.
+    // Top-Right left of Timer (or flush top-right at X=308..388 when Timer is absent).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 92.0F;
@@ -624,6 +642,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorToMeasuredLeft = true;
         r.TargetX = 245.0F;
         r.TargetY = 7.0F;
+        r.AlignXWhenUpperProbeMask = (1U << 2U);
+        r.AbsentTargetX = 308.0F;
         r.Scale = 0.66F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = false;
@@ -661,70 +681,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Region 3: 1P / Coin Rush Reserve Item SPRITE ONLY (StockIcon_00 P_Item_00 &
-    // P_ItemS_00, 72x72 with 64x64 item texture; excludes rough 116x116 W_Item_00
-    // and 111x111 W_SelectItemS_00!). Centered dead-on inside our silky-smooth
-    // Bottom-Left SDF medallion at (32.0, 202.0) above the FPS pill (SM3DL parity).
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 204.0F;
-        r.SrcTop = 104.0F;
-        r.SrcRight = 294.0F;
-        r.SrcBottom = 210.0F;
-        r.MinDrawWidth = 56.0F;
-        r.MaxDrawWidth = 84.0F;
-        r.MinDrawHeight = 56.0F;
-        r.MaxDrawHeight = 84.0F;
-        r.RequiredTextureWidth = 64U;
-        r.RequiredTextureHeight = 64U;
-        r.AnchorX = 247.1F;
-        r.AnchorY = 145.5F;
-        r.TargetX = 32.0F;
-        r.TargetY = 202.0F;
-        r.Scale = 0.34F;
-        r.WideSide = -1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = (1U << 0U);
-        p.AddLowerHudRegion(r);
-    }
-
-    // Region 4: 2P Reserve Item SPRITE ONLY (StockIcon_00 at 0.70x -> 50.4x50.4
-    // with 64x64 item texture; excludes 81.2x81.2 W_Item_00 and 77.7x77.7 shadow!).
-    // Scale 0.486 (= 0.34 / 0.70) matches 1P Reserve Item size pixel-identically
-    // inside the Bottom-Left SDF medallion at (32.0, 202.0).
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 242.0F;
-        r.SrcTop = 112.0F;
-        r.SrcRight = 310.0F;
-        r.SrcBottom = 180.0F;
-        r.MinDrawWidth = 38.0F;
-        r.MaxDrawWidth = 62.0F;
-        r.MinDrawHeight = 38.0F;
-        r.MaxDrawHeight = 62.0F;
-        r.RequiredTextureWidth = 64U;
-        r.RequiredTextureHeight = 64U;
-        r.AnchorX = 275.4F;
-        r.AnchorY = 143.6F;
-        r.TargetX = 32.0F;
-        r.TargetY = 202.0F;
-        r.Scale = 0.486F;
-        r.WideSide = -1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = (1U << 1U);
-        p.AddLowerHudRegion(r);
-    }
-
-    // Regions 5, 6, 7: 1P 3 Star/Moon Coins -> BIGGER (Scale 0.56 -> 22.4u = 101px
+    // Regions 3, 4, 5: 1P 3 Star/Moon Coins -> BIGGER (Scale 0.56 -> 22.4u = 101px
     // at 1080p) and TIGHTER (23.6u center-to-center = 1.2u snug gap!) directly
-    // beneath Lives in Top-Left Row 2! (2P Star Coins render at identical slots in
-    // DrawCourseHud using NSMB2's native km_StarCoin40_00.bclim.)
+    // beneath Lives in Top-Left Row 2! (2P Star Coins & top-center 1P/2P Reserve
+    // Item medallions + P-Meters render natively in Nsmb2NsmbudOverlay::DrawCourseHud.)
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 18.0F;
@@ -1175,10 +1135,12 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160U> kNsmb2Bo
 static_assert(ValidateNsmb2BootPrewarmTextures(),
               "kNsmb2BootPrewarmTextures must be valid, unique, blocking-first (<=64), and <=160 total");
 
-inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 6U> kNsmb2DefaultConfigFiles{{
+inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 8U> kNsmb2DefaultConfigFiles{{
     {"post_tune", kNsmb2DefaultPostTune},
     {"fxaa", "1\n"},
-    {"deko3d_aniso", "8\n"},
+    {"deko3d_aniso", "4\n"},
+    {"hd_texture_max_dim", "2048\n"},
+    {"deko3d_early_submit", "0\n"},
     {"post_grade", "1\n"},
     {"post_ao", "0\n"},
     {"post_bloom", "0\n"},
@@ -1268,6 +1230,7 @@ inline void RegisterTitleHooks() noexcept {
     // while activating zero-CAS Edge-Only Silhouette AA (edgeaa=1.0,
     // subpix=0.0) and crisp 1x post-resolve HUD.
     h.DefaultDeko3dMsaa = 2U;
+    h.InitialDockedDrsScale = 3.0F;
     h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;
     h.DefaultTriggersAsShoulders = false;
     h.ButtonMapActionLabels = kNsmb2NsmbudButtonMapLabels;

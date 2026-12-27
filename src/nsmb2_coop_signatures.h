@@ -104,6 +104,7 @@ inline constexpr uint32_t kSeadBtnStart       = 0x00000800U;
 inline constexpr uint32_t kSeadBtnSelect      = 0x00001000U;
 inline constexpr uint32_t kSeadBtnL           = 0x00002000U;
 inline constexpr uint32_t kSeadBtnR           = 0x00004000U;
+inline constexpr uint32_t kSeadBtnUp          = 0x00010000U;
 inline constexpr uint32_t kSeadBtnDown        = 0x00020000U;
 inline constexpr uint32_t kSeadBubbleChord    = kSeadBtnL | kSeadBtnR;
 // sead::Controller left-stick cardinal direction bits (distinct from D-pad 0x000F0000).
@@ -184,10 +185,14 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kCtrlStickXOff        = 0x011CU; // float
     static constexpr uint32_t kCtrlStickYOff        = 0x0120U; // float
 
-    // SceneMgr (static struct at SceneMgrStateAddr)
-    static constexpr uint32_t kSceneMgrNextId    = 0x08U; // uint16_t
-    static constexpr uint32_t kSceneMgrCurrentId = 0x0AU; // uint16_t
-    static constexpr uint32_t kSceneMgrPrevId    = 0x0CU; // uint16_t
+    // SceneMgr (static struct at SceneMgrStateAddr; SceneMgr::reloadCurrentScene
+    // verified EUR 0x00483B38..0x00483B58 writes nextId @+0x08, param=0 @+0x14,
+    // and sNextSceneTrigger @(SceneMgrStateAddr - 0xC0)).
+    static constexpr uint32_t kSceneMgrNextId       = 0x08U; // uint16_t
+    static constexpr uint32_t kSceneMgrCurrentId    = 0x0AU; // uint16_t
+    static constexpr uint32_t kSceneMgrPrevId       = 0x0CU; // uint16_t
+    static constexpr uint32_t kSceneMgrParam        = 0x14U; // uint32_t
+    static constexpr uint32_t kSceneMgrTriggerDelta = 0xC0U; // SceneMgrStateAddr - 0xC0 (uint16_t)
 
     // ScCourse (*[ScCoursePtr])
     static constexpr uint32_t kScCourseGameMode        = 0x5CU;  // uint8_t (0=Main, 1=CoinRush)
@@ -2376,7 +2381,10 @@ static_assert([]() constexpr {
         }
         if (!StarboardCtr::CodeSegmentMap::IsAddressInRange(
                 a.CameraSharedFlagAddr, b.Segments.DataAddress, b.Segments.DataSize, 1U, 1U) ||
-            a.CourseSceneExecVtableSlot + 0x0CU != kb.CourseSceneDrawVtableSlot) {
+            a.CourseSceneExecVtableSlot + 0x0CU != kb.CourseSceneDrawVtableSlot ||
+            a.SceneMgrStateAddr < Nsmb2CoopOffsets::kSceneMgrTriggerDelta ||
+            !b.IsDataAddress(a.SceneMgrStateAddr - Nsmb2CoopOffsets::kSceneMgrTriggerDelta, 2U) ||
+            !b.IsDataAddress(a.SceneMgrStateAddr + Nsmb2CoopOffsets::kSceneMgrParam, 4U)) {
             return false;
         }
         const std::array<uint32_t, 10U> bssAddrs{{
