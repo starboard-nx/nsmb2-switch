@@ -378,7 +378,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddUpperHudRegion(r);
     }
 
-    // Region 9: Title screen Copyright centered cleanly along bottom edge.
+    // Region 9: Title screen Copyright centered cleanly with comfortable bottom breathing room.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 2.0F;
@@ -392,7 +392,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 70.0F;
         r.AnchorY = 240.0F;
         r.TargetX = 200.0F;
-        r.TargetY = 237.0F;
+        r.TargetY = 235.8F;
         r.Scale = 0.56F;
         r.WideSide = 0.0F;
         r.SuppressDuringWideOverlay = true;
@@ -1150,7 +1150,7 @@ inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 8U> kNsmb2Defa
     {"fxaa", "1\n"},
     {"deko3d_aniso", "8\n"},
     {"hd_texture_max_dim", "2048\n"},
-    {"deko3d_early_submit", "0\n"},
+    {"deko3d_early_submit", "64\n"},
     {"post_grade", "1\n"},
     {"post_ao", "0\n"},
     {"post_bloom", "0\n"},
@@ -1238,9 +1238,9 @@ inline void RegisterTitleHooks() noexcept {
     // Enable Tegra X1 GM20B hardware 2x MSAA (docked & handheld) on primary
     // top-screen 3D render targets for guaranteed locked 60.0 FPS everywhere on
     // real Switch hardware (4x/8x MSAA remain 1-click selectable in Settings ->
-    // Display -> Graphics). Automatically skips full FXAA blur on MSAA targets
-    // while activating zero-CAS Edge-Only Silhouette AA (edgeaa=1.0,
-    // subpix=0.0) and crisp 1x post-resolve HUD.
+    // Display -> Graphics). With msaa_edgeaa=0, cas=0.0, casfar=0.0, post_ao=0,
+    // and post_bloom=0, fused 2x MSAA runs the 9-GPR scanout_resolve_grade_msaa
+    // fast path while preserving Maxwell Z24S8 CBC compression and HW ZCULL.
     h.DefaultDeko3dMsaa = 2U;
     h.InitialDockedDrsScale = 3.0F;
     h.DefaultConfigFiles = kNsmb2DefaultConfigFiles;

@@ -3,15 +3,21 @@
 // In-memory RomFS layout patcher for New Super Mario Bros. 2's File Select
 // (Layout/FileSelect.arc -> FileSelect_00.bclyt).
 //
-// In vanilla 3DS FileSelect_00.bclyt, each save-file card's lives digits pane
-// (T_MarioNumber_00..04, 38u MarioFont inside a 94x38 txt1 box) is authored at
-// scale=(0.50, 0.50) and trans=(109, -5), rendering noticeably shorter (~20 px
-// at 720p) than the adjacent WORLD name (~29 px) and Mario head icon (~31 px).
-// Scaling T_MarioNumber_00..04 cleanly to scale=(0.56, 0.60) and centering at
-// trans=(113.5, -2.5) keeps digits noticeably larger than vanilla while staying
-// strictly inside each file slot box's P_ButtonR right boundary (299.8 < 304.5)
-// with generous top/bottom/right padding, zero clipping, zero overlap, zero
-// copyrighted bytes in git, and 100% compatibility across all 10 worldwide ROMs.
+// 1. Lives digits (T_MarioNumber_00..04): in vanilla 3DS FileSelect_00.bclyt,
+//    each save-file card's lives digits pane (38u MarioFont inside a 94x38 txt1
+//    box) is authored at scale=(0.50, 0.50) and trans=(109, -5), rendering
+//    noticeably shorter (~20 px at 720p) than WORLD name (~29 px) and Mario
+//    head icon (~31 px). Scaling to scale=(0.56, 0.60) and trans=(113.5, -2.5)
+//    keeps digits comfortably inside P_ButtonR (299.8 < 304.5).
+// 2. Header bar contrast ("Choose a file.", Copy/Delete prompts): vanilla
+//    P_BasePattern_01 starts with a bright grey top gradient [110, 110, 110]
+//    behind T_Message_00/01's silver-grey bottom color [180, 180, 180], yielding
+//    soft contrast compared to the darker footer bar behind Copy/Delete.
+//    Deepening P_BasePattern_01's top vertex colors to sleek dark slate
+//    [62, 70, 80], brightening T_Message_00/01's bottom color to [242, 242, 242],
+//    and reinforcing T_MessageS_00's drop-shadow alpha (128 -> 208) delivers
+//    crisp high-contrast legibility across all 10 worldwide ROMs and languages
+//    with zero copyrighted bytes in git.
 
 #include "starboard_title_hooks.h"
 
@@ -70,6 +76,20 @@ inline void WriteLeF32(std::span<uint8_t> buf, size_t off, float v) noexcept {
            name == "T_MarioNumber_04";
 }
 
+[[nodiscard]] inline bool MatchRgba4(std::span<const uint8_t> buf, size_t off,
+                                     uint8_t r, uint8_t g, uint8_t b, uint8_t a) noexcept {
+    return buf[off + 0U] == r && buf[off + 1U] == g &&
+           buf[off + 2U] == b && buf[off + 3U] == a;
+}
+
+inline void WriteRgba4(std::span<uint8_t> buf, size_t off,
+                       uint8_t r, uint8_t g, uint8_t b, uint8_t a) noexcept {
+    buf[off + 0U] = r;
+    buf[off + 1U] = g;
+    buf[off + 2U] = b;
+    buf[off + 3U] = a;
+}
+
 [[nodiscard]] inline uint32_t PatchFileSelectBclytInPlace(std::span<uint8_t> clyt) noexcept {
     // CLYT header: magic "CLYT" (4), BOM 0xFEFF (2), headerSize (2), ver (4),
     // fileSize (4), sectionCount (2), pad (2) -> first section at headerSize (0x14).
@@ -122,6 +142,43 @@ inline void WriteLeF32(std::span<uint8_t> buf, size_t off, float v) noexcept {
                     WriteLeF32(clyt, pos + 0x28U, kTargetTransY);
                     WriteLeF32(clyt, pos + 0x3CU, kTargetScaleX);
                     WriteLeF32(clyt, pos + 0x40U, kTargetScaleY);
+                    ++patched;
+                }
+            } else if ((paneName == "T_Message_00" || paneName == "T_Message_01") &&
+                       secSize >= 0x64U) {
+                const float pw = ReadLeF32(clyt, pos + 0x44U);
+                const float ph = ReadLeF32(clyt, pos + 0x48U);
+                if (NearF(pw, 300.0F, 2.0F) && NearF(ph, 25.0F, 2.0F) &&
+                    MatchRgba4(clyt, pos + 0x5CU, 255U, 255U, 255U, 255U) &&
+                    MatchRgba4(clyt, pos + 0x60U, 180U, 180U, 180U, 255U)) {
+                    WriteRgba4(clyt, pos + 0x60U, 242U, 242U, 242U, 255U);
+                    ++patched;
+                }
+            } else if (paneName == "T_MessageS_00" && secSize >= 0x64U) {
+                const float pw = ReadLeF32(clyt, pos + 0x44U);
+                const float ph = ReadLeF32(clyt, pos + 0x48U);
+                if (NearF(pw, 300.0F, 2.0F) && NearF(ph, 25.0F, 2.0F) &&
+                    clyt[pos + 0x0AU] == 128U) {
+                    clyt[pos + 0x0AU] = 208U;
+                    ++patched;
+                }
+            }
+        } else if (clyt[pos + 0U] == 'p' && clyt[pos + 1U] == 'i' &&
+                   clyt[pos + 2U] == 'c' && clyt[pos + 3U] == '1' &&
+                   secSize >= 0x5CU) {
+            char nameBuf[17]{};
+            std::memcpy(nameBuf, clyt.data() + pos + 0x0CU, 16U);
+            const std::string_view paneName(nameBuf);
+            if (paneName == "P_BasePattern_01") {
+                const float pw = ReadLeF32(clyt, pos + 0x44U);
+                const float ph = ReadLeF32(clyt, pos + 0x48U);
+                if (NearF(pw, 320.0F, 2.0F) && NearF(ph, 34.0F, 2.0F) &&
+                    MatchRgba4(clyt, pos + 0x4CU, 110U, 110U, 110U, 255U) &&
+                    MatchRgba4(clyt, pos + 0x50U, 110U, 110U, 110U, 255U) &&
+                    MatchRgba4(clyt, pos + 0x54U, 13U, 23U, 32U, 255U) &&
+                    MatchRgba4(clyt, pos + 0x58U, 13U, 23U, 32U, 255U)) {
+                    WriteRgba4(clyt, pos + 0x4CU, 62U, 70U, 80U, 255U);
+                    WriteRgba4(clyt, pos + 0x50U, 62U, 70U, 80U, 255U);
                     ++patched;
                 }
             }

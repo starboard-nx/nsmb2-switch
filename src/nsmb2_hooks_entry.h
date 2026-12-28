@@ -102,23 +102,23 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] StarboardCtr::TitleNativeOverlayProvider MakeNsmb2NativeOverlayProvider() noexcept;
 [[nodiscard]] StarboardCtr::CutsceneSkipProvider MakeNsmb2CutsceneSkipProvider() noexcept;
 
-// Neutral zero-CAS + Chroma-Aware Edge-Only Silhouette AA (edgeaa=1.0,
-// subpix=0.0) paired with Tegra X1 hardware 2x MSAA (docked & handheld via
-// DefaultDeko3dMsaa = 2 for guaranteed locked 60.0 FPS everywhere on real
-// Tegra X1; 4x/8x MSAA remain 1-click selectable in Settings, and MSAA
-// automatically skips full FXAA while keeping fxaa=1 clean subpix=0.40 as a
-// fallback if MSAA is disabled) + 8x anisotropy delivers razor-clean
-// silhouettes without CAS edge ringing, 2D HUD blur, or tile blur, while
-// preserving the authentic NSMB2 palette (no bloom haze, no depth AO).
-inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 edgeaa=0.0\n";
+// Wave 13G 4K-matched neutral grade paired with Tegra X1 hardware 2x MSAA
+// (docked & handheld via DefaultDeko3dMsaa = 2) + 8x anisotropy + ScaleForce:
+//   - look=neutral ev=-0.04 gamma=1.05 sat=0.02 vib=0.18: closes the slightly
+//     lifted shadows and bright World Map highlights seen vs 4K reference while
+//     preserving Nintendo's clean Mario palette (no bloom haze, no depth AO).
+//   - cas=0.0 casfar=0.0 (with msaa_edgeaa=0, post_bloom=0, post_ao=0, lr=0):
+//     keeps NSMB2 on the 9-GPR scanout_resolve_grade_msaa_fsh.glsl fast path
+//     and keeps Maxwell Z24S8 CBC depth compression + HW ZCULL active so
+//     handheld runs effortlessly at 307 MHz and docked holds locked 1080p60.
+inline constexpr std::string_view kNsmb2DefaultPostTune =
+    "look=neutral ev=-0.04 gamma=1.05 sat=0.02 vib=0.18 cas=0.0 casfar=0.0\n";
 
-// One-time safe migration of Switch SD graphics defaults (.nsmb2_v4_msaa_edgeaa):
-// upgrades v3 default post_tune ("look=neutral cas=0.20") to zero-CAS edge-only
-// silhouette AA ("look=neutral cas=0.0 edgeaa=1.0"), upgrades pre-v3 default
-// fxaa=0 to edge-gated 3D-only fallback fxaa=1, seeds missing deko3d_aniso (8)
-// / post_grade (1) / post_ao (0) / post_bloom (0) while preserving explicit
-// user edits, and on pre-v2 SD cards removes stale gl_texture_budget_mb <= 256
-// MiB caps so HD texture packs inherit Starboard's full residency budget.
+// One-time safe migration of Switch SD graphics defaults (.nsmb2_v7_wave13_4k_grade):
+// upgrades untouched v1..v6 stock post_tune, deko3d_aniso (4->8), and
+// deko3d_early_submit (0/1->64 for Wave 13B-3 GPFIFO cold-burst safety) while
+// preserving all explicit user customizations, and on pre-v2 SD cards removes
+// stale gl_texture_budget_mb <= 256 MiB caps so HD packs use full residency.
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 

@@ -981,21 +981,26 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         return false;
     }
     // One-time safe migration for existing Switch SD cards upgrading from
-    // v1..v5 defaults to v6 Wave 11 Crisp 2x MSAA defaults:
-    //   - post_tune = "look=neutral cas=0.0 edgeaa=0.0" (sharp mortar/bricks + 9-GPR 307 MHz resolve)
-    //   - deko3d_aniso = 8                              (crisp 8x handheld/docked AF)
-    //   - hd_texture_max_dim = 2048, deko3d_early_submit = 0, fxaa = 1, post_grade = 1
-    // Preserves any explicit custom user overrides and writes .nsmb2_v6_wave11_crisp
+    // v1..v6 defaults to v7 Wave 13G 4K-matched grade + GPFIFO safety defaults:
+    //   - post_tune = "look=neutral ev=-0.04 gamma=1.05 sat=0.02 vib=0.18 cas=0.0 casfar=0.0"
+    //                 (4K-matched contrast/saturation + 9-GPR fast 2x MSAA resolve+grade)
+    //   - deko3d_aniso = 8         (crisp 8x handheld/docked AF)
+    //   - deko3d_early_submit = 64 (Wave 13B-3 GPFIFO cold-burst safety)
+    //   - hd_texture_max_dim = 2048, fxaa = 1, post_grade = 1, post_ao = 0, post_bloom = 0
+    // Preserves any explicit custom user overrides and writes .nsmb2_v7_wave13_4k_grade
     // so subsequent Settings edits persist untouched!
     const std::string dir(configDir);
-    const std::string v6MarkerPath = dir + "/.nsmb2_v6_wave11_crisp";
-    struct stat v6MarkerSt {};
-    if (stat(v6MarkerPath.c_str(), &v6MarkerSt) == 0) {
+    const std::string v7MarkerPath = dir + "/.nsmb2_v7_wave13_4k_grade";
+    struct stat v7MarkerSt {};
+    if (stat(v7MarkerPath.c_str(), &v7MarkerSt) == 0) {
         return false;
     }
+    const std::string v6MarkerPath = dir + "/.nsmb2_v6_wave11_crisp";
+    struct stat v6MarkerSt {};
+    const bool hasV6Marker = (stat(v6MarkerPath.c_str(), &v6MarkerSt) == 0);
     const std::string v5MarkerPath = dir + "/.nsmb2_v5_zero_hitch_4k";
     struct stat v5MarkerSt {};
-    const bool hasV5Marker = (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0);
+    const bool hasV5Marker = hasV6Marker || (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0);
     const std::string v4MarkerPath = dir + "/.nsmb2_v4_msaa_edgeaa";
     struct stat v4MarkerSt {};
     const bool hasV4Marker = hasV5Marker || (stat(v4MarkerPath.c_str(), &v4MarkerSt) == 0);
@@ -1087,18 +1092,24 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
 
         const std::string earlySubmitPath = dir + "/deko3d_early_submit";
         if (!readTrimmed(earlySubmitPath, cur) || cur.empty()) {
-            writeAtomic(earlySubmitPath, "0\n");
+            writeAtomic(earlySubmitPath, "64\n");
         }
 
         writeAtomic(v5MarkerPath, "1\n");
     }
 
-    // v5 -> v6 Wave 11 Crisp defaults: upgrade untouched old post_tune
-    // ("look=neutral cas=0.0 edgeaa=1.0") -> edgeaa=0.0 and untouched old
-    // deko3d_aniso ("4") -> "8" while preserving any explicit user overrides.
+    if (!hasV6Marker) {
+        writeAtomic(v6MarkerPath, "1\n");
+    }
+
+    // v6 -> v7 Wave 13G defaults: upgrade untouched legacy post_tune strings,
+    // untouched aniso ("4") -> "8", and untouched early_submit ("0"/"1") -> "64"
+    // (avoiding cold-burst GPFIFO overflows) while preserving all custom edits.
     const std::string postTunePath = dir + "/post_tune";
     if (!readTrimmed(postTunePath, cur) || cur.empty() ||
-        cur == "look=neutral cas=0.20" || cur == "look=neutral cas=0.0 edgeaa=1.0") {
+        cur == "look=neutral cas=0.20" ||
+        cur == "look=neutral cas=0.0 edgeaa=1.0" ||
+        cur == "look=neutral cas=0.0 edgeaa=0.0") {
         writeAtomic(postTunePath, kNsmb2DefaultPostTune);
     }
 
@@ -1107,7 +1118,12 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         writeAtomic(anisoPath, "8\n");
     }
 
-    writeAtomic(v6MarkerPath, "1\n");
+    const std::string earlySubmitPath = dir + "/deko3d_early_submit";
+    if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "0" || cur == "1") {
+        writeAtomic(earlySubmitPath, "64\n");
+    }
+
+    writeAtomic(v7MarkerPath, "1\n");
     return true;
 }
 

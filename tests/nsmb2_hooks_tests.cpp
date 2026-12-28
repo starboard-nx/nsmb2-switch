@@ -271,26 +271,41 @@ void TestIdentityAndHooks() {
         }
         return std::nullopt;
     };
-    Require(findDefaultConfig("post_tune") == std::optional<std::string_view>("look=neutral cas=0.0 edgeaa=0.0\n") &&
+    Require(findDefaultConfig("post_tune") ==
+                    std::optional<std::string_view>(
+                        "look=neutral ev=-0.04 gamma=1.05 sat=0.02 vib=0.18 cas=0.0 casfar=0.0\n") &&
                 findDefaultConfig("fxaa") == std::optional<std::string_view>("1\n") &&
                 findDefaultConfig("deko3d_aniso") == std::optional<std::string_view>("8\n") &&
                 findDefaultConfig("hd_texture_max_dim") == std::optional<std::string_view>("2048\n") &&
-                findDefaultConfig("deko3d_early_submit") == std::optional<std::string_view>("0\n") &&
+                findDefaultConfig("deko3d_early_submit") == std::optional<std::string_view>("64\n") &&
                 findDefaultConfig("post_grade") == std::optional<std::string_view>("1\n") &&
                 findDefaultConfig("post_ao") == std::optional<std::string_view>("0\n") &&
                 findDefaultConfig("post_bloom") == std::optional<std::string_view>("0\n") &&
                 !findDefaultConfig("gl_texture_budget_mb").has_value(),
-            "NSMB2 DefaultConfigFiles must seed Wave 11 fxaa=1, neutral cas=0.0 edgeaa=0.0 post_tune, aniso=8, hd_texture_max_dim=2048, deko3d_early_submit=0, crisp grade, and must NOT hardcode gl_texture_budget_mb");
+            "NSMB2 DefaultConfigFiles must seed Wave 13G fxaa=1, 4K-matched neutral post_tune, aniso=8, hd_texture_max_dim=2048, deko3d_early_submit=64, crisp grade, and must NOT hardcode gl_texture_budget_mb");
     const Fast::Deko3d::PicaPostTuning parsedTune =
         Fast::Deko3d::ParsePicaPostTuning(kNsmb2DefaultPostTune);
-    Require(std::fabs(parsedTune.Exposure - 1.0F) < 1e-5F &&
-                std::fabs(parsedTune.Gamma - 1.0F) < 1e-5F &&
-                std::fabs(parsedTune.Saturation - 0.0F) < 1e-5F &&
+    Require(std::fabs(parsedTune.Exposure - std::exp2(-0.04F)) < 1e-4F &&
+                std::fabs(parsedTune.Gamma - 1.05F) < 1e-5F &&
+                std::fabs(parsedTune.Saturation - 0.02F) < 1e-5F &&
+                std::fabs(parsedTune.Vibrance - 0.18F) < 1e-5F &&
                 std::fabs(parsedTune.LightroomStrength - 0.0F) < 1e-5F &&
                 std::fabs(parsedTune.Lift - 1.0F) < 1e-5F &&
                 std::fabs(parsedTune.SharpenStrength - 0.0F) < 1e-5F &&
-                std::fabs(parsedTune.EdgeAa - 0.0F) < 1e-5F,
-            "kNsmb2DefaultPostTune must parse to neutral look with cas=0.0 and edgeaa=0.0");
+                std::fabs(parsedTune.CasFarFade - 0.0F) < 1e-5F &&
+                std::fabs(parsedTune.EdgeAa - 0.0F) < 1e-5F &&
+                !parsedTune.MsaaEdgeAaOverride,
+            "kNsmb2DefaultPostTune must parse to Wave 13G neutral 4K-matched grade with cas=0.0, casfar=0.0, and msaa_edgeaa=0");
+    Require(Fast::Deko3d::IsPicaPostGradeNonIdentity(parsedTune, /*bloomMode=*/false) &&
+                !Fast::Deko3d::ShouldEnablePicaMsaaEdgeAa(2U, parsedTune) &&
+                Fast::Deko3d::CanUseFastMsaa2xResolveGradePass(
+                    /*useFusedMsaa2x=*/true, /*grade=*/true,
+                    /*sharpen=*/parsedTune.SharpenStrength > 0.0F,
+                    /*bloomPost=*/false, /*aoRendered=*/false,
+                    /*wantEdgeAa=*/Fast::Deko3d::ShouldEnablePicaMsaaEdgeAa(2U, parsedTune),
+                    /*wantDepthCas=*/parsedTune.SharpenStrength > 0.0F && parsedTune.CasFarFade > 0.0F,
+                    /*lightroomActive=*/false, /*hasFastShader=*/true),
+            "Wave 13G default post_tune must preserve the 9-GPR scanout_resolve_grade_msaa fast path on 2x MSAA");
     {
         Fast::Deko3d::PicaScanoutPostParams msaa4Params{};
         Fast::Deko3d::EnablePicaScanoutPostEdgeAa(msaa4Params, parsedTune, 4U);
@@ -301,7 +316,7 @@ void TestIdentityAndHooks() {
         Require(std::fabs(msaa4Params.EdgeAa - 0.0F) < 1e-5F &&
                     std::fabs(msaa2Params.EdgeAa - 0.0F) < 1e-5F &&
                     std::fabs(singleSampleParams.EdgeAa - 0.0F) < 1e-5F,
-                "kNsmb2DefaultPostTune edgeaa=0.0 must keep EdgeAA off across 4x/2x/1x targets for crisp 2x MSAA resolve");
+                "kNsmb2DefaultPostTune must keep EdgeAA off across 4x/2x/1x targets for crisp 2x MSAA resolve");
     }
     Require(hooks.DspHaptics.size() == 97U,
             "NSMB2 must register all 97 bit-exact HD Rumble DSP rules");
@@ -614,6 +629,9 @@ void TestProfileAndLayoutBounds() {
             "MapSceneTop P_StCoinIcon_00 must match UpperHudRegion 5 (Map Total Star Coins)");
     Require(MatchUpperRegion(profile, {6.0F, 208.0F, 134.0F, 240.0F, 128U, 32U}, false) == 9,
             "TitleTop P_Copylight_00 must match UpperHudRegion 9 (Title Copyright)");
+    Require(profile.UpperHudRegionCount > 9U &&
+                std::fabs(profile.UpperHudRegions[9].TargetY - 235.8F) < 1e-4F,
+            "UpperHudRegion 9 (Title Copyright) must sit at TargetY=235.8 for clean bottom breathing room");
     Require(MatchUpperRegion(profile, {224.0F, 208.0F, 400.0F, 240.0F, 32U, 32U}, false) == 6,
             "TitleTop P_TCoinBase_01 must match UpperHudRegion 6 (Total Coin ribbon)");
     Require(MatchUpperRegion(profile, {243.0F, 204.0F, 275.0F, 236.0F, 32U, 32U}, false) == 6,
@@ -1687,8 +1705,38 @@ void TestGraphicsDefaultsAndMigration() {
         }
     };
 
-    // 1. Existing v5 Switch SD config (.nsmb2_v5_zero_hitch_4k + edgeaa=1.0 + aniso=4):
-    //    v5->v6 migration upgrades untouched post_tune -> edgeaa=0.0 and aniso 4->8, writes v6 marker.
+    constexpr std::string_view kExpectedWave13PostTune =
+        "look=neutral ev=-0.04 gamma=1.05 sat=0.02 vib=0.18 cas=0.0 casfar=0.0\n";
+
+    // 1. Existing v6 Switch SD config (.nsmb2_v6_wave11_crisp + edgeaa=0.0 + early_submit=0):
+    //    v6->v7 migration upgrades untouched post_tune -> Wave 13G 4K-matched grade and
+    //    early_submit 0->64, preserves aniso=8, and writes v7 marker.
+    writeFile(dir / ".nsmb2_v6_wave11_crisp", "1\n");
+    writeFile(dir / "fxaa", "1\n");
+    writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=0.0\n");
+    writeFile(dir / "deko3d_aniso", "8\n");
+    writeFile(dir / "hd_texture_max_dim", "2048\n");
+    writeFile(dir / "deko3d_early_submit", "0\n");
+    writeFile(dir / "post_grade", "1\n");
+    writeFile(dir / "post_ao", "0\n");
+    writeFile(dir / "post_bloom", "0\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
+            "v6->v7 migration must run when .nsmb2_v7_wave13_4k_grade marker is absent");
+    Require(readFile(dir / "fxaa") == "1\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
+                readFile(dir / "deko3d_aniso") == "8\n" &&
+                readFile(dir / "hd_texture_max_dim") == "2048\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "post_grade") == "1\n" &&
+                readFile(dir / "post_ao") == "0\n" &&
+                readFile(dir / "post_bloom") == "0\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp") &&
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v6->v7 migration must upgrade untouched v6 post_tune, early_submit 0->64, and write v7 marker");
+
+    // 1a. Existing v5 Switch SD config (.nsmb2_v5_zero_hitch_4k + edgeaa=1.0 + aniso=4 + early_submit=0):
+    //     v5->v7 migration upgrades post_tune -> Wave 13G, aniso 4->8, early_submit 0->64, writes v7 marker.
+    clearDir(dir);
     writeFile(dir / ".nsmb2_v5_zero_hitch_4k", "1\n");
     writeFile(dir / "fxaa", "1\n");
     writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=1.0\n");
@@ -1699,21 +1747,22 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v5->v6 migration must run when .nsmb2_v6_wave11_crisp marker is absent");
+            "v5->v7 migration must run when .nsmb2_v7_wave13_4k_grade marker is absent");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v5_zero_hitch_4k") &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v5->v6 migration must upgrade untouched edgeaa 1.0->0.0, aniso 4->8, and write v6 marker");
+                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp") &&
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v5->v7 migration must upgrade untouched post_tune, aniso 4->8, early_submit 0->64, and write v7 marker");
 
     // 1b. Existing v3 Switch SD config (.nsmb2_v3_1080p + default post_tune="look=neutral cas=0.20\n"):
-    //     v3->v6 migration upgrades post_tune -> cas=0.0 edgeaa=0.0, preserves aniso=8, seeds dim=2048 & early_submit=0.
+    //     v3->v7 migration upgrades post_tune -> Wave 13G, preserves aniso=8, seeds dim=2048 & early_submit=64.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v3_1080p", "1\n");
     writeFile(dir / "fxaa", "1\n");
@@ -1723,66 +1772,66 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v3->v6 migration must run when .nsmb2_v6_wave11_crisp marker is absent");
+            "v3->v7 migration must run when .nsmb2_v7_wave13_4k_grade marker is absent");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v3_1080p") &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v3->v6 migration must upgrade default v3 post_tune, keep aniso=8, seed 2048/early_submit=0, and write v6 marker");
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v3->v7 migration must upgrade default v3 post_tune, keep aniso=8, seed 2048/early_submit=64, and write v7 marker");
 
-    // 2. Idempotency: user editing fxaa/post_tune/aniso/dim/early_submit/budget AFTER v6
+    // 2. Idempotency: user editing fxaa/post_tune/aniso/dim/early_submit/budget AFTER v7
     //    migration must survive subsequent boots untouched.
     writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=1.0\n");
     writeFile(dir / "deko3d_aniso", "4\n");
     writeFile(dir / "hd_texture_max_dim", "1024\n");
-    writeFile(dir / "deko3d_early_submit", "1\n");
+    writeFile(dir / "deko3d_early_submit", "0\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "subsequent boot with .nsmb2_v6_wave11_crisp marker must be a no-op");
+            "subsequent boot with .nsmb2_v7_wave13_4k_grade marker must be a no-op");
     Require(readFile(dir / "fxaa") == "0\n" &&
                 readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n" &&
                 readFile(dir / "deko3d_aniso") == "4\n" &&
                 readFile(dir / "hd_texture_max_dim") == "1024\n" &&
-                readFile(dir / "deko3d_early_submit") == "1\n" &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n",
-            "v6 marker must prevent re-migrating explicit user edits after migration");
+            "v7 marker must prevent re-migrating explicit user edits after migration");
 
-    // 3. Existing v5 SD config WITH explicit user customizations (fxaa=0, custom post_tune,
-    //    custom aniso=16, custom dim=1024, custom early_submit=1, grade/budget): must preserve ALL.
+    // 3. Existing v6 SD config WITH explicit user customizations (fxaa=0, custom post_tune,
+    //    custom aniso=16, custom dim=1024, custom early_submit=32, grade/budget): must preserve ALL.
     clearDir(dir);
-    writeFile(dir / ".nsmb2_v5_zero_hitch_4k", "1\n");
+    writeFile(dir / ".nsmb2_v6_wave11_crisp", "1\n");
     writeFile(dir / "fxaa", "0\n");
     writeFile(dir / "post_tune", "look=cinematic cas=0.45\n");
     writeFile(dir / "deko3d_aniso", "16\n");
     writeFile(dir / "hd_texture_max_dim", "1024\n");
-    writeFile(dir / "deko3d_early_submit", "1\n");
+    writeFile(dir / "deko3d_early_submit", "32\n");
     writeFile(dir / "post_grade", "0\n");
     writeFile(dir / "post_ao", "1\n");
     writeFile(dir / "post_bloom", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v5 dir with custom user overrides must still write v6 marker once");
+            "v6 dir with custom user overrides must still write v7 marker once");
     Require(readFile(dir / "fxaa") == "0\n" &&
                 readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
                 readFile(dir / "deko3d_aniso") == "16\n" &&
                 readFile(dir / "hd_texture_max_dim") == "1024\n" &&
-                readFile(dir / "deko3d_early_submit") == "1\n" &&
+                readFile(dir / "deko3d_early_submit") == "32\n" &&
                 readFile(dir / "post_grade") == "0\n" &&
                 readFile(dir / "post_ao") == "1\n" &&
                 readFile(dir / "post_bloom") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v5->v6 migration must preserve explicit custom fxaa, post_tune, aniso, hd_texture_max_dim, early_submit, grade, and budget");
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v6->v7 migration must preserve explicit custom fxaa, post_tune, aniso, hd_texture_max_dim, early_submit, grade, and budget");
 
     // 4. Existing v2 Switch SD config (.nsmb2_v2_1080p + fxaa=0, no post_tune/aniso):
-    //    migration upgrades v2 fxaa 0->1, seeds post_tune edgeaa=0.0, aniso=8, dim=2048, early_submit=0.
+    //    migration upgrades v2 fxaa 0->1, seeds Wave 13G post_tune, aniso=8, dim=2048, early_submit=64.
     clearDir(dir);
     writeFile(dir / ".nsmb2_v2_1080p", "1\n");
     writeFile(dir / "fxaa", "0\n");
@@ -1790,18 +1839,18 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v2->v6 migration must run when .nsmb2_v6_wave11_crisp marker is absent");
+            "v2->v7 migration must run when .nsmb2_v7_wave13_4k_grade marker is absent");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v2_1080p") &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v2->v6 migration must upgrade v2 fxaa=0->1, seed Wave 11 defaults, and write v6 marker");
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v2->v7 migration must upgrade v2 fxaa=0->1, seed Wave 13G defaults, and write v7 marker");
 
     // 5. Existing v2 SD config WITH explicit user customizations away from v2 defaults:
     clearDir(dir);
@@ -1814,36 +1863,36 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_bloom", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "192\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "v2 dir with custom user overrides must still run one-time v6 migration");
+            "v2 dir with custom user overrides must still run one-time v7 migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
                 readFile(dir / "deko3d_aniso") == "2\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
                 readFile(dir / "post_grade") == "0\n" &&
                 readFile(dir / "post_ao") == "1\n" &&
                 readFile(dir / "post_bloom") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "192\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v2->v6 migration must preserve all explicit user overrides away from v2 defaults");
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v2->v7 migration must preserve all explicit user overrides away from v2 defaults");
 
     // 6. Direct pre-v2 (v1) SD upgrade (no markers, fxaa=1, stale budget=256):
     clearDir(dir);
     writeFile(dir / "fxaa", "1\n");
     writeFile(dir / "gl_texture_budget_mb", "256\n");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
-            "pre-v2 dir without markers must run v6 migration");
+            "pre-v2 dir without markers must run v7 migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
                 !std::filesystem::exists(dir / "gl_texture_budget_mb") &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "v1->v6 migration must clear stale gl_texture_budget_mb=256 and seed Wave 11 defaults");
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "v1->v7 migration must clear stale gl_texture_budget_mb=256 and seed Wave 13G defaults");
 
     // 7. Direct pre-v2 SD with custom higher budget (512 MiB & 1024 MiB) & missing fxaa:
     clearDir(dir);
@@ -1851,9 +1900,9 @@ void TestGraphicsDefaultsAndMigration() {
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
             "pre-v2 dir with custom 512 MiB budget must run migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "gl_texture_budget_mb") == "512\n",
-            "v6 migration must seed missing fxaa=1/post_tune and preserve custom 512 MiB budget");
+            "v7 migration must seed missing fxaa=1/post_tune and preserve custom 512 MiB budget");
 
     clearDir(dir);
     writeFile(dir / "fxaa", "0\n");
@@ -1862,7 +1911,7 @@ void TestGraphicsDefaultsAndMigration() {
             "pre-v2 dir with custom 1024 MiB budget must run migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "gl_texture_budget_mb") == "1024\n",
-            "v6 migration must preserve custom 1024 MiB budget");
+            "v7 migration must preserve custom 1024 MiB budget");
 
     // 8. Direct pre-v2 SD with stale lower budget (128 MiB) & empty fxaa / whitespace post_tune:
     clearDir(dir);
@@ -1872,9 +1921,9 @@ void TestGraphicsDefaultsAndMigration() {
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root),
             "pre-v2 dir with stale 128 MiB budget must run migration");
     Require(readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 !std::filesystem::exists(dir / "gl_texture_budget_mb"),
-            "v6 migration must clear stale <=256 MiB budget and normalize empty fxaa/post_tune");
+            "v7 migration must clear stale <=256 MiB budget and normalize empty fxaa/post_tune");
 
     // 9. Full Switch boot order (SeedMissingConfigFiles followed by migration) on a v2 card:
     clearDir(dir);
@@ -1885,36 +1934,37 @@ void TestGraphicsDefaultsAndMigration() {
     writeFile(dir / "post_bloom", "0\n");
     const auto seedRes = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
     Require(seedRes.Written == 4U && readFile(dir / "fxaa") == "0\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "0\n",
+                readFile(dir / "deko3d_early_submit") == "64\n",
             "SeedMissingConfigFiles must only seed missing post_tune, aniso, hd_texture_max_dim, and early_submit on a v2 SD card");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) && readFile(dir / "fxaa") == "1\n" &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "full Switch boot order must leave a v2 SD card cleanly upgraded to Wave 11 defaults");
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "full Switch boot order must leave a v2 SD card cleanly upgraded to Wave 13G defaults");
 
-    // 10. Full Switch boot order on a v5 card: SeedMissingConfigFiles writes nothing new,
-    //     then migration upgrades v5 default post_tune (edgeaa 1.0->0.0) & aniso (4->8) and writes v6 marker.
+    // 10. Full Switch boot order on a v6 card: SeedMissingConfigFiles writes nothing new,
+    //     then migration upgrades v6 default post_tune & early_submit (0->64) and writes v7 marker.
     clearDir(dir);
-    writeFile(dir / ".nsmb2_v5_zero_hitch_4k", "1\n");
+    writeFile(dir / ".nsmb2_v6_wave11_crisp", "1\n");
     writeFile(dir / "fxaa", "1\n");
-    writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=1.0\n");
-    writeFile(dir / "deko3d_aniso", "4\n");
+    writeFile(dir / "post_tune", "look=neutral cas=0.0 edgeaa=0.0\n");
+    writeFile(dir / "deko3d_aniso", "8\n");
     writeFile(dir / "hd_texture_max_dim", "2048\n");
     writeFile(dir / "deko3d_early_submit", "0\n");
     writeFile(dir / "post_grade", "1\n");
     writeFile(dir / "post_ao", "0\n");
     writeFile(dir / "post_bloom", "0\n");
-    const auto seedV5Res = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
-    Require(seedV5Res.Written == 0U && readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=1.0\n",
-            "SeedMissingConfigFiles must not overwrite existing v5 config files");
+    const auto seedV6Res = StarboardCtr::SeedMissingConfigFiles(dir, kNsmb2DefaultConfigFiles);
+    Require(seedV6Res.Written == 0U && readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n",
+            "SeedMissingConfigFiles must not overwrite existing v6 config files");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) &&
-                readFile(dir / "post_tune") == "look=neutral cas=0.0 edgeaa=0.0\n" &&
+                readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
-                std::filesystem::exists(dir / ".nsmb2_v6_wave11_crisp"),
-            "full Switch boot order must upgrade a v5 SD card cleanly to Wave 11 defaults");
+                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
+            "full Switch boot order must upgrade a v6 SD card cleanly to Wave 13G defaults");
 
     // 11. Null / empty dir path safety.
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(nullptr) &&
@@ -3110,11 +3160,15 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
     };
 
     const auto appendTxt1 = [&](std::vector<uint8_t>& clyt, std::string_view name,
-                                float tx, float ty, float sx, float sy, float pw, float ph) {
+                                float tx, float ty, float sx, float sy, float pw, float ph,
+                                uint8_t alpha = 255U,
+                                std::array<uint8_t, 4> topC = {255U, 255U, 255U, 255U},
+                                std::array<uint8_t, 4> botC = {255U, 255U, 255U, 255U}) -> size_t {
         const size_t base = clyt.size();
-        clyt.resize(base + 0x50U, 0U);
+        clyt.resize(base + 0x74U, 0U);
         std::memcpy(clyt.data() + base, "txt1", 4U);
-        putLe32(clyt, base + 4U, 0x50U);
+        putLe32(clyt, base + 4U, 0x74U);
+        clyt[base + 0x0AU] = alpha;
         std::memcpy(clyt.data() + base + 0x0CU, name.data(), std::min<size_t>(name.size(), 16U));
         putLeF32(clyt, base + 0x24U, tx);
         putLeF32(clyt, base + 0x28U, ty);
@@ -3122,6 +3176,29 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
         putLeF32(clyt, base + 0x40U, sy);
         putLeF32(clyt, base + 0x44U, pw);
         putLeF32(clyt, base + 0x48U, ph);
+        std::memcpy(clyt.data() + base + 0x5CU, topC.data(), 4U);
+        std::memcpy(clyt.data() + base + 0x60U, botC.data(), 4U);
+        return base;
+    };
+    const auto appendPic1 = [&](std::vector<uint8_t>& clyt, std::string_view name,
+                                float pw, float ph,
+                                std::array<uint8_t, 4> tl, std::array<uint8_t, 4> tr,
+                                std::array<uint8_t, 4> bl, std::array<uint8_t, 4> br) -> size_t {
+        const size_t base = clyt.size();
+        clyt.resize(base + 0x80U, 0U);
+        std::memcpy(clyt.data() + base, "pic1", 4U);
+        putLe32(clyt, base + 4U, 0x80U);
+        clyt[base + 0x0AU] = 255U;
+        std::memcpy(clyt.data() + base + 0x0CU, name.data(), std::min<size_t>(name.size(), 16U));
+        putLeF32(clyt, base + 0x3CU, 1.0F);
+        putLeF32(clyt, base + 0x40U, 1.0F);
+        putLeF32(clyt, base + 0x44U, pw);
+        putLeF32(clyt, base + 0x48U, ph);
+        std::memcpy(clyt.data() + base + 0x4CU, tl.data(), 4U);
+        std::memcpy(clyt.data() + base + 0x50U, tr.data(), 4U);
+        std::memcpy(clyt.data() + base + 0x54U, bl.data(), 4U);
+        std::memcpy(clyt.data() + base + 0x58U, br.data(), 4U);
+        return base;
     };
 
     std::vector<uint8_t> clyt(0x14U, 0U);
@@ -3129,10 +3206,26 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
     clyt[4] = 0xFFU;
     clyt[5] = 0xFEU;
     clyt[6] = 0x14U;
-    appendTxt1(clyt, "T_WorldName_00", -40.0F, -2.0F, 1.0F, 1.0F, 114.0F, 32.0F);
+    const size_t worldRel = appendTxt1(clyt, "T_WorldName_00", -40.0F, -2.0F, 1.0F, 1.0F, 114.0F, 32.0F);
+    const size_t headerBgRel = appendPic1(
+        clyt, "P_BasePattern_01", 320.0F, 34.0F,
+        {110U, 110U, 110U, 255U}, {110U, 110U, 110U, 255U},
+        {13U, 23U, 32U, 255U}, {13U, 23U, 32U, 255U});
+    const size_t msgShadowRel = appendTxt1(
+        clyt, "T_MessageS_00", -1.0F, 1.0F, 1.0F, 1.0F, 300.0F, 25.0F, 128U);
+    const size_t msg0Rel = appendTxt1(
+        clyt, "T_Message_00", 0.0F, 0.0F, 1.0F, 1.0F, 300.0F, 25.0F, 255U,
+        {255U, 255U, 255U, 255U}, {180U, 180U, 180U, 255U});
+    const size_t msg1Rel = appendTxt1(
+        clyt, "T_Message_01", 0.0F, 0.0F, 1.0F, 1.0F, 300.0F, 25.0F, 255U,
+        {255U, 255U, 255U, 255U}, {180U, 180U, 180U, 255U});
+    size_t lives0Rel = 0U;
     for (int i = 0; i < 5; ++i) {
         std::string pname = "T_MarioNumber_0" + std::to_string(i);
-        appendTxt1(clyt, pname, 109.0F, -5.0F, 0.50F, 0.50F, 94.0F, 38.0F);
+        const size_t rel = appendTxt1(clyt, pname, 109.0F, -5.0F, 0.50F, 0.50F, 94.0F, 38.0F);
+        if (i == 0) {
+            lives0Rel = rel;
+        }
     }
     putLe32(clyt, 0x0CU, static_cast<uint32_t>(clyt.size()));
 
@@ -3158,10 +3251,14 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
     std::memcpy(darc.data() + dataOff, clyt.data(), clyt.size());
 
     const auto patchRes = RewriteNsmb2FileSelectArcLivesDigits(darc);
-    Require(patchRes.Rewritten && patchRes.PatchedPanes == 5U,
-            "RewriteNsmb2FileSelectArcLivesDigits must patch all 5 T_MarioNumber_00..04 panes");
-    const size_t worldOff = dataOff + 0x14U;
-    const size_t lives0Off = worldOff + 0x50U;
+    Require(patchRes.Rewritten && patchRes.PatchedPanes == 9U,
+            "RewriteNsmb2FileSelectArcLivesDigits must patch all 5 T_MarioNumber panes plus 4 header contrast panes");
+    const size_t worldOff = dataOff + worldRel;
+    const size_t lives0Off = dataOff + lives0Rel;
+    const size_t headerBgOff = dataOff + headerBgRel;
+    const size_t msgShadowOff = dataOff + msgShadowRel;
+    const size_t msg0Off = dataOff + msg0Rel;
+    const size_t msg1Off = dataOff + msg1Rel;
     const float livesTx = getLeF32(darc, lives0Off + 0x24U);
     const float livesTy = getLeF32(darc, lives0Off + 0x28U);
     const float livesSx = getLeF32(darc, lives0Off + 0x3CU);
@@ -3175,6 +3272,11 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
                 std::fabs(livesSy - 0.60F) < 0.01F &&
                 livesScreenLeft > 246.78F && livesScreenRight < 304.5F,
             "FileSelect lives digits must scale to (0.56,0.60) at (113.5,-2.5) strictly inside file slot bounds (246.78..304.5)");
+    Require(darc[headerBgOff + 0x4CU] == 62U && darc[headerBgOff + 0x4DU] == 70U &&
+                darc[headerBgOff + 0x4EU] == 80U && darc[headerBgOff + 0x50U] == 62U &&
+                darc[headerBgOff + 0x54U] == 13U && darc[msgShadowOff + 0x0AU] == 208U &&
+                darc[msg0Off + 0x60U] == 242U && darc[msg1Off + 0x60U] == 242U,
+            "FileSelect header polish must deepen P_BasePattern_01 top slate, brighten T_Message_00/01, and boost T_MessageS_00 shadow alpha");
     const auto secondRes = RewriteNsmb2FileSelectArcLivesDigits(darc);
     Require(!secondRes.Rewritten && secondRes.PatchedPanes == 0U,
             "RewriteNsmb2FileSelectArcLivesDigits must be idempotent on already-patched archives");
