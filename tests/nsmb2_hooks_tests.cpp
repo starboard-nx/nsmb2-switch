@@ -695,6 +695,7 @@ void TestProfileAndLayoutBounds() {
             "CourseSelect_00 P_TotalCoin_00 must match invisible gate LowerHudRegion 7");
     Require(MatchLowerRegion(profile, {9.0F, -2.0F, 41.0F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
                 MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, (1U << 7U)) == 6 &&
+                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
                 MatchLowerRegion(profile, {279.5F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
                 MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 7U)) == 6 &&
                 MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&

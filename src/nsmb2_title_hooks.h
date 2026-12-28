@@ -766,14 +766,15 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Region 6: World Map overview strip card (P_MapBaceL/C/R [9..311.5, -2..88],
-    // 32x90 / 239x90 / 32x90 rounded white card) + CourseSelectParts course nodes &
-    // connecting paths ([27.4..292.6, 13.7..76.3]). SrcBounds [6..314, -4..91] and
-    // MaxDrawWidth=260 / MaxDrawHeight=96 include P_MapBaceL/C/R cleanly while
-    // strictly excluding P_BasePattern_00 (320x240 outer lower-screen backdrop) and
-    // World Select medallions (y=80.4..144.4). Gated on Region 7, scaled to 0.64x
-    // at TargetY=228 (aligned cleanly with bottom-left Star Coins & clearing bottom
-    // perf/Clock pills and raised bottom-right Total Coins).
+    // Region 6: World Map overview strip card (P_MapBaceL+R batched [9..311.5, -2..88]
+    // 302.5x90 + P_MapBaceC [40.5..279.5, -2..88] 239x90 rounded white card) +
+    // CourseSelectParts course nodes & connecting paths ([27.4..292.6, 13.7..76.3]).
+    // SrcBounds [6..314, -4..91] and MaxDrawWidth=310 / MaxDrawHeight=96 include
+    // both P_MapBaceC and batched P_MapBaceL+R cleanly while strictly excluding
+    // P_BasePattern_00 (320x240 outer lower-screen backdrop) and World Select
+    // medallions (y=80.4..144.4). Gated on Region 7, scaled to 0.64x at TargetY=228
+    // (aligned cleanly with bottom-left Star Coins & clearing perf/Clock pills and
+    // raised bottom-right Total Coins).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 6.0F;
@@ -781,7 +782,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcRight = 314.0F;
         r.SrcBottom = 91.0F;
         r.MinDrawWidth = 1.5F;
-        r.MaxDrawWidth = 260.0F;
+        r.MaxDrawWidth = 310.0F;
         r.MinDrawHeight = 1.5F;
         r.MaxDrawHeight = 96.0F;
         r.AnchorX = 160.0F;
