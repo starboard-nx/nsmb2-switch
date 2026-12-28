@@ -1260,6 +1260,11 @@ inline void RegisterTitleHooks() noexcept {
     h.CutsceneSkip.HiddenUntilPressed = true;
     h.CutsceneSkip.AccentRgba32 = StarboardCtr::kCutsceneSkipAccentWarmGold;
     StarboardCtr::SetTitleHooks(h);
+    // Seed captured NSMB2 PICA fragment states into shadercache/ BEFORE
+    // RunSwitchShaderPrecompileIfNeeded() scans the directory so recipe=9
+    // precompiles Title, File Select, World Map, and Course Entry UI shaders
+    // ahead of time.
+    Nsmb2SeedExtraFragmentStatesOnSwitch();
 }
 
 } // namespace StarboardTitle

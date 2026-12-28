@@ -122,6 +122,13 @@ inline constexpr std::string_view kNsmb2DefaultPostTune =
 bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept;
 void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 
+// Seeds captured NSMB2 PICA fragment register states into shadercache/ BEFORE
+// RunSwitchShaderPrecompileIfNeeded() scans the directory (preserves any
+// user-authored file without the managed banner and auto-upgrades older
+// managed revisions).
+[[nodiscard]] bool Nsmb2SeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept;
+void Nsmb2SeedExtraFragmentStatesOnSwitch() noexcept;
+
 // Phase 1 boot-time RomFS mount hook: preloads the <= 24 MiB sync boot prefix
 // into CtrLayeredRomFs static memory extents (overlapped on romFsSetupThread)
 // and registers NSMB2's 16-frame 4x AI gold coin dynamic-atlas sub-tile

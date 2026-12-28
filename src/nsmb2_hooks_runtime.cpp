@@ -4,6 +4,7 @@
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
+#include "nsmb2_extra_fragment_states.h"
 #include "nsmb2_file_select_layout.h"
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
@@ -25,6 +26,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
@@ -1133,6 +1135,58 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept {
         Sm3dlNativeGame::InvalidateSwitchBootConfigDirIndex();
         Fast::Deko3d::InvalidateConfigDirIndex();
     }
+#endif
+}
+
+bool Nsmb2SeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept {
+    if (shaderCacheDir == nullptr || shaderCacheDir[0] == '\0') {
+        return false;
+    }
+    try {
+        std::error_code dirEc;
+        const std::filesystem::path dirPath(shaderCacheDir);
+        std::filesystem::create_directories(dirPath, dirEc);
+        if (!std::filesystem::is_directory(dirPath, dirEc) || dirEc) {
+            return false;
+        }
+        const std::filesystem::path statesPath = dirPath / "extra_fragment_states.txt";
+        std::error_code fileEc;
+        if (std::filesystem::exists(statesPath, fileEc) && !fileEc) {
+            std::ifstream existing(statesPath, std::ios::in | std::ios::binary);
+            if (!existing.good()) {
+                return false;
+            }
+            std::string firstLine;
+            std::getline(existing, firstLine);
+            while (!firstLine.empty() && (firstLine.back() == '\r' || firstLine.back() == '\n')) {
+                firstLine.pop_back();
+            }
+            // Up to date with our current managed revision: no disk write needed.
+            if (firstLine == kNsmb2ExtraFragmentStatesBanner) {
+                return false;
+            }
+            // Preserve any user-authored custom extra_fragment_states.txt that does
+            // not carry our managed version banner.
+            if (firstLine.rfind(kNsmb2ExtraFragmentStatesManagedPrefix, 0U) != 0U) {
+                return false;
+            }
+        }
+        std::ofstream out(statesPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!out.good()) {
+            return false;
+        }
+        out.write(kNsmb2ExtraFragmentStatesText.data(),
+                  static_cast<std::streamsize>(kNsmb2ExtraFragmentStatesText.size()));
+        out.flush();
+        return out.good();
+    } catch (...) {
+        return false;
+    }
+}
+
+void Nsmb2SeedExtraFragmentStatesOnSwitch() noexcept {
+#if defined(__SWITCH__)
+    (void)Nsmb2SeedExtraFragmentStatesInDir("sdmc:/switch/nsmb2/shadercache");
 #endif
 }
 

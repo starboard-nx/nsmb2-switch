@@ -5,6 +5,7 @@
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
+#include "nsmb2_extra_fragment_states.h"
 #include "nsmb2_file_select_layout.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_star_coin_slots.h"
@@ -3367,6 +3368,93 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
             "TryFadeOutNsmb2OpeningDemoBgm must mirror SoundHandle::Stop writes and respect stop guards");
 }
 
+void TestWave15DExtraFragmentStatesSeeding() {
+    // 1. Validate banner, pure 7-bit ASCII, register tokens, priority weight,
+    //    and exact 5-entry count for captured NSMB2 layout fragment states.
+    size_t stateLines = 0U;
+    bool sawBanner = false;
+    bool sawUi00 = false;
+    bool sawUi04 = false;
+    for (const char ch : kNsmb2ExtraFragmentStatesText) {
+        Require(static_cast<unsigned char>(ch) < 0x80U,
+                "kNsmb2ExtraFragmentStatesText must be pure 7-bit ASCII");
+    }
+    std::string_view rem = kNsmb2ExtraFragmentStatesText;
+    while (!rem.empty()) {
+        const size_t nl = rem.find('\n');
+        const std::string_view line = (nl == std::string_view::npos) ? rem : rem.substr(0U, nl);
+        rem = (nl == std::string_view::npos) ? std::string_view{} : rem.substr(nl + 1U);
+        if (line.empty()) {
+            continue;
+        }
+        if (line.front() == '#') {
+            if (line == kNsmb2ExtraFragmentStatesBanner) {
+                sawBanner = true;
+            }
+            continue;
+        }
+        ++stateLines;
+        if (line.rfind("nsmb2_ui_00 ", 0U) == 0U) sawUi00 = true;
+        if (line.rfind("nsmb2_ui_04 ", 0U) == 0U) sawUi04 = true;
+        Require(line.find("080=11003") != std::string_view::npos &&
+                    line.find("0f0=") != std::string_view::npos &&
+                    line.find("0f8=") != std::string_view::npos &&
+                    line.find("weight=50000") != std::string_view::npos,
+                "every seeded NSMB2 fragment state line must include 080, 0f0, 0f8, and priority weight");
+    }
+    Require(sawBanner && stateLines == 5U && sawUi00 && sawUi04,
+            "kNsmb2ExtraFragmentStatesText must carry v1 banner and all 5 captured NSMB2 fragment states");
+
+    // 2. Nsmb2SeedExtraFragmentStatesInDir edge cases, creation, idempotency,
+    //    managed-version upgrade, and custom user-edit preservation.
+    Require(!Nsmb2SeedExtraFragmentStatesInDir(nullptr) &&
+                !Nsmb2SeedExtraFragmentStatesInDir(""),
+            "null or empty NSMB2 shadercache dir must be rejected safely");
+
+    const std::filesystem::path tmpDir =
+        std::filesystem::temp_directory_path() / "nsmb2_extra_frag_seed_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    const std::filesystem::path seedFile = tmpDir / "extra_fragment_states.txt";
+    Require(Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
+            "seeding into missing NSMB2 shadercache dir must create dir and write extra_fragment_states.txt");
+    Require(std::filesystem::exists(seedFile, ec) && !ec,
+            "NSMB2 extra_fragment_states.txt must exist after first seed");
+    {
+        std::ifstream in(seedFile, std::ios::binary);
+        const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Require(got == kNsmb2ExtraFragmentStatesText,
+                "seeded NSMB2 file contents must match kNsmb2ExtraFragmentStatesText byte-for-byte");
+    }
+    Require(!Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
+            "second seed call on up-to-date managed NSMB2 file must be an idempotent no-op");
+    {
+        std::ofstream oldManaged(seedFile, std::ios::binary | std::ios::trunc);
+        oldManaged << "# nsmb2-extra-fragment-states v0\nold_entry 080=1 0c0=0\n";
+    }
+    Require(Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
+            "older managed NSMB2 banner must upgrade cleanly to current v1 seed list");
+    {
+        std::ifstream in(seedFile, std::ios::binary);
+        const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Require(got == kNsmb2ExtraFragmentStatesText,
+                "upgraded managed NSMB2 file must match current v1 seed list byte-for-byte");
+    }
+    {
+        std::ofstream customUser(seedFile, std::ios::binary | std::ios::trunc);
+        customUser << "# user custom seed\nmy_custom 080=1 0c0=0\n";
+    }
+    Require(!Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
+            "user-authored NSMB2 extra_fragment_states.txt without managed banner must be preserved");
+    {
+        std::ifstream in(seedFile, std::ios::binary);
+        const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Require(got.find("my_custom 080=1 0c0=0") != std::string::npos,
+                "preserved user NSMB2 extra_fragment_states.txt must remain intact");
+    }
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -3396,6 +3484,7 @@ int main() {
     TestTitleSubPanelZeroBlinkAndBootPrewarm();
     TestBootRomFsPreload();
     TestFileSelectLayoutAndOpeningBgmFade();
+    TestWave15DExtraFragmentStatesSeeding();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);
