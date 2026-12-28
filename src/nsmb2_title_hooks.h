@@ -179,9 +179,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 1: In-Course Timer -> Top-Right Row 1 right-aligned baseline
     // (PlaySceneTop1P_00: N_TimerAll [326..396.8, 7..31.2], T_TimerSuuji).
-    // Scale 0.63 (+12.5% larger: visible glyph 20.37 * 0.63 = 12.83u = 57.7px at
-    // 1080p, matching Lives/Coins/Score within 0.03u!), TargetX 390.0 (exact 10u
-    // right margin mirroring left X=10.0), Score stacks directly below on Row 2!
+    // Scale 0.69 (larger and more prominent than Score below it!), TargetX 390.0
+    // (exact 10u right margin mirroring left X=10.0), TargetY 6.5 (matching Row 1).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 320.0F;
@@ -193,8 +192,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 396.8F;
         r.AnchorY = 7.0F;
         r.TargetX = 390.0F;
-        r.TargetY = 8.0F;
-        r.Scale = 0.63F;
+        r.TargetY = 6.5F;
+        r.Scale = 0.69F;
         r.WideSide = 1.0F;
         r.RequireLowerHudPresent = true;
         r.LowerHudGraceFrames = 4U;
@@ -308,9 +307,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddUpperHudRegion(r);
     }
 
-    // Region 6: Title / TotalCoin / Coin Rush Result bottom-right Total Coins ribbon.
-    // Compact 0.55x scale (~24% smaller than old 0.72x), flush-docked to the
-    // bottom-right corner (400, 240) since the metallic ribbon has an open right edge.
+    // Region 6: Title / File Select / World Map / Coin Rush bottom-right Total Coins
+    // ribbon (TotalCoin_00 P_TCoinBase_00 [224..400, 208..240]). Compact 0.55x scale
+    // raised cleanly to TargetY=221.0 (+57 px at 720p) inside the safe area with crisp
+    // breathing room above the bottom-right Clock/perf pill, flush-docked to the right edge.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 218.0F;
@@ -324,7 +324,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 400.0F;
         r.AnchorY = 240.0F;
         r.TargetX = 400.0F;
-        r.TargetY = 240.0F;
+        r.TargetY = 221.0F;
         r.Scale = 0.55F;
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
@@ -591,14 +591,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     //     Row 2 (y=44.5): 3 Larger Star Coins (1P Regions 3..5 / 2P overlay, 0.64x)
     //     Row 3 (y=61.0): Coins (UpperHudRegion 0, 0.64x)
     //   Top-Right vertical stack (flush right margin X = 390.0u):
-    //     Row 1 (y=8.0):  Timer (UpperHudRegion 1, 0.63x)
-    //     Row 2 (y=23.0): Score right-aligned below Timer (1P Region 0 / 2P Region 1, 0.74x)
+    //     Row 1 (y=6.5):  Timer (UpperHudRegion 1, 0.69x)
+    //     Row 2 (y=21.5): Score right-aligned cleanly below Timer (1P Region 0 / 2P Region 1, 0.63x)
     //   Bottom Corner(s) (Nsmb2NsmbudOverlay, top-center 100% open):
     //     1P bottom-left / 2P mirrored bottom-left + bottom-right Reserve medallion,
     //     compact D-Pad Up cross badge, and slim borderless auto-hide P-Meter.
     //   World Map (CourseSelect_00):
-    //     Floating transparent course nodes & paths (Region 6, gated on invisible
-    //     P_TotalCoin_00 Region 7) with zero opaque P_BasePattern / P_MapBace card!
+    //     Rounded map-strip card (P_MapBaceL/C/R) + course nodes & paths (Region 6,
+    //     gated on invisible P_TotalCoin_00 Region 7), excluding P_BasePattern_00!
     // =========================================================================
     p.LowerHudMinLowerDraws = 4U;
     p.LowerHudRequiresUpper3dScene = true;
@@ -607,7 +607,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 0: 1P In-Course Score digits (PlaySceneInfoMeter_00 T_ScoreNumber_00
     // [31.7..165.4, 169..195.6], 133.7x26.6, 256x512) -> Top-Right Row 2 right-aligned
-    // directly beneath Timer (TargetX=390.0, TargetY=23.0, Scale=0.74) + 1P presence.
+    // tucked cleanly beneath Timer (TargetX=390.0, TargetY=21.5, Scale=0.63) with
+    // comfortable headroom above upper W1-1 brick blocks + 1P presence.
     // MinDrawWidth=80 & 256x512 make Region 0 100% immune to World Map 34.1px labels!
     {
         CtrTitleProfile::LowerHudRegion r{};
@@ -625,8 +626,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = false;
         r.TargetX = 390.0F;
-        r.TargetY = 23.0F;
-        r.Scale = 0.74F;
+        r.TargetY = 21.5F;
+        r.Scale = 0.63F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = false;
         r.YieldGroup = 0U;
@@ -636,7 +637,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 1: 2P In-Course Score digits (PlaySceneInfoMeter_2P_00 T_ScoreNumber_00
     // [98..222, 171.2..194.8], 124x23.6, 256x512, MinRight=176) -> Top-Right Row 2
-    // right-aligned directly beneath Timer (TargetX=390.0, TargetY=23.0, Scale=0.74).
+    // right-aligned tucked cleanly beneath Timer (TargetX=390.0, TargetY=21.5, Scale=0.63).
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 92.0F;
@@ -654,8 +655,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = false;
         r.TargetX = 390.0F;
-        r.TargetY = 23.0F;
-        r.Scale = 0.74F;
+        r.TargetY = 21.5F;
+        r.Scale = 0.63F;
         r.WideSide = 1.0F;
         r.YieldToUpperUi = false;
         r.YieldGroup = 0U;
@@ -765,28 +766,29 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Region 6: Floating transparent World Map course nodes & connecting paths
-    // (CourseSelectParts inside CourseSelect_00 [27.4..292.6, 13.7..76.3]: 8x8
-    // road lines + 16x16 course/Mario/Luigi/Tower/Castle/ToadHouse icons).
-    // MaxDrawHeight=68.0F excludes opaque P_BasePattern_00 (320x240) and
-    // P_MapBaceC/L/R card panes (90px tall) cleanly; gated on Region 7 so it ONLY
-    // lifts on CourseSelect_00, scaled to 0.66x at TargetY=228 (aligned cleanly
-    // with bottom-left Star Coins, with zero extra OutlinePixels draw multiplication!).
+    // Region 6: World Map overview strip card (P_MapBaceL/C/R [9..311.5, -2..88],
+    // 32x90 / 239x90 / 32x90 rounded white card) + CourseSelectParts course nodes &
+    // connecting paths ([27.4..292.6, 13.7..76.3]). SrcBounds [6..314, -4..91] and
+    // MaxDrawWidth=260 / MaxDrawHeight=96 include P_MapBaceL/C/R cleanly while
+    // strictly excluding P_BasePattern_00 (320x240 outer lower-screen backdrop) and
+    // World Select medallions (y=80.4..144.4). Gated on Region 7, scaled to 0.64x
+    // at TargetY=228 (aligned cleanly with bottom-left Star Coins & clearing bottom
+    // perf/Clock pills and raised bottom-right Total Coins).
     {
         CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 12.0F;
-        r.SrcTop = 4.0F;
-        r.SrcRight = 308.0F;
-        r.SrcBottom = 84.0F;
+        r.SrcLeft = 6.0F;
+        r.SrcTop = -4.0F;
+        r.SrcRight = 314.0F;
+        r.SrcBottom = 91.0F;
         r.MinDrawWidth = 1.5F;
         r.MaxDrawWidth = 260.0F;
         r.MinDrawHeight = 1.5F;
-        r.MaxDrawHeight = 68.0F;
+        r.MaxDrawHeight = 96.0F;
         r.AnchorX = 160.0F;
-        r.AnchorY = 80.0F;
+        r.AnchorY = 88.0F;
         r.TargetX = 200.0F;
         r.TargetY = 228.0F;
-        r.Scale = 0.66F;
+        r.Scale = 0.64F;
         r.WideSide = 0.0F;
         r.OutlinePixels = 0.0F;
         r.YieldToUpperUi = false;
@@ -1214,7 +1216,7 @@ static_assert(ValidateNsmb2BootPrewarmTextures(),
 inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 8U> kNsmb2DefaultConfigFiles{{
     {"post_tune", kNsmb2DefaultPostTune},
     {"fxaa", "1\n"},
-    {"deko3d_aniso", "4\n"},
+    {"deko3d_aniso", "8\n"},
     {"hd_texture_max_dim", "2048\n"},
     {"deko3d_early_submit", "0\n"},
     {"post_grade", "1\n"},

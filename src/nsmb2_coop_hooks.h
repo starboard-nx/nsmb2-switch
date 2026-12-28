@@ -415,8 +415,8 @@ class Nsmb2CoopHooks {
     void SetAutosaveAfterLevelEnabled(bool enabled) noexcept {
         mAutosaveAfterLevel.store(enabled, std::memory_order_release);
         if (!enabled) {
+            mAutosaveInMainCourse = false;
             mAutosavePending = false;
-            mAutosaveSawNativeSave = false;
         }
     }
 
@@ -607,12 +607,12 @@ class Nsmb2CoopHooks {
         mMapSaveChain = {};
         mAutosaveChain = {};
         mMapPauseQol = {};
+        mMapPauseQolRodataScanned = false;
         mBowserFlagSpoofed = false;
         mSavedBowserFlagAddr = 0U;
         mSavedBowserFlagOrig = 0U;
         mAutosaveInMainCourse = false;
         mAutosavePending = false;
-        mAutosaveSawNativeSave = false;
         mAutosavePendingGameData = 0U;
         mAutosavePendingSaveMgr = 0U;
         mAutosavePendingSlot = 0U;
@@ -1291,6 +1291,11 @@ class Nsmb2CoopHooks {
     // save chain (prepareSave / copyToSaveBuffer / startSave inside +0x88
     // State_Saving::exec) across all 10 worldwide ROMs. Fails closed on any
     // address or instruction mismatch.
+    // Dynamic build-independent resolution of MapPauseMenu vtable & SaveMgr calls
+    // across all 10 worldwide ROMs using verified ARM32 opcode fingerprints.
+    // Checks [MapPauseMgr + 0x4C] (live MapPauseMenu*) first and falls back to a
+    // one-shot .rodata vtable scan so both AlwaysSaveOnMap and AutosaveAfterLevel
+    // resolve cleanly on Frame 0 before the player ever opens World Map Pause!
     template <typename Memory>
     void TryResolveMapPauseQol(const Memory& mem) noexcept {
         if (mBuild == nullptr || mMapPauseQol.Resolved) {
@@ -1321,95 +1326,126 @@ class Nsmb2CoopHooks {
                    addr + 4U <= buildInfo->Segments.RodataAddress + buildInfo->Segments.RodataSize;
         };
 
+        constexpr uint32_t kMainExecDelta =
+            Nsmb2UiOffsets::kMapPauseVtableMainExecOff - Nsmb2UiOffsets::kMapPauseVtableMainBeginOff;
+        constexpr uint32_t kSavingExecDelta =
+            Nsmb2UiOffsets::kMapPauseVtableSavingExecOff - Nsmb2UiOffsets::kMapPauseVtableMainBeginOff;
+
+        const auto tryResolveAtMainBeginSlot = [&](uint32_t mainBeginSlot) noexcept -> bool {
+            const uint32_t mainExecSlot = mainBeginSlot + kMainExecDelta;
+            const uint32_t savingExecSlot = mainBeginSlot + kSavingExecDelta;
+            if (!isRodataSlot(mainBeginSlot) || !isRodataSlot(mainExecSlot) ||
+                !isRodataSlot(savingExecSlot)) {
+                return false;
+            }
+            uint32_t mainBeginPc = 0U;
+            uint32_t mainExecPc = 0U;
+            uint32_t savingExecPc = 0U;
+            if (!mem.Read32(mainBeginSlot, &mainBeginPc) || !isTextPc(mainBeginPc)) {
+                return false;
+            }
+            uint32_t b0 = 0U, b18 = 0U;
+            if (!mem.Read32(mainBeginPc + 0x00U, &b0) || b0 != 0xE92D4FF0U ||
+                !mem.Read32(mainBeginPc + 0x18U, &b18) || b18 != 0xE5C0702CU) {
+                return false;
+            }
+            if (!mem.Read32(mainExecSlot, &mainExecPc) || !isTextPc(mainExecPc)) {
+                return false;
+            }
+            uint32_t e0 = 0U, e1c = 0U, e24 = 0U, e2c = 0U;
+            if (!mem.Read32(mainExecPc + 0x00U, &e0) || e0 != 0xE92D4070U ||
+                !mem.Read32(mainExecPc + 0x1CU, &e1c) || e1c != 0xE3500006U ||
+                !mem.Read32(mainExecPc + 0x24U, &e24) || e24 != 0xE3500008U ||
+                !mem.Read32(mainExecPc + 0x2CU, &e2c) || e2c != 0xE350000AU) {
+                return false;
+            }
+            if (!mem.Read32(savingExecSlot, &savingExecPc) || !isTextPc(savingExecPc)) {
+                return false;
+            }
+
+            // Scan MapPauseMenu::State_Saving::exec for the exact permanent-save BL sequence:
+            //   bl prepareSave; ldr r0, [r6]; mov r2, #0; add r0, r0, #0x1000;
+            //   ldrb r1, [r0, #0x52]; ldr r0, [r5]; bl copyToSaveBuffer; ldr r0, [r5]; bl startSave
+            uint32_t prepareSavePc = 0U;
+            uint32_t copySavePc = 0U;
+            uint32_t startSavePc = 0U;
+            for (uint32_t off = 0x24U; off <= 0x80U; off += 4U) {
+                const uint32_t pc = savingExecPc + off;
+                uint32_t w[9]{};
+                bool ok = true;
+                for (uint32_t k = 0U; k < 9U; ++k) {
+                    if (!mem.Read32(pc + k * 4U, &w[k])) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) {
+                    break;
+                }
+                if ((w[0] & 0xFF000000U) == 0xEB000000U &&
+                    w[1] == 0xE5960000U &&
+                    w[2] == 0xE3A02000U &&
+                    w[3] == 0xE2800A01U &&
+                    w[4] == 0xE5D01052U &&
+                    w[5] == 0xE5950000U &&
+                    (w[6] & 0xFF000000U) == 0xEB000000U &&
+                    w[7] == 0xE5950000U &&
+                    (w[8] & 0xFF000000U) == 0xEB000000U) {
+                    const uint32_t pSave = DecodeArmBlTarget(pc + 0x00U, w[0]);
+                    const uint32_t cSave = DecodeArmBlTarget(pc + 0x18U, w[6]);
+                    const uint32_t sSave = DecodeArmBlTarget(pc + 0x20U, w[8]);
+                    uint32_t s0 = 0U, s0c = 0U, s10 = 0U;
+                    if (isTextPc(pSave) && isTextPc(cSave) && isTextPc(sSave) &&
+                        mem.Read32(sSave + 0x00U, &s0) && s0 == 0xE92D4010U &&
+                        mem.Read32(sSave + 0x0CU, &s0c) && s0c == 0xE5C40158U &&
+                        mem.Read32(sSave + 0x10U, &s10) && s10 == 0xE5D40160U) {
+                        prepareSavePc = pSave;
+                        copySavePc = cSave;
+                        startSavePc = sSave;
+                        break;
+                    }
+                }
+            }
+            if (prepareSavePc == 0U || copySavePc == 0U || startSavePc == 0U) {
+                return false;
+            }
+
+            mMapPauseQol.Resolved = true;
+            mMapPauseQol.MainBeginSlot = mainBeginSlot;
+            mMapPauseQol.MainBeginOrigPc = mainBeginPc;
+            mMapPauseQol.MainExecSlot = mainExecSlot;
+            mMapPauseQol.MainExecOrigPc = mainExecPc;
+            mMapPauseQol.PrepareSavePc = prepareSavePc;
+            mMapPauseQol.CopyToSaveBufferPc = copySavePc;
+            mMapPauseQol.StartSavePc = startSavePc;
+            return true;
+        };
+
+        // Fast path: live MapPauseMenu* at [MapPauseMgr + 0x4C] -> vtable + 0x44.
         uint32_t mapPauseMgr = 0U;
-        uint32_t vtable = 0U;
-        if (!ReadGuestPtr(mem, uiAddrs->MapPauseMgrInstance, &mapPauseMgr) ||
-            !mem.Read32(mapPauseMgr, &vtable) ||
-            !isRodataSlot(vtable) ||
-            !isRodataSlot(vtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff)) {
-            return;
-        }
-
-        const uint32_t mainBeginSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff;
-        const uint32_t mainExecSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff;
-        const uint32_t savingExecSlot = vtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff;
-        uint32_t mainBeginPc = 0U;
-        uint32_t mainExecPc = 0U;
-        uint32_t savingExecPc = 0U;
-        if (!mem.Read32(mainBeginSlot, &mainBeginPc) ||
-            !mem.Read32(mainExecSlot, &mainExecPc) ||
-            !mem.Read32(savingExecSlot, &savingExecPc) ||
-            !isTextPc(mainBeginPc) || !isTextPc(mainExecPc) || !isTextPc(savingExecPc)) {
-            return;
-        }
-
-        // Verify build-independent ARM32 fingerprints of MapPauseMgr::State_MainMenu::begin & exec.
-        uint32_t b0 = 0U, b18 = 0U;
-        uint32_t e0 = 0U, e1c = 0U, e24 = 0U, e2c = 0U;
-        if (!mem.Read32(mainBeginPc + 0x00U, &b0) || b0 != 0xE92D4FF0U ||
-            !mem.Read32(mainBeginPc + 0x18U, &b18) || b18 != 0xE5C0702CU ||
-            !mem.Read32(mainExecPc + 0x00U, &e0) || e0 != 0xE92D4070U ||
-            !mem.Read32(mainExecPc + 0x1CU, &e1c) || e1c != 0xE3500006U ||
-            !mem.Read32(mainExecPc + 0x24U, &e24) || e24 != 0xE3500008U ||
-            !mem.Read32(mainExecPc + 0x2CU, &e2c) || e2c != 0xE350000AU) {
-            return;
-        }
-
-        // Scan MapPauseMgr::State_Saving::exec for the exact permanent-save BL sequence:
-        //   bl prepareSave; ldr r0, [r6]; mov r2, #0; add r0, r0, #0x1000;
-        //   ldrb r1, [r0, #0x52]; ldr r0, [r5]; bl copyToSaveBuffer; ldr r0, [r5]; bl startSave
-        uint32_t prepareSavePc = 0U;
-        uint32_t copySavePc = 0U;
-        uint32_t startSavePc = 0U;
-        for (uint32_t off = 0x24U; off <= 0x80U; off += 4U) {
-            const uint32_t pc = savingExecPc + off;
-            uint32_t w[9]{};
-            bool ok = true;
-            for (uint32_t k = 0U; k < 9U; ++k) {
-                if (!mem.Read32(pc + k * 4U, &w[k])) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) {
-                break;
-            }
-            if ((w[0] & 0xFF000000U) == 0xEB000000U &&
-                w[1] == 0xE5960000U &&
-                w[2] == 0xE3A02000U &&
-                w[3] == 0xE2800A01U &&
-                w[4] == 0xE5D01052U &&
-                w[5] == 0xE5950000U &&
-                (w[6] & 0xFF000000U) == 0xEB000000U &&
-                w[7] == 0xE5950000U &&
-                (w[8] & 0xFF000000U) == 0xEB000000U) {
-                const uint32_t pSave = DecodeArmBlTarget(pc + 0x00U, w[0]);
-                const uint32_t cSave = DecodeArmBlTarget(pc + 0x18U, w[6]);
-                const uint32_t sSave = DecodeArmBlTarget(pc + 0x20U, w[8]);
-                uint32_t s0 = 0U, s0c = 0U, s10 = 0U;
-                if (isTextPc(pSave) && isTextPc(cSave) && isTextPc(sSave) &&
-                    mem.Read32(sSave + 0x00U, &s0) && s0 == 0xE92D4010U &&
-                    mem.Read32(sSave + 0x0CU, &s0c) && s0c == 0xE5C40158U &&
-                    mem.Read32(sSave + 0x10U, &s10) && s10 == 0xE5D40160U) {
-                    prepareSavePc = pSave;
-                    copySavePc = cSave;
-                    startSavePc = sSave;
-                    break;
-                }
+        if (ReadGuestPtr(mem, uiAddrs->MapPauseMgrInstance, &mapPauseMgr)) {
+            uint32_t mapPauseMenu = 0U;
+            uint32_t vtable = 0U;
+            if (ReadGuestPtr(mem, mapPauseMgr + Nsmb2UiOffsets::kMapPauseMgrMenuOff, &mapPauseMenu) &&
+                mem.Read32(mapPauseMenu, &vtable) &&
+                tryResolveAtMainBeginSlot(vtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff)) {
+                return;
             }
         }
-        if (prepareSavePc == 0U || copySavePc == 0U || startSavePc == 0U) {
+
+        // One-shot .rodata vtable scan so MapPauseMenu resolves on Frame 0 before
+        // World Map Pause has ever been opened!
+        if (mMapPauseQolRodataScanned || buildInfo->Segments.RodataSize <= kSavingExecDelta + 4U) {
             return;
         }
-
-        mMapPauseQol.Resolved = true;
-        mMapPauseQol.MainBeginSlot = mainBeginSlot;
-        mMapPauseQol.MainBeginOrigPc = mainBeginPc;
-        mMapPauseQol.MainExecSlot = mainExecSlot;
-        mMapPauseQol.MainExecOrigPc = mainExecPc;
-        mMapPauseQol.PrepareSavePc = prepareSavePc;
-        mMapPauseQol.CopyToSaveBufferPc = copySavePc;
-        mMapPauseQol.StartSavePc = startSavePc;
+        mMapPauseQolRodataScanned = true;
+        const uint32_t roStart = buildInfo->Segments.RodataAddress;
+        const uint32_t roEnd = roStart + buildInfo->Segments.RodataSize - kSavingExecDelta;
+        for (uint32_t slot = roStart; slot + 4U <= roEnd; slot += 4U) {
+            if (tryResolveAtMainBeginSlot(slot)) {
+                return;
+            }
+        }
     }
 
     // Scoped World Map Pause "Save" unlock: temporarily ORs bit 0 into
@@ -1474,6 +1510,10 @@ class Nsmb2CoopHooks {
 
     // Silent post-level autosave state machine (runs on CourseSelect idle after
     // clearing any Main Game course, invoking NSMB2's own permanent save chain).
+    // Note: Returning to World Map after any level clear triggers TotalCoin's
+    // mode-2 coin-tally save (EUR 0x3281C8), which briefly sets SaveMgr::busy=1
+    // WITHOUT saving course clears. We wait cleanly for saveBusy == 0 and
+    // currentEvent == Idle, then invoke the idempotent permanent save chain.
     template <typename Memory>
     uint32_t MaybeStepAutosave(uint32_t* r, Memory& mem,
                                nsmb2_coop::Nsmb2SceneId scene,
@@ -1483,7 +1523,6 @@ class Nsmb2CoopHooks {
             if (!AutosaveAfterLevelEnabled()) {
                 mAutosaveInMainCourse = false;
                 mAutosavePending = false;
-                mAutosaveSawNativeSave = false;
             }
             return resumePc;
         }
@@ -1501,14 +1540,14 @@ class Nsmb2CoopHooks {
                 mAutosaveInMainCourse = true;
             }
             mAutosavePending = false;
-            mAutosaveSawNativeSave = false;
             return resumePc;
         }
         if (scene != nsmb2_coop::Nsmb2SceneId::CourseSelect) {
-            if (scene != nsmb2_coop::Nsmb2SceneId::CourseIn) {
+            if (scene != nsmb2_coop::Nsmb2SceneId::CourseIn &&
+                scene != nsmb2_coop::Nsmb2SceneId::Congratulation &&
+                scene != nsmb2_coop::Nsmb2SceneId::ExceedCoinNum) {
                 mAutosaveInMainCourse = false;
                 mAutosavePending = false;
-                mAutosaveSawNativeSave = false;
             }
             return resumePc;
         }
@@ -1524,9 +1563,9 @@ class Nsmb2CoopHooks {
             mAutosaveInMainCourse = false;
             uint32_t courseResult = 0U;
             if (mem.Read32(gameData + Nsmb2UiOffsets::kGameDataCourseResultOff, &courseResult) &&
-                courseResult == Nsmb2UiOffsets::kGameDataCourseResultCleared) {
+                (courseResult == Nsmb2UiOffsets::kGameDataCourseResultCleared ||
+                 courseResult == Nsmb2UiOffsets::kGameDataCourseResultSecretCleared)) {
                 mAutosavePending = true;
-                mAutosaveSawNativeSave = false;
             }
         }
         if (!mAutosavePending) {
@@ -1534,11 +1573,7 @@ class Nsmb2CoopHooks {
         }
 
         uint8_t saveBusy = 1U;
-        if (!mem.Read8(saveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, &saveBusy)) {
-            return resumePc;
-        }
-        if (saveBusy != 0U) {
-            mAutosaveSawNativeSave = true;
+        if (!mem.Read8(saveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, &saveBusy) || saveBusy != 0U) {
             return resumePc;
         }
 
@@ -1559,10 +1594,6 @@ class Nsmb2CoopHooks {
         }
 
         mAutosavePending = false;
-        if (mAutosaveSawNativeSave) {
-            mAutosaveSawNativeSave = false;
-            return resumePc;
-        }
 
         uint8_t activeSlot = 0xFFU;
         if (!mem.Read8(gameData + Nsmb2UiOffsets::kGameDataActiveSaveSlotOff, &activeSlot) ||
@@ -2929,12 +2960,12 @@ class Nsmb2CoopHooks {
     starboard::coop::GuestCallChain mMapSaveChain{};
     starboard::coop::GuestCallChain mAutosaveChain{};
     MapPauseQolTargets mMapPauseQol{};
+    bool mMapPauseQolRodataScanned = false;
     bool mBowserFlagSpoofed = false;
     uint32_t mSavedBowserFlagAddr = 0U;
     uint8_t mSavedBowserFlagOrig = 0U;
     bool mAutosaveInMainCourse = false;
     bool mAutosavePending = false;
-    bool mAutosaveSawNativeSave = false;
     uint32_t mAutosavePendingGameData = 0U;
     uint32_t mAutosavePendingSaveMgr = 0U;
     uint8_t mAutosavePendingSlot = 0U;

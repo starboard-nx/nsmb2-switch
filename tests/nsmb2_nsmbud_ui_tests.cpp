@@ -369,14 +369,15 @@ void TestProfileInvariants() {
     const float timerInkH = 20.37F * timer.Scale;
     const float livesInkH = 17.30F * lives.Scale;
     const float coinsInkH = 20.00F * coins.Scale;
-    Require(std::fabs(scoreInkH - timerInkH) <= 0.15F &&
-                std::fabs(livesInkH - coinsInkH) <= 0.15F &&
-                std::fabs(livesInkH - scoreInkH) <= 0.15F,
-            "All 4 in-course digit counters must match measured visible ink height within 0.15u");
+    Require(timerInkH > scoreInkH && scoreInkH >= 10.5F &&
+                std::fabs(livesInkH - coinsInkH) <= 0.15F,
+            "Timer must read clearly larger than tucked Score below it, while Lives and Coins match");
     const float timerInkBottom = timer.TargetY + (0.11F + 20.37F) * timer.Scale;
     const float scoreInkTop = score1p.TargetY + 4.72F * score1p.Scale;
-    Require(scoreInkTop >= timerInkBottom + 3.0F && scoreInkTop <= timerInkBottom + 9.0F,
-            "Score must stack cleanly below Timer with crisp vertical spacing (3u..9u)");
+    const float scoreBoxBottom = score1p.TargetY + 26.6F * score1p.Scale;
+    Require(scoreInkTop >= timerInkBottom + 2.0F && scoreInkTop <= timerInkBottom + 8.0F &&
+                scoreBoxBottom <= 39.0F,
+            "Score must tuck cleanly under Timer with comfortable headroom above upper W1-1 brick blocks");
 
     // 4. Original 3DS Title & Pause Menu rules never dim the 16:9 scene unnecessarily.
     Require(kNsmb2TitleMenuLayout.DimAlphaScale == 0.0F &&
@@ -1015,15 +1016,15 @@ void TestOverlayModesAndRendering() {
             const float badgeRadius = std::max(18.0F, 20.0F * s) * 0.5F;
             const float blStarCoinsRight = 85.3F * scale;
             const float brTotalCoinsLeft = cw - 99.0F * scale; // 0.55x TotalCoin ribbon
-            Require(centerErr < 0.5F && m.Y > ch * 0.74F && (m.Y + m.H) < ch - 20.0F * s,
-                    "Floating World Map strip sits cleanly centered near the bottom edge at 720p & 1080p");
+            Require(centerErr < 0.5F && m.Y > ch * 0.68F && (m.Y + m.H) < ch - 20.0F * s,
+                    "World Map P_MapBace strip sits cleanly centered near the bottom edge at 720p & 1080p");
             Require(badge.X > m.X + m.W && badge.Y >= m.Y && badge.Y <= m.Y + m.H,
-                    "World Map (-) badge tucks cleanly beside the right edge of the floating strip");
+                    "World Map (-) badge tucks cleanly beside the right edge of the strip");
             Require(m.X >= blStarCoinsRight + 70.0F * s,
-                    "Floating World Map strip leaves wide clearance from Bottom-Left Star Coins & FPS");
-            Require(m.X + m.W <= brTotalCoinsLeft - 45.0F * s &&
-                        badge.X + badgeRadius <= brTotalCoinsLeft - 20.0F * s,
-                    "Floating World Map strip and (-) badge never overlap Bottom-Right Total Coins");
+                    "World Map strip leaves wide clearance from Bottom-Left Star Coins & FPS");
+            Require(m.X + m.W <= brTotalCoinsLeft - 38.0F * s &&
+                        badge.X + badgeRadius <= brTotalCoinsLeft - 14.0F * s,
+                    "World Map strip and (-) badge never overlap Bottom-Right Total Coins");
         }
 
         snap.CourseSelectValid = true;
@@ -1256,13 +1257,13 @@ void TestOverlayModesAndRendering() {
             const auto pm1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, false, 0U);
             const auto pm2p1 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 0U);
             const auto pm2p2 = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, 1U);
-            Require(r1.X < cw * 0.12F && r1.Y > ch * 0.70F && (r1.Y + r1.H) < cornerPillTop - 10.0F * scale,
-                    "1P Reserve medallion must sit cleanly in Bottom-Left safe corner above FPS pill");
+            Require(r1.X < cw * 0.12F && r1.Y > ch * 0.78F && (r1.Y + r1.H) < cornerPillTop - 1.5F * scale,
+                    "1P Reserve medallion must sit lowered cleanly in Bottom-Left safe corner above FPS pill");
             Require(r2p1.X < cw * 0.12F && (r2p2.X + r2p2.W) > cw * 0.88F &&
                         std::fabs((r2p1.X) - (cw - (r2p2.X + r2p2.W))) < 1.0F &&
                         std::fabs(r2p1.Y - r2p2.Y) < 0.5F &&
-                        (r2p1.Y + r2p1.H) < cornerPillTop - 10.0F * scale,
-                    "2P Reserve medallions must mirror symmetrically in Bottom-Left & Bottom-Right above FPS/Clock pills");
+                        (r2p1.Y + r2p1.H) < cornerPillTop - 1.5F * scale,
+                    "2P Reserve medallions must mirror symmetrically in lowered Bottom-Left & Bottom-Right above FPS/Clock pills");
             Require(pm1.X > r1.X + r1.W && std::fabs((pm1.Y + pm1.H * 0.5F) - (r1.Y + r1.H * 0.5F)) < 1.0F &&
                         pm2p1.X > r2p1.X + r2p1.W && (pm2p2.X + pm2p2.W) < r2p2.X,
                     "1P & 2P P-Meters must sit horizontally beside their respective bottom-corner medallions");

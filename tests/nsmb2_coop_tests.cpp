@@ -2845,8 +2845,9 @@ void TestGameplayQolToggles() {
     constexpr uint32_t kSaveMgr = 0x14024000U;
     constexpr uint32_t kWmMgr = 0x14025000U;
     constexpr uint32_t kMapPauseMgr = 0x14026000U;
+    constexpr uint32_t kMapPauseMenu = 0x14026400U;
     constexpr uint32_t kWipeTop = 0x14027000U;
-    // Place synthetic MapPauseMgr vtable inside EUR immutable .rodata range!
+    // Place synthetic MapPauseMenu vtable inside EUR immutable .rodata range!
     const uint32_t kMapPauseVtable = eurBuild.Segments.RodataAddress + 0x1000U;
     const uint32_t kMainBeginPc = eurBuild.Segments.TextAddress + 0x20000U;
     const uint32_t kMainExecPc = eurBuild.Segments.TextAddress + 0x20200U;
@@ -2864,9 +2865,11 @@ void TestGameplayQolToggles() {
     mem.PutU32(uiAddrs->GameDataInstance, kGameData);
     mem.PutU32(uiAddrs->SaveMgrInstance, kSaveMgr);
     mem.PutU32(uiAddrs->MapPauseMgrInstance, kMapPauseMgr);
-    mem.PutU32(kMapPauseMgr, kMapPauseVtable);
+    // MapPauseMgr + 0x4C starts NULL before World Map Pause opens -> .rodata scan resolves on Frame 0!
+    mem.PutU32(kMapPauseMgr + Nsmb2UiOffsets::kMapPauseMgrMenuOff, 0U);
+    mem.PutU32(kMapPauseMenu, kMapPauseVtable);
 
-    // Populate MapPauseMgr vtable slots & verified ARM32 opcodes.
+    // Populate MapPauseMenu vtable slots (+0x44, +0x48, +0x90) & verified ARM32 opcodes.
     mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff, kMainBeginPc);
     mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff, kMainExecPc);
     mem.PutU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableSavingExecOff, kSavingExecPc);
@@ -2952,15 +2955,15 @@ void TestGameplayQolToggles() {
         qol.SetAlwaysSaveOnMapEnabled(true);
         Require(qol.Update(mem) && qol.GetStats().MapPauseQolResolved &&
                     qol.GetStats().MapPauseSavePatched,
-                "AlwaysSaveOnMap must resolve MapPauseMgr vtable + patch State_MainMenu begin/exec");
+                "AlwaysSaveOnMap must resolve MapPauseMenu vtable via Frame-0 .rodata scan even before Pause opens");
         Require(mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff) == kQolMapPauseMainBeginPc &&
                     mem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff) == kQolMapPauseMainExecPc,
-                "MapPauseMgr vtable slots +0x3C and +0x40 must point to QoL save-unlock hooks");
+                "MapPauseMenu vtable slots +0x44 and +0x48 must point to QoL save-unlock hooks");
 
         // Pre-Bowser file: [GameData + 0x31A] = 0x12 ((0x12 & 0x0D) == 0, unrelated bits preserved!).
         mem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0x12U);
         uint32_t regs[16]{};
-        regs[0] = kMapPauseMgr;
+        regs[0] = kMapPauseMenu;
         regs[13] = 0x0FF00000U;
         regs[14] = 0x00370000U;
         StarboardCtr::TitleCheatGuestState st{regs};
@@ -3084,18 +3087,33 @@ void TestGameplayQolToggles() {
                     nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 1U,
                 "Autosave must fire exactly once per cleared course");
 
-        // Tower/Castle clear where native SaveMgr::busy != 0 ran during World Map entry -> skip duplicate!
+        // Normal level clear where TotalCoin mode-2 save pulses SaveMgr::busy=1 on World Map
+        // entry -> MUST wait cleanly for saveBusy==0 and STILL fire permanent autosave!
+        // Also tests secret exit (courseResult == 3) + intermediate ExceedCoinNum scene!
         mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
                    static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
         (void)qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc);
         mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
-                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
-        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 1U); // native save running!
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::ExceedCoinNum));
         (void)qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc);
-        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 0U); // native save finished!
+        mem.PutU32(kGameData + Nsmb2UiOffsets::kGameDataCourseResultOff,
+                   Nsmb2UiOffsets::kGameDataCourseResultSecretCleared);
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 1U); // TotalCoin mode-2 save busy!
         Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
                     nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 1U,
-                "Autosave must skip duplicate save when native Tower/Castle save already ran");
+                "Autosave must wait while TotalCoin mode-2 SaveMgr::busy is 1");
+        mem.PutU8(kSaveMgr + Nsmb2UiOffsets::kSaveMgrBusyOff, 0U); // TotalCoin save finished!
+        Require(qol.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                    nextPc == kPrepareSavePc && regs[0] == kGameData &&
+                    regs[14] == kQolAutosaveCopyPc,
+                "Autosave must STILL trigger permanent save after TotalCoin busy pulse and secret exit");
+        Require(qol.ExecuteHook(kQolAutosaveCopyPc, st, mem, &nextPc) && nextPc == kCopySavePc &&
+                    qol.ExecuteHook(kQolAutosaveStartPc, st, mem, &nextPc) && nextPc == kStartSavePc &&
+                    qol.ExecuteHook(kQolAutosaveDonePc, st, mem, &nextPc) &&
+                    nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 2U,
+                "Second permanent autosave after TotalCoin busy pulse must complete cleanly");
     }
 }
 

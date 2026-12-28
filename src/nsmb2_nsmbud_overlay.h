@@ -129,27 +129,28 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kStarCoinScale = 0.64F;
 
     // Bottom-Corner NSMBUD Reserve Item & Slim Borderless Auto-Hide P-Meter:
-    // Keeps top-center 100% open for jumps and overhead ? blocks, and sits at
-    // cy = 198.0u (y = 183..213u) cleanly above bottom-left FPS & bottom-right
-    // Clock pills (which start at y >= 229u)!
-    //   1P Solo:  Bottom-left safe corner (cx = 24.0u, cy = 198.0u, diam = 30.0u)
-    //             with compact Switch D-Pad Up cross badge (r = 4.4u) & borderless
-    //             auto-hide P-Meter directly to its right ([44..106, 192.25..203.75]).
-    //   2P Co-op: Symmetrical P1 bottom-left (cx = 24.0u) + P2 bottom-right
-    //             (cx = canvasW - 24.0u), diam = 28.0u, compact D-Pad Up badge
-    //             (r = 4.2u), and mirrored borderless auto-hide P-Meters extending inward.
-    static constexpr float kReserveTargetX = 24.0F;
-    static constexpr float kReserveTargetY = 198.0F;
-    static constexpr float kReserveRingDiameterUpper = 30.0F;
-    static constexpr float kReserveDpadBadgeRadius1P = 4.4F;
-    static constexpr float kReserveDpadBadgeRadius2P = 4.2F;
-    static constexpr float kReserveDpadBadgeX = 34.8F;
-    static constexpr float kReserveDpadBadgeY = 208.8F;
-    static constexpr float kReserve2PCornerMarginX = 24.0F;
-    static constexpr float kReserve2PTargetY = 198.0F;
-    static constexpr float kReserve2PDiameterUpper = 28.0F;
-    static constexpr float kPMeterInnerGapX = 43.0F;
-    static constexpr float kPMeterOuterX = 105.0F;
+    // Keeps top-center 100% open for jumps and overhead ? blocks, and sits tucked
+    // cleanly into the bottom corner at cy = 212.5u (y = 198.5..226.5u, badge bottom
+    // 226.8u = 680 px at 720p) well below foreground blocks while still clearing
+    // bottom-left FPS & bottom-right Clock pills (which start at y >= 229u / 688 px)!
+    //   1P Solo:  Bottom-left safe corner (cx = 22.0u, cy = 212.5u, diam = 28.0u)
+    //             with compact Switch D-Pad Up cross badge (r = 4.2u) & borderless
+    //             auto-hide P-Meter directly to its right ([40..102, 206.75..218.25]).
+    //   2P Co-op: Symmetrical P1 bottom-left (cx = 22.0u) + P2 bottom-right
+    //             (cx = canvasW - 22.0u), diam = 27.0u, compact D-Pad Up badge
+    //             (r = 4.0u), and mirrored borderless auto-hide P-Meters extending inward.
+    static constexpr float kReserveTargetX = 22.0F;
+    static constexpr float kReserveTargetY = 212.5F;
+    static constexpr float kReserveRingDiameterUpper = 28.0F;
+    static constexpr float kReserveDpadBadgeRadius1P = 4.2F;
+    static constexpr float kReserveDpadBadgeRadius2P = 4.0F;
+    static constexpr float kReserveDpadBadgeX = 32.1F;
+    static constexpr float kReserveDpadBadgeY = 222.6F;
+    static constexpr float kReserve2PCornerMarginX = 22.0F;
+    static constexpr float kReserve2PTargetY = 212.5F;
+    static constexpr float kReserve2PDiameterUpper = 27.0F;
+    static constexpr float kPMeterInnerGapX = 40.0F;
+    static constexpr float kPMeterOuterX = 102.0F;
     static constexpr float kPMeterHeightUpper = 11.5F;
     static constexpr size_t kReserveIconCount = 6U;
 
@@ -177,15 +178,16 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
-    // Floating transparent World Map strip bounds matching LowerHudRegion 6
-    // (CourseSelectParts nodes & paths [27.4..292.6, 13.7..76.3] anchored at
-    // (160, 80) -> (200, 228), Scale = 0.66F, WideSide = 0.0F; zero opaque card).
-    static constexpr float kWorldMapSrcLeft = 27.4F;
-    static constexpr float kWorldMapSrcTop = 13.7F;
-    static constexpr float kWorldMapSrcRight = 292.6F;
-    static constexpr float kWorldMapSrcBottom = 76.3F;
-    static constexpr float kWorldMapLiftScale = 0.66F;
-    static constexpr float kWorldMapLiftAnchorY = 80.0F;
+    // World Map overview strip bounds matching LowerHudRegion 6 (P_MapBaceL/C/R
+    // rounded white map card [9..311.5, 0..88] + CourseSelectParts nodes & paths,
+    // anchored at (160, 88) -> (200, 228), Scale = 0.64F, WideSide = 0.0F;
+    // excludes P_BasePattern_00 outer lower-screen backdrop cleanly!).
+    static constexpr float kWorldMapSrcLeft = 9.0F;
+    static constexpr float kWorldMapSrcTop = 0.0F;
+    static constexpr float kWorldMapSrcRight = 311.5F;
+    static constexpr float kWorldMapSrcBottom = 88.0F;
+    static constexpr float kWorldMapLiftScale = 0.64F;
+    static constexpr float kWorldMapLiftAnchorY = 88.0F;
     static constexpr float kWorldMapLiftTargetY = 228.0F;
 
     // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00

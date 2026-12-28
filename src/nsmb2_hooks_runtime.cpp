@@ -4,6 +4,7 @@
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
+#include "nsmb2_file_select_layout.h"
 #include "nsmb2_nsmbud_overlay.h"
 #include "nsmb2_runtime_hooks.h"
 #include "nsmb2_ui_guest_state.h"
@@ -459,6 +460,16 @@ std::atomic<int32_t>& PendingPauseButtonId() noexcept {
     return buttonId;
 }
 
+std::atomic<uint32_t>& CachedOpeningBgmSoundMgrPtr() noexcept {
+    static std::atomic<uint32_t> addr{0U};
+    return addr;
+}
+
+std::atomic<bool>& OpeningBgmSoundMgrScanned() noexcept {
+    static std::atomic<bool> scanned{false};
+    return scanned;
+}
+
 StarboardCtr::CutsceneSkipStatus Nsmb2CutsceneSkipQueryStatus(void*) noexcept {
     StarboardCtr::CutsceneSkipStatus status{};
     status.Mode = StarboardCtr::CutsceneSkipTriggerMode::HoldPlus;
@@ -639,6 +650,8 @@ void Nsmb2OverlayShutdown() noexcept {
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
+    CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
+    OpeningBgmSoundMgrScanned().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1DpadUpHeld().store(false, std::memory_order_release);
@@ -673,6 +686,7 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
     std::fprintf(stderr,
                  "NSMB2_COOP_HOOKS enabled=%d support=%u region=%.*s root_hook=%d wipe_hook=%d "
                  "title_match_hook=%d title_mode_hook=%d course_pause_hook=%d "
+                 "map_qol=%d map_save_hook=%d "
                  "cam_dyn=%d cam_hooks=%d/%d "
                  "player_collision=%d collision_hook=%d "
                  "npad_players=%u unreadable_checks=%u\n",
@@ -684,6 +698,8 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
                  s.TitleMatchPatched ? 1 : 0,
                  s.TitleModePatched ? 1 : 0,
                  s.CoursePausePatched ? 1 : 0,
+                 s.MapPauseQolResolved ? 1 : 0,
+                 s.MapPauseSavePatched ? 1 : 0,
                  coop.DynamicCameraEnabled() ? 1 : 0,
                  s.CourseSceneExecPatched ? 1 : 0,
                  s.PlayerObjExecPatched ? 1 : 0,
@@ -711,6 +727,17 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
             const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, *uiAddrs);
             if (triggered) {
                 OpeningSkipPending().store(false, std::memory_order_release);
+                uint32_t soundMgrPtr = CachedOpeningBgmSoundMgrPtr().load(std::memory_order_acquire);
+                if (soundMgrPtr == 0U && build != nullptr &&
+                    !OpeningBgmSoundMgrScanned().exchange(true, std::memory_order_acq_rel)) {
+                    soundMgrPtr = TryResolveOpeningBgmSoundMgrPtr(memory, *build);
+                    if (soundMgrPtr != 0U) {
+                        CachedOpeningBgmSoundMgrPtr().store(soundMgrPtr, std::memory_order_release);
+                    }
+                }
+                if (soundMgrPtr != 0U) {
+                    (void)TryFadeOutNsmb2OpeningDemoBgm(memory, soundMgrPtr);
+                }
             }
         }
         if (TitleAttractSkipPending().load(std::memory_order_acquire)) {
@@ -766,6 +793,8 @@ void Nsmb2CheatsResetIdleState() noexcept {
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
+    CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
+    OpeningBgmSoundMgrScanned().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1DpadUpHeld().store(false, std::memory_order_release);
@@ -783,6 +812,8 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
+    CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
+    OpeningBgmSoundMgrScanned().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1DpadUpHeld().store(false, std::memory_order_release);
@@ -806,6 +837,8 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
+    CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
+    OpeningBgmSoundMgrScanned().store(false, std::memory_order_release);
     P1ZrHeld().store(false, std::memory_order_release);
     P1ZlHeld().store(false, std::memory_order_release);
     P1DpadUpHeld().store(false, std::memory_order_release);
@@ -946,23 +979,24 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         return false;
     }
     // One-time safe migration for existing Switch SD cards upgrading from
-    // v1/v2/v3/v4 defaults to v5 Zero-Hitch 4K defaults:
-    //   - hd_texture_max_dim = 2048 (fixes 1.6x-2.3x blur on W1-Tower & Toad's House!)
-    //   - deko3d_aniso = 4          (eliminates aniso stall while keeping 4x crispness)
-    //   - deko3d_early_submit = 0   (removes gpu_idle_ms & mid-scene barriers)
-    //   - post_tune = "look=neutral cas=0.0 edgeaa=1.0" + fxaa=1 + post_grade=1
-    // Preserves any explicit custom user tweaks (custom post_tune, post-v3 fxaa,
-    // custom non-8 aniso, custom hd_texture_max_dim / deko3d_early_submit, grade,
-    // and budgets) and writes .nsmb2_v5_zero_hitch_4k so later Settings edits stay!
+    // v1..v5 defaults to v6 Wave 11 Crisp 2x MSAA defaults:
+    //   - post_tune = "look=neutral cas=0.0 edgeaa=0.0" (sharp mortar/bricks + 9-GPR 307 MHz resolve)
+    //   - deko3d_aniso = 8                              (crisp 8x handheld/docked AF)
+    //   - hd_texture_max_dim = 2048, deko3d_early_submit = 0, fxaa = 1, post_grade = 1
+    // Preserves any explicit custom user overrides and writes .nsmb2_v6_wave11_crisp
+    // so subsequent Settings edits persist untouched!
     const std::string dir(configDir);
-    const std::string v5MarkerPath = dir + "/.nsmb2_v5_zero_hitch_4k";
-    struct stat v5MarkerSt {};
-    if (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0) {
+    const std::string v6MarkerPath = dir + "/.nsmb2_v6_wave11_crisp";
+    struct stat v6MarkerSt {};
+    if (stat(v6MarkerPath.c_str(), &v6MarkerSt) == 0) {
         return false;
     }
+    const std::string v5MarkerPath = dir + "/.nsmb2_v5_zero_hitch_4k";
+    struct stat v5MarkerSt {};
+    const bool hasV5Marker = (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0);
     const std::string v4MarkerPath = dir + "/.nsmb2_v4_msaa_edgeaa";
     struct stat v4MarkerSt {};
-    const bool hasV4Marker = (stat(v4MarkerPath.c_str(), &v4MarkerSt) == 0);
+    const bool hasV4Marker = hasV5Marker || (stat(v4MarkerPath.c_str(), &v4MarkerSt) == 0);
     const std::string v2MarkerPath = dir + "/.nsmb2_v2_1080p";
     struct stat v2MarkerSt {};
     const bool hasV2Marker = (stat(v2MarkerPath.c_str(), &v2MarkerSt) == 0);
@@ -1043,25 +1077,35 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         writeAtomic(v4MarkerPath, "1\n");
     }
 
-    // v4 -> v5 Zero-Hitch + 4K-Reference defaults (upgrade exact old aniso=8 -> 4,
-    // seed hd_texture_max_dim=2048 and deko3d_early_submit=0 without clobbering
-    // explicit user values!).
+    if (!hasV5Marker) {
+        const std::string hdMaxDimPath = dir + "/hd_texture_max_dim";
+        if (!readTrimmed(hdMaxDimPath, cur) || cur.empty()) {
+            writeAtomic(hdMaxDimPath, "2048\n");
+        }
+
+        const std::string earlySubmitPath = dir + "/deko3d_early_submit";
+        if (!readTrimmed(earlySubmitPath, cur) || cur.empty()) {
+            writeAtomic(earlySubmitPath, "0\n");
+        }
+
+        writeAtomic(v5MarkerPath, "1\n");
+    }
+
+    // v5 -> v6 Wave 11 Crisp defaults: upgrade untouched old post_tune
+    // ("look=neutral cas=0.0 edgeaa=1.0") -> edgeaa=0.0 and untouched old
+    // deko3d_aniso ("4") -> "8" while preserving any explicit user overrides.
+    const std::string postTunePath = dir + "/post_tune";
+    if (!readTrimmed(postTunePath, cur) || cur.empty() ||
+        cur == "look=neutral cas=0.20" || cur == "look=neutral cas=0.0 edgeaa=1.0") {
+        writeAtomic(postTunePath, kNsmb2DefaultPostTune);
+    }
+
     const std::string anisoPath = dir + "/deko3d_aniso";
-    if (!readTrimmed(anisoPath, cur) || cur.empty() || cur == "8") {
-        writeAtomic(anisoPath, "4\n");
+    if (!readTrimmed(anisoPath, cur) || cur.empty() || cur == "4") {
+        writeAtomic(anisoPath, "8\n");
     }
 
-    const std::string hdMaxDimPath = dir + "/hd_texture_max_dim";
-    if (!readTrimmed(hdMaxDimPath, cur) || cur.empty()) {
-        writeAtomic(hdMaxDimPath, "2048\n");
-    }
-
-    const std::string earlySubmitPath = dir + "/deko3d_early_submit";
-    if (!readTrimmed(earlySubmitPath, cur) || cur.empty()) {
-        writeAtomic(earlySubmitPath, "0\n");
-    }
-
-    writeAtomic(v5MarkerPath, "1\n");
+    writeAtomic(v6MarkerPath, "1\n");
     return true;
 }
 
@@ -1099,6 +1143,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
     const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(
         reader, outFiles, QueryNsmb2SyncBootPreloadBudgetBytes());
     const uint32_t doorIconsApplied = ApplyNsmb2DoorStickIconOverrides(reader, outFiles);
+    const uint32_t fileSelectPanesPatched = ApplyNsmb2FileSelectLayoutOverrides(reader, outFiles);
 #if defined(__SWITCH__)
     const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
         reader, &ComputeNsmb2SwitchCtpkLegacyHash, nullptr, outFiles);
@@ -1112,7 +1157,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
     std::fprintf(
         stderr,
         "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) sync_budget=%llu (%.0f MiB) "
-        "skipped_budget=%zu failed=%zu door_icons=%u\n",
+        "skipped_budget=%zu failed=%zu door_icons=%u fs_lives=%u\n",
         preloadStats.FilesLoaded,
         static_cast<unsigned long long>(preloadStats.BytesLoaded),
         static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
@@ -1120,7 +1165,8 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
         static_cast<double>(preloadStats.BudgetBytes) / (1024.0 * 1024.0),
         preloadStats.FilesSkippedBudget,
         preloadStats.FilesFailedRead,
-        doorIconsApplied);
+        doorIconsApplied,
+        fileSelectPanesPatched);
     std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
 }
 

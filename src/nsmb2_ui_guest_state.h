@@ -389,21 +389,24 @@ inline constexpr int32_t kCommonWindowBtnIdQuit = 10;
 // Verified 0x00497728 (GameData::isBowserCleared): [GameData + 0x31A] & 0x0D != 0 unlocks Save vs Quick Save.
 inline constexpr uint32_t kGameDataBowserClearFlags = 0x031AU;
 inline constexpr uint8_t kGameDataBowserClearMask = 0x0DU;
-// Verified EUR 0x003CDD88..0x003CDE68 & 0x002B42C4: [GameData + 0x10] holds the
-// last course outcome (0=none, 1=failed/exited, 2=cleared, 3=special/gameover).
+// Verified EUR 0x003CDD88..0x003CDE68 & 0x002C3208..0x002C3214: [GameData + 0x10]
+// holds the last course outcome (0=none, 1=failed/exited, 2=normal clear, 3=secret clear).
 inline constexpr uint32_t kGameDataCourseResultOff = 0x0010U;
 inline constexpr uint32_t kGameDataCourseResultCleared = 2U;
-// Verified EUR MapPauseMgr::State_Saving::exec (0x0037EB4C): [GameData + 0x1052]
+inline constexpr uint32_t kGameDataCourseResultSecretCleared = 3U;
+// Verified EUR MapPauseMenu::State_Saving::exec (0x0037EB4C): [GameData + 0x1052]
 // holds the active save file slot (0..2), and [SaveMgr + 0x160] is nonzero while busy.
 inline constexpr uint32_t kGameDataActiveSaveSlotOff = 0x1052U;
 inline constexpr uint32_t kSaveMgrBusyOff = 0x0160U;
-// Verified EUR MapPauseMgr vtable (0x005BF6B0):
-//   +0x3C = State_MainMenu::begin (0x0037ECC8)
-//   +0x40 = State_MainMenu::exec  (0x0037EA00)
-//   +0x88 = State_Saving::exec    (0x0037EAF4 -> prepareSave / copyToSaveBuffer / startSave)
-inline constexpr uint32_t kMapPauseVtableMainBeginOff = 0x3CU;
-inline constexpr uint32_t kMapPauseVtableMainExecOff = 0x40U;
-inline constexpr uint32_t kMapPauseVtableSavingExecOff = 0x88U;
+// Verified EUR MapPauseMenu vtable (0x005BF6A8, stored on [MapPauseMgr + 0x4C]
+// once World Map Pause opens, and located in .rodata on Frame 0 via scan):
+//   +0x44 = State_MainMenu::begin (0x0037ECC8)
+//   +0x48 = State_MainMenu::exec  (0x0037EA00)
+//   +0x90 = State_Saving::exec    (0x0037EAF4 -> prepareSave / copyToSaveBuffer / startSave)
+inline constexpr uint32_t kMapPauseMgrMenuOff = 0x4CU;
+inline constexpr uint32_t kMapPauseVtableMainBeginOff = 0x44U;
+inline constexpr uint32_t kMapPauseVtableMainExecOff = 0x48U;
+inline constexpr uint32_t kMapPauseVtableSavingExecOff = 0x90U;
 
 // CourseSelect_00 offsets (verified at 0x00360878..0x00360908):
 //   +0x01E0: 88-entry nw::lyt::Pane* array; [pane + 0xB7] & 1 = IsVisible.
@@ -467,6 +470,33 @@ inline constexpr uint32_t kOpeningDemoTitleStateOff = 0x6579U;
 inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoTitleTimerOff = 0x6594U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
+
+// Verified EUR BgmMgr::handleOpeningDemoBgm (0x0028B644) + SoundHandle::Stop
+// (0x001390C0 -> 0x00199CE0 + 0x0019A1CC): OpeningDemo alternates its 4 BGM
+// streams (0x0100005E..0x01000061) across SoundArchiveMgr +0x2C and +0x30.
+inline constexpr uint32_t kSoundArchiveMgrOpeningHandle0Off = 0x2CU;
+inline constexpr uint32_t kSoundArchiveMgrOpeningHandle1Off = 0x30U;
+inline constexpr uint32_t kBasicSoundVolumeTargetOff = 0x64U;
+inline constexpr uint32_t kBasicSoundVolumeStartOff = 0x68U;
+inline constexpr uint32_t kBasicSoundFadeFramesOff = 0x6CU;
+inline constexpr uint32_t kBasicSoundFadeElapsedOff = 0x70U;
+inline constexpr uint32_t kBasicSoundAutoStopFlagOff = 0x85U;
+inline constexpr uint32_t kBasicSoundStopGuardAOff = 0x88U;
+inline constexpr uint32_t kBasicSoundStopGuardBOff = 0x94U;
+inline constexpr uint32_t kOpeningBgmSigFastPc = 0x0028B664U;
+inline constexpr uint32_t kOpeningBgmSigWord0 = 0xE280602CU; // add r6, r0, #0x2c
+inline constexpr uint32_t kOpeningBgmSigWord1 = 0xE2805030U; // add r5, r0, #0x30
+inline constexpr uint32_t kOpeningBgmSigWord2 = 0x379FF101U; // ldrlo pc, [pc, r1, lsl #2]
+inline constexpr uint32_t kOpeningBgmLiteralOff = 0xBCU;
+inline constexpr uint32_t kOpeningBgmId0Off = 0xC0U;
+inline constexpr uint32_t kOpeningBgmId1Off = 0xC4U;
+inline constexpr uint32_t kOpeningBgmId2Off = 0xC8U;
+inline constexpr uint32_t kOpeningBgmId3Off = 0xCCU;
+inline constexpr uint32_t kOpeningBgmId0 = 0x0100005EU;
+inline constexpr uint32_t kOpeningBgmId1 = 0x0100005FU;
+inline constexpr uint32_t kOpeningBgmId2 = 0x01000060U;
+inline constexpr uint32_t kOpeningBgmId3 = 0x01000061U;
+inline constexpr uint32_t kOpeningBgmFadeFrames = 20U;
 
 // WipeMgr / FaderBase offsets (verified 0x002554D8..0x00255648, 0x0043759C..0x00437724,
 // 0x0038E944..0x0038E9A0, 0x004B2F9C):
@@ -1485,6 +1515,108 @@ template <typename Memory>
         return false;
     }
     return memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndPhaseOff, 1U);
+}
+
+// Build-independent ARM32 signature resolution for SoundArchiveMgr::sInstance
+// from BgmMgr::handleOpeningDemoBgm (EUR/USA/JPN fast-hit at 0x0028B664; hot
+// scan fallback covers KOR/TWN and all 5 Gold/Special Edition builds).
+template <typename Memory>
+[[nodiscard]] inline uint32_t TryResolveOpeningBgmSoundMgrPtr(
+    const Memory& memory, const Nsmb2BuildInfo& build) noexcept {
+    const uint32_t textStart = build.Segments.TextAddress;
+    const uint32_t textEnd = textStart + build.Segments.TextSize;
+    if (build.Segments.TextSize < 0xD0U || textEnd < textStart) {
+        return 0U;
+    }
+    const auto matchAt = [&](uint32_t pc) noexcept -> uint32_t {
+        if (pc < textStart || pc + 0xD0U > textEnd || (pc & 3U) != 0U) {
+            return 0U;
+        }
+        uint32_t w0 = 0U, w1 = 0U, w2 = 0U;
+        if (!memory.Read32(pc + 0x00U, &w0) || w0 != Nsmb2UiOffsets::kOpeningBgmSigWord0 ||
+            !memory.Read32(pc + 0x04U, &w1) || w1 != Nsmb2UiOffsets::kOpeningBgmSigWord1 ||
+            !memory.Read32(pc + 0x08U, &w2) || w2 != Nsmb2UiOffsets::kOpeningBgmSigWord2) {
+            return 0U;
+        }
+        uint32_t id0 = 0U, id1 = 0U, id2 = 0U, id3 = 0U, ptrAddr = 0U;
+        if (!memory.Read32(pc + Nsmb2UiOffsets::kOpeningBgmId0Off, &id0) ||
+            id0 != Nsmb2UiOffsets::kOpeningBgmId0 ||
+            !memory.Read32(pc + Nsmb2UiOffsets::kOpeningBgmId1Off, &id1) ||
+            id1 != Nsmb2UiOffsets::kOpeningBgmId1 ||
+            !memory.Read32(pc + Nsmb2UiOffsets::kOpeningBgmId2Off, &id2) ||
+            id2 != Nsmb2UiOffsets::kOpeningBgmId2 ||
+            !memory.Read32(pc + Nsmb2UiOffsets::kOpeningBgmId3Off, &id3) ||
+            id3 != Nsmb2UiOffsets::kOpeningBgmId3 ||
+            !memory.Read32(pc + Nsmb2UiOffsets::kOpeningBgmLiteralOff, &ptrAddr) ||
+            !build.IsDataAddress(ptrAddr)) {
+            return 0U;
+        }
+        return ptrAddr;
+    };
+
+    if (const uint32_t fastHit = matchAt(Nsmb2UiOffsets::kOpeningBgmSigFastPc); fastHit != 0U) {
+        return fastHit;
+    }
+    const uint32_t scanMax = textEnd - 0xD0U;
+    const uint32_t hotLo = (textStart + 0x140000U <= scanMax) ? (textStart + 0x140000U) : textStart;
+    const uint32_t hotHi = (textStart + 0x220000U <= scanMax) ? (textStart + 0x220000U) : scanMax;
+    for (uint32_t pc = hotLo; pc <= hotHi; pc += 4U) {
+        if (const uint32_t hit = matchAt(pc); hit != 0U) {
+            return hit;
+        }
+    }
+    for (uint32_t pc = textStart; pc <= scanMax; pc += 4U) {
+        if (pc >= hotLo && pc <= hotHi) {
+            continue;
+        }
+        if (const uint32_t hit = matchAt(pc); hit != 0U) {
+            return hit;
+        }
+    }
+    return 0U;
+}
+
+// Smoothly fades out and auto-stops any active OpeningDemo BGM stream on
+// SoundArchiveMgr's two dedicated OpeningDemo handles (+0x2C and +0x30),
+// mirroring NSMB2's exact leaf SoundHandle::Stop writes (EUR 0x001390C0 ->
+// 0x00199CE0 + 0x0019A1CC) so World 1 Map BGM starts cleanly after a cutscene skip.
+template <typename Memory>
+[[nodiscard]] inline bool TryFadeOutNsmb2OpeningDemoBgm(
+    const Memory& memory, uint32_t soundArchiveMgrPtrAddr,
+    uint32_t fadeFrames = Nsmb2UiOffsets::kOpeningBgmFadeFrames) noexcept {
+    if (!ui_detail::IsValidGuestPtr(soundArchiveMgrPtrAddr)) {
+        return false;
+    }
+    uint32_t soundMgr = 0U;
+    if (!memory.Read32(soundArchiveMgrPtrAddr, &soundMgr) ||
+        !ui_detail::IsValidGuestPtr(soundMgr)) {
+        return false;
+    }
+    bool fadedAny = false;
+    for (const uint32_t handleOff : {Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle0Off,
+                                     Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle1Off}) {
+        uint32_t basicSound = 0U;
+        if (!memory.Read32(soundMgr + handleOff, &basicSound) ||
+            !ui_detail::IsValidGuestPtr(basicSound)) {
+            continue;
+        }
+        if (!memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 1U)) {
+            continue;
+        }
+        fadedAny = true;
+        uint8_t guardA = 1U;
+        uint32_t guardB = 1U;
+        if (memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundStopGuardAOff, &guardA) &&
+            guardA == 0U &&
+            memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundStopGuardBOff, &guardB) &&
+            guardB == 0U) {
+            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundVolumeTargetOff, 0x00000000U);
+            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundVolumeStartOff, 0x3F800000U);
+            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeElapsedOff, 0U);
+            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, fadeFrames);
+        }
+    }
+    return fadedAny;
 }
 
 // Safely transitions ScTitleMenu's Peach's Castle attract cutscene (state 3)

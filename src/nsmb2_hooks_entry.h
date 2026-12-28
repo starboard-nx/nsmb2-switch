@@ -110,7 +110,7 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept;
 // fallback if MSAA is disabled) + 8x anisotropy delivers razor-clean
 // silhouettes without CAS edge ringing, 2D HUD blur, or tile blur, while
 // preserving the authentic NSMB2 palette (no bloom haze, no depth AO).
-inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 edgeaa=1.0\n";
+inline constexpr std::string_view kNsmb2DefaultPostTune = "look=neutral cas=0.0 edgeaa=0.0\n";
 
 // One-time safe migration of Switch SD graphics defaults (.nsmb2_v4_msaa_edgeaa):
 // upgrades v3 default post_tune ("look=neutral cas=0.20") to zero-CAS edge-only
