@@ -56,6 +56,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_de[] = {
      "Nach jedem Kurs automatisch speichern"},
     {"Silently save progress to your active file after clearing any course",
      "Speichert den Fortschritt nach jedem abgeschlossenen Kurs still auf der aktiven Datei"},
+    {"Best", "Rekord"},
+    {"Reserve", "Reserve"},
+    {"Bubble", "Blase"},
+    {"Tower", "Turm"},
+    {"Castle", "Festung"},
+    {"Ghost", "Geisterhaus"},
+    {"Cannon", "Kanone"},
+    {"Rainbow", "Regenbogen"},
+    {"Mushroom", "Pilz"},
+    {"Flower", "Blume"},
+    {"Star", "Stern"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
@@ -103,6 +114,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_fr[] = {
      "Sauvegarde auto apr\xC3\xA8s chaque niveau"},
     {"Silently save progress to your active file after clearing any course",
      "Enregistre silencieusement votre progression apr\xC3\xA8s chaque niveau termin\xC3\xA9"},
+    {"Best", "Record"},
+    {"Reserve", "R\xC3\xA9""serve"},
+    {"Bubble", "Bulle"},
+    {"Tower", "Tour"},
+    {"Castle", "Ch\xC3\xA2""teau"},
+    {"Ghost", "Manoir"},
+    {"Cannon", "Canon"},
+    {"Rainbow", "Arc-en-ciel"},
+    {"Mushroom", "Champi"},
+    {"Flower", "Fleur"},
+    {"Star", "\xC3\x89""toile"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
@@ -150,6 +172,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_es[] = {
      "Autoguardar tras cada nivel"},
     {"Silently save progress to your active file after clearing any course",
      "Guarda el progreso silenciosamente en tu archivo activo al completar cualquier nivel"},
+    {"Best", "R\xC3\xA9""cord"},
+    {"Reserve", "Reserva"},
+    {"Bubble", "Burbuja"},
+    {"Tower", "Torre"},
+    {"Castle", "Castillo"},
+    {"Ghost", "Casa Fantasma"},
+    {"Cannon", "Ca\xC3\xB1\xC3\xB3""n"},
+    {"Rainbow", "Arco\xC3\xAD""ris"},
+    {"Mushroom", "Champi\xC3\xB1\xC3\xB3""n"},
+    {"Flower", "Flor"},
+    {"Star", "Estrella"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
@@ -197,6 +230,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_it[] = {
      "Salvataggio automatico dopo ogni livello"},
     {"Silently save progress to your active file after clearing any course",
      "Salva silenziosamente i progressi nel file attivo dopo aver completato ogni livello"},
+    {"Best", "Record"},
+    {"Reserve", "Riserva"},
+    {"Bubble", "Bolla"},
+    {"Tower", "Torre"},
+    {"Castle", "Castello"},
+    {"Ghost", "Casa Stregata"},
+    {"Cannon", "Cannone"},
+    {"Rainbow", "Arcobaleno"},
+    {"Mushroom", "Fungo"},
+    {"Flower", "Fiore"},
+    {"Star", "Stella"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
@@ -244,6 +288,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_nl[] = {
      "Automatisch opslaan na elk level"},
     {"Silently save progress to your active file after clearing any course",
      "Slaat voortgang stil op in je actieve bestand na elk voltooid level"},
+    {"Best", "Record"},
+    {"Reserve", "Reserve"},
+    {"Bubble", "Bel"},
+    {"Tower", "Toren"},
+    {"Castle", "Kasteel"},
+    {"Ghost", "Spookhuis"},
+    {"Cannon", "Kanon"},
+    {"Rainbow", "Regenboog"},
+    {"Mushroom", "Paddenstoel"},
+    {"Flower", "Bloem"},
+    {"Star", "Ster"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
@@ -291,6 +346,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_pt[] = {
      "Guardar automaticamente ap\xC3\xB3s cada n\xC3\xADvel"},
     {"Silently save progress to your active file after clearing any course",
      "Guarda silenciosamente o progresso no ficheiro ativo ap\xC3\xB3s concluir qualquer n\xC3\xADvel"},
+    {"Best", "Recorde"},
+    {"Reserve", "Reserva"},
+    {"Bubble", "Bolha"},
+    {"Tower", "Torre"},
+    {"Castle", "Castelo"},
+    {"Ghost", "Casa Fantasma"},
+    {"Cannon", "Canh\xC3\xA3""o"},
+    {"Rainbow", "Arco-\xC3\xAD""ris"},
+    {"Mushroom", "Cogumelo"},
+    {"Flower", "Flor"},
+    {"Star", "Estrela"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
@@ -359,6 +425,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ru[] = {
      "\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE\xD1\x81\xD0\xBE\xD1\x85\xD1\x80\xD0\xB0\xD0\xBD\xD0\xB5\xD0\xBD\xD0\xB8\xD0\xB5 \xD0\xBF\xD0\xBE\xD1\x81\xD0\xBB\xD0\xB5 \xD0\xBA\xD0\xB0\xD0\xB6\xD0\xB4\xD0\xBE\xD0\xB3\xD0\xBE \xD1\x83\xD1\x80\xD0\xBE\xD0\xB2\xD0\xBD\xD1\x8F"},
     {"Silently save progress to your active file after clearing any course",
      "\xD0\xA2\xD0\xB8\xD1\x85\xD0\xBE \xD1\x81\xD0\xBE\xD1\x85\xD1\x80\xD0\xB0\xD0\xBD\xD1\x8F\xD0\xB5\xD1\x82 \xD0\xBF\xD1\x80\xD0\xBE\xD0\xB3\xD1\x80\xD0\xB5\xD1\x81\xD1\x81 \xD0\xB2 \xD0\xB0\xD0\xBA\xD1\x82\xD0\xB8\xD0\xB2\xD0\xBD\xD1\x8B\xD0\xB9 \xD1\x84\xD0\xB0\xD0\xB9\xD0\xBB \xD0\xBF\xD0\xBE\xD1\x81\xD0\xBB\xD0\xB5 \xD0\xBF\xD1\x80\xD0\xBE\xD1\x85\xD0\xBE\xD0\xB6\xD0\xB4\xD0\xB5\xD0\xBD\xD0\xB8\xD1\x8F \xD0\xBB\xD1\x8E\xD0\xB1\xD0\xBE\xD0\xB3\xD0\xBE \xD1\x83\xD1\x80\xD0\xBE\xD0\xB2\xD0\xBD\xD1\x8F"},
+    {"Best", "\xD0\xA0\xD0\xB5\xD0\xBA\xD0\xBE\xD1\x80\xD0\xB4"},
+    {"Reserve", "\xD0\x97\xD0\xB0\xD0\xBF\xD0\xB0\xD1\x81"},
+    {"Bubble", "\xD0\x9F\xD1\x83\xD0\xB7\xD1\x8B\xD1\x80\xD1\x8C"},
+    {"Tower", "\xD0\x91\xD0\xB0\xD1\x88\xD0\xBD\xD1\x8F"},
+    {"Castle", "\xD0\x97\xD0\xB0\xD0\xBC\xD0\xBE\xD0\xBA"},
+    {"Ghost", "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB7\xD1\x80\xD0\xB0\xD0\xBA\xD0\xB8"},
+    {"Cannon", "\xD0\x9F\xD1\x83\xD1\x88\xD0\xBA\xD0\xB0"},
+    {"Rainbow", "\xD0\xA0\xD0\xB0\xD0\xB4\xD1\x83\xD0\xB3\xD0\xB0"},
+    {"Mushroom", "\xD0\x93\xD1\x80\xD0\xB8\xD0\xB1"},
+    {"Flower", "\xD0\xA6\xD0\xB2\xD0\xB5\xD1\x82\xD0\xBE\xD0\xBA"},
+    {"Star", "\xD0\x97\xD0\xB2\xD0\xB5\xD0\xB7\xD0\xB4\xD0\xB0"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
@@ -428,6 +505,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ja[] = {
      "\xE3\x82\xB3\xE3\x83\xBC\xE3\x82\xB9\xE3\x82\xAF\xE3\x83\xAA\xE3\x82\xA2\xE3\x81\x94\xE3\x81\xA8\xE3\x81\xAB\xE8\x87\xAA\xE5\x8B\x95\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96"},
     {"Silently save progress to your active file after clearing any course",
      "\xE3\x82\xB3\xE3\x83\xBC\xE3\x82\xB9\xE3\x82\x92\xE3\x82\xAF\xE3\x83\xAA\xE3\x82\xA2\xE3\x81\x99\xE3\x82\x8B\xE3\x81\x9F\xE3\x81\xB3\xE3\x81\xAB\xE7\x8F\xBE\xE5\x9C\xA8\xE3\x81\xAE\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB\xE3\x81\xB8\xE8\x87\xAA\xE5\x8B\x95\xE3\x81\xA7\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96\xE3\x81\x97\xE3\x81\xBE\xE3\x81\x99"},
+    {"Best", "\xE3\x83\x99\xE3\x82\xB9\xE3\x83\x88"},
+    {"Reserve", "\xE3\x82\xB9\xE3\x83\x88\xE3\x83\x83\xE3\x82\xAF"},
+    {"Bubble", "\xE3\x82\xB7\xE3\x83\xA3\xE3\x83\x9C\xE3\x83\xB3"},
+    {"Tower", "\xE3\x81\xA8\xE3\x82\x8A\xE3\x81\xA7"},
+    {"Castle", "\xE5\x9F\x8E"},
+    {"Ghost", "\xE3\x81\x8A\xE3\x81\xB0\xE3\x81\x91\xE5\xB1\x8B\xE6\x95\xB7"},
+    {"Cannon", "\xE5\xA4\xA7\xE7\xA0\xB2"},
+    {"Rainbow", "\xE3\x83\xAC\xE3\x82\xA4\xE3\x83\xB3\xE3\x83\x9C\xE3\x83\xBC"},
+    {"Mushroom", "\xE3\x82\xAD\xE3\x83\x8E\xE3\x82\xB3"},
+    {"Flower", "\xE3\x83\x95\xE3\x83\xA9\xE3\x83\xAF\xE3\x83\xBC"},
+    {"Star", "\xE3\x82\xB9\xE3\x82\xBF\xE3\x83\xBC"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
@@ -493,6 +581,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_ko[] = {
      "\xEC\xBD\x94\xEC\x8A\xA4 \xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4\xEB\xA7\x88\xEB\x8B\xA4 \xEC\x9E\x90\xEB\x8F\x99 \xEC\xA0\x80\xEC\x9E\xA5"},
     {"Silently save progress to your active file after clearing any course",
      "\xEC\xBD\x94\xEC\x8A\xA4\xEB\xA5\xBC \xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4\xED\x95\xA0 \xEB\x95\x8C\xEB\xA7\x88\xEB\x8B\xA4 \xED\x98\x84\xEC\x9E\xAC \xED\x8C\x8C\xEC\x9D\xBC\xEC\x97\x90 \xEC\x9E\x90\xEB\x8F\x99\xEC\x9C\xBC\xEB\xA1\x9C \xEC\xA0\x80\xEC\x9E\xA5\xED\x95\xA9\xEB\x8B\x88\xEB\x8B\xA4"},
+    {"Best", "\xEC\xB5\x9C\xEA\xB3\xA0"},
+    {"Reserve", "\xEC\x8A\xA4\xED\x86\xA1"},
+    {"Bubble", "\xEB\xB9\x84\xEB\x88\x84\xEB\xB0\xA9\xEC\x9A\xB8"},
+    {"Tower", "\xEC\x9A\x94\xEC\x83\x88"},
+    {"Castle", "\xEC\x84\xB1"},
+    {"Ghost", "\xEC\x9C\xA0\xEB\xA0\xB9\xEC\x9D\x98 \xEC\xA7\x91"},
+    {"Cannon", "\xEB\x8C\x80\xED\x8F\xAC"},
+    {"Rainbow", "\xEB\xAC\xB4\xEC\xA7\x80\xEA\xB0\x9C"},
+    {"Mushroom", "\xEB\xB2\x84\xEC\x84\xAF"},
+    {"Flower", "\xED\x94\x8C\xEB\x9D\xBC\xEC\x9B\x8C"},
+    {"Star", "\xEC\x8A\xA4\xED\x83\x80"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
@@ -560,6 +659,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hans[] = {
      "\xE6\xAF\x8F\xE5\x85\xB3\xE9\x80\x9A\xE5\x85\xB3\xE5\x90\x8E\xE8\x87\xAA\xE5\x8A\xA8\xE4\xBF\x9D\xE5\xAD\x98"},
     {"Silently save progress to your active file after clearing any course",
      "\xE6\xAF\x8F\xE6\xAC\xA1\xE9\x80\x9A\xE5\x85\xB3\xE4\xBB\xBB\xE6\x84\x8F\xE5\x85\xB3\xE5\x8D\xA1\xE5\x90\x8E\xE9\x9D\x99\xE9\xBB\x98\xE5\xB0\x86\xE8\xBF\x9B\xE5\xBA\xA6\xE4\xBF\x9D\xE5\xAD\x98\xE5\x88\xB0\xE5\xBD\x93\xE5\x89\x8D\xE5\xAD\x98\xE6\xA1\xA3"},
+    {"Best", "\xE6\x9C\x80\xE9\xAB\x98"},
+    {"Reserve", "\xE5\x82\xA8\xE5\xA4\x87"},
+    {"Bubble", "\xE6\xB3\xA1\xE6\xB3\xA1"},
+    {"Tower", "\xE5\xA1\x94"},
+    {"Castle", "\xE5\x9F\x8E\xE5\xA0\xA1"},
+    {"Ghost", "\xE9\xAC\xBC\xE5\xB1\x8B"},
+    {"Cannon", "\xE5\xA4\xA7\xE7\x82\xAE"},
+    {"Rainbow", "\xE5\xBD\xA9\xE8\x99\xB9"},
+    {"Mushroom", "\xE8\x98\x91\xE8\x8F\x87"},
+    {"Flower", "\xE8\x8A\xB1\xE6\x9C\xB5"},
+    {"Star", "\xE6\x98\x9F\xE6\x98\x9F"},
 };
 
 inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
@@ -627,6 +737,17 @@ inline constexpr StarboardCtr::TitleUiTranslationEntry kNsmb2Ui_zh_Hant[] = {
      "\xE6\xAF\x8F\xE9\x97\x9C\xE9\x80\x9A\xE9\x97\x9C\xE5\xBE\x8C\xE8\x87\xAA\xE5\x8B\x95\xE5\x84\xB2\xE5\xAD\x98"},
     {"Silently save progress to your active file after clearing any course",
      "\xE6\xAF\x8F\xE6\xAC\xA1\xE9\x80\x9A\xE9\x97\x9C\xE4\xBB\xBB\xE6\x84\x8F\xE9\x97\x9C\xE5\x8D\xA1\xE5\xBE\x8C\xE9\x9D\x9C\xE9\xBB\x98\xE5\xB0\x87\xE9\x80\xB2\xE5\xBA\xA6\xE5\x84\xB2\xE5\xAD\x98\xE8\x87\xB3\xE7\x9B\xAE\xE5\x89\x8D\xE5\xAD\x98\xE6\xAA\x94"},
+    {"Best", "\xE6\x9C\x80\xE9\xAB\x98"},
+    {"Reserve", "\xE5\x84\xB2\xE5\x82\x99"},
+    {"Bubble", "\xE6\xB3\xA1\xE6\xB3\xA1"},
+    {"Tower", "\xE5\xA1\x94"},
+    {"Castle", "\xE5\x9F\x8E\xE5\xA0\xA1"},
+    {"Ghost", "\xE9\xAC\xBC\xE5\xB1\x8B"},
+    {"Cannon", "\xE5\xA4\xA7\xE7\xA0\xB2"},
+    {"Rainbow", "\xE5\xBD\xA9\xE8\x99\xB9"},
+    {"Mushroom", "\xE8\x98\x91\xE8\x8F\x87"},
+    {"Flower", "\xE8\x8A\xB1\xE6\x9C\xB5"},
+    {"Star", "\xE6\x98\x9F\xE6\x98\x9F"},
 };
 
 inline constexpr StarboardCtr::TitleUiLanguageTables kNsmb2UiTables{

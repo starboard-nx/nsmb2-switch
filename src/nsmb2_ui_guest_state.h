@@ -126,6 +126,11 @@ struct Nsmb2UiAddressTable {
 
     // PlayerMgr::sInstance (+0x40 + idx*4 = PlayerObject*, verified across all 10 builds).
     uint32_t PlayerMgrInstance = 0U;
+
+    // PlaySceneRadar_00::sInstance (+0x174 hasMidFlag, +0x18C courseLen, +0x194 midFlagProg,
+    // +0x1AD valid, +0x1F4/+0x1F5 midFlagReached, +0x208 p1Prog, +0x22C visible; verified EUR
+    // 0x0036C5E0..0x0036CBAC, KOR/TWN +0x40, Gold/Special +0x1070).
+    uint32_t PlaySceneRadarInstance = 0U;
 };
 
 // Verified across EUR (CTR-P-ABEP), USA (CTR-P-ABEE), and JPN (CTR-P-ABEJ) code.bin
@@ -160,6 +165,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurV0{
     0x005E47D8U, // MapPauseMgr::sInstance (+0x40 = PauseTop_00*)
     0x005E6130U, // GameInfo::sInstance (+0x93 P1 Reserve Item, +0x94 P2 Reserve Item)
     0x005EA4C0U, // PlayerMgr::sInstance (+0x40 + idx*4 = PlayerObject*)
+    0x005EE2A0U, // PlaySceneRadar_00::sInstance (live course progress bar)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsUsaV0 = kNsmb2UiAddrsEurV0;
@@ -197,6 +203,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsKorV0{
     0x005E47D8U, // MapPauseMgr::sInstance (+0x00 vs EUR)
     0x005E6130U, // GameInfo::sInstance (+0x00 vs EUR)
     0x005EA500U, // PlayerMgr::sInstance (+0x40 vs EUR)
+    0x005EE2E0U, // PlaySceneRadar_00::sInstance (+0x40 vs EUR)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsTwnV0 = kNsmb2UiAddrsKorV0;
@@ -239,6 +246,7 @@ inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsGoldEdition{
     0x005E57D8U, // MapPauseMgr::sInstance (+0x1000 vs EUR Std)
     0x005E7158U, // GameInfo::sInstance (+0x1028 vs EUR Std)
     0x005EB530U, // PlayerMgr::sInstance (+0x1070 vs EUR Std)
+    0x005EF310U, // PlaySceneRadar_00::sInstance (+0x1070 vs EUR Std)
 };
 
 inline constexpr Nsmb2UiAddressTable kNsmb2UiAddrsEurSpecial = kNsmb2UiAddrsGoldEdition;
@@ -288,7 +296,7 @@ static_assert([]() constexpr {
         if (a == nullptr || !a->Supported) {
             return false;
         }
-        const std::array<uint32_t, 22U> dataPtrs{{
+        const std::array<uint32_t, 23U> dataPtrs{{
             a->SceneMgrStateAddr, a->StateIdNull, a->TitleModeSelectInstance,
             a->PlayerSelectInstance, a->MarioSelectInstance, a->FileSelectInstance,
             a->OptionInstance, a->CommonWindowAInstance, a->CourseSelectInstance,
@@ -296,7 +304,7 @@ static_assert([]() constexpr {
             a->GameDataInstance, a->SaveMgrInstance, a->SaveBufferPtr,
             a->OpeningDemoMgrInstance, a->WipeMgrTopInstance, a->WipeMgrBottomInstance,
             a->CoursePauseMgrInstance, a->MapPauseMgrInstance, a->GameInfoInstance,
-            a->PlayerMgrInstance,
+            a->PlayerMgrInstance, a->PlaySceneRadarInstance,
         }};
         for (const uint32_t ptr : dataPtrs) {
             if (!build.IsDataAddress(ptr)) {
@@ -440,6 +448,7 @@ inline constexpr uint32_t kCourseInfoWorldOffset = 0x0011U;      // uint8_t (0..
 inline constexpr uint32_t kCourseInfoCourseOffset = 0x0012U;     // uint8_t (0..30)
 inline constexpr uint32_t kGameDataSavedStarCoinsW07 = 0x01DCU;  // 0x13C + 0x94 + 0x0C (124 bytes)
 inline constexpr uint32_t kGameDataSavedStarCoinsW8 = 0x0260U;   // 0x13C + 0x11C + 0x08 (16 bytes)
+inline constexpr uint32_t kGameDataCourseBestCoinsOff = 0x0608U; // uint16_t[9 * 31] (verified EUR 0x0049767C)
 inline constexpr uint32_t kGameDataWorldCourseStride = 31U;
 inline constexpr uint32_t kGameDataSavedW07Bytes = 124U;
 inline constexpr uint32_t kGameDataSavedW8Bytes = 16U;
@@ -524,21 +533,24 @@ inline constexpr uint8_t kFaderStateFadingIn = 2U;
 inline constexpr uint8_t kFaderStateOpen = 3U;
 
 // CoursePauseMgr / MapPauseMgr -> PauseTop_00* (+0x40, verified 0x002D0C50 & 0x002D0CD4).
-// PauseTop_00 + 0x148 -> nw::lyt::Pane* N_Pause_00 (verified 0x0034C4D4).
+// PauseTop_00 + 0x148 -> nw::lyt::Pane*[4] (verified EUR 0x0034C4D4..0x0034CD80):
+//   +0x148: N_Pause_00, +0x14C: N_Save_00, +0x150: N_Bg_00, +0x154: N_Wait_00.
 // nw::lyt::Pane offsets (verified Pane::CalculateMtx 0x00190B2C, 0x00190C70, 0x00190D5C):
 //   +0x2C: float mTranslate.y
 //   +0x40: float mScale.x, +0x44: float mScale.y
-//   +0xB4: uint8_t mAlpha, +0xB5: uint8_t mGlbAlpha
-// Lifting N_Pause_00 by +68.0F (0x42880000) centers [PAUSE + gap + 0.50H Pause Card]
-// optically dead-center (~49% H) at both 720p and 1080p!
+//   +0xB4: uint8_t mAlpha, +0xB5: uint8_t mGlbAlpha, +0xB7: uint8_t mFlags (bit 0 = visible)
 inline constexpr uint32_t kCoursePauseMgrTopOff = 0x40U;
 inline constexpr uint32_t kPauseTopNullPaneArrayOff = 0x148U;
+inline constexpr uint32_t kPauseTopSavePaneOff = 0x14CU;
+inline constexpr uint32_t kPauseTopBgPaneOff = 0x150U;
+inline constexpr uint32_t kPauseTopWaitPaneOff = 0x154U;
 inline constexpr uint32_t kLytPaneTranslateYOff = 0x2CU;
 inline constexpr uint32_t kLytPaneScaleXOff = 0x40U;
 inline constexpr uint32_t kLytPaneScaleYOff = 0x44U;
 inline constexpr uint32_t kLytPaneAlphaOff = 0xB4U;
+inline constexpr uint32_t kLytPaneGlbAlphaOff = 0xB5U;
 inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42880000U;    // +68.0F (centered with 0.50H card)
-inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42880000U; // +68.0F (centered with 0.50H card)
+inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42980000U; // +76.0F (leaves room for Course Info header)
 
 // GameInfo reserve-item slots (9 = empty / none).
 inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;
@@ -554,6 +566,7 @@ inline constexpr uint32_t kAreaTaskToadHouseFlagOff = 0x4DU;
 //   charge   = uint16_t [p + 0x4884] (max 126 for Super Leaf, 42 for White Tanooki)
 //   flyTimer = uint16_t [p + 0x488C] (max 240 while flying)
 inline constexpr uint32_t kPlayerMgrPlayersOff = 0x40U;
+inline constexpr uint32_t kPlayerPosXOff = 0x0034U;
 inline constexpr uint32_t kPlayerPowerupOff = 0x11F1U;
 inline constexpr uint32_t kPlayerPMeterChargeOff = 0x4884U;
 inline constexpr uint32_t kPlayerPFlyTimerOff = 0x488CU;
@@ -562,6 +575,16 @@ inline constexpr uint8_t kPlayerPowerupWhiteTanooki = 7U;
 inline constexpr uint16_t kPMeterMaxChargeLeaf = 126U;
 inline constexpr uint16_t kPMeterMaxChargeTanooki = 42U;
 inline constexpr uint16_t kPMeterMaxFlyTimer = 240U;
+
+// PlaySceneRadar_00 live course progress offsets (verified EUR 0x0036C5E0..0x0036CBAC).
+inline constexpr uint32_t kPlaySceneRadarHasMidFlagOff = 0x0174U;     // uint32_t (!= 0 has checkpoint)
+inline constexpr uint32_t kPlaySceneRadarCourseLenOff = 0x018CU;      // float (world units)
+inline constexpr uint32_t kPlaySceneRadarMidFlagProgOff = 0x0194U;    // float [0..1]
+inline constexpr uint32_t kPlaySceneRadarInitializedOff = 0x01ADU;    // uint8_t
+inline constexpr uint32_t kPlaySceneRadarMidFlagReachedAOff = 0x01F4U; // uint8_t
+inline constexpr uint32_t kPlaySceneRadarMidFlagReachedBOff = 0x01F5U; // uint8_t
+inline constexpr uint32_t kPlaySceneRadarPlayerProgOff = 0x0208U;     // float [0..1]
+inline constexpr uint32_t kPlaySceneRadarVisibleOff = 0x022CU;        // uint8_t (0 in Ghost House/Boss)
 } // namespace Nsmb2UiOffsets
 
 struct Nsmb2PMeterState {
@@ -691,6 +714,24 @@ struct Nsmb2UiGuestSnapshot {
     // Verified live PauseTop_00 upper-screen pause banner/scrim lifecycle in
     // ScCourse (CoursePauseActor) and ScCourseSelect (MapPauseMgr).
     Nsmb2PanelLifecycle CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
+    bool PauseTopBgVisible = false;
+
+    // Live Course metadata & skipped bottom-screen Course Pause info:
+    //   - World (0..8: W1..W6, Mushroom, Flower, Star) & Course stage index (0..30)
+    //   - Best Coin Record from GameData (+0x608 + (world*31+course)*2)
+    //   - Live PlaySceneRadar_00 progress bar (Start -> MidFlag -> Goal, P1 & P2)
+    bool CourseInfoValid = false;
+    uint8_t CourseWorld = 0U;
+    uint8_t CourseStage = 0U;
+    uint16_t CourseBestCoins = 0U;
+    bool CourseProgressValid = false;
+    bool CourseProgressVisible = false;
+    bool CourseHasMidFlag = false;
+    bool CourseMidFlagReached = false;
+    float CourseMidFlagProgress = 0.0F;
+    float CourseP1Progress = 0.0F;
+    bool CourseP2ProgressValid = false;
+    float CourseP2Progress = 0.0F;
 
     // Live dNetGameMgr::mState == 50 (2P Co-op active in guest RAM).
     bool NetCoopActive = false;
@@ -1118,9 +1159,62 @@ template <typename Memory>
     //     (0=Mushroom, 1=FireFlower, 2=Star, 4=MiniMushroom, 6=SuperLeaf, 7=GoldFlower, 9=None).
     //   - Previously saved Star Coins: GameData nibble bitmask for (world, course) from
     //     [CourseInfoInstance] + 0x11/+0x12 and [GameDataInstance] + 0x1DC/+0x260.
-    if (snap.Scene == Nsmb2SceneId::Course && addrs.ScCourseInstance != 0U) {
+    if (snap.Scene == Nsmb2SceneId::Course) {
+        uint8_t savedMask = 0U;
+        bool isMoonCoin = false;
+        uint32_t courseInfoPtr = 0U;
+        if (addrs.CourseInfoInstance != 0U &&
+            memory.Read32(addrs.CourseInfoInstance, &courseInfoPtr) &&
+            ui_detail::IsValidGuestPtr(courseInfoPtr)) {
+            uint8_t world = 0xFFU;
+            uint8_t course = 0xFFU;
+            if (memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoWorldOffset, &world) &&
+                memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoCourseOffset, &course) &&
+                world <= 8U &&
+                course < Nsmb2UiOffsets::kGameDataWorldCourseStride) {
+                snap.CourseInfoValid = true;
+                snap.CourseWorld = world;
+                snap.CourseStage = course;
+                if (ui_detail::IsValidGuestPtr(gdPtr)) {
+                    const uint32_t bestIdx = static_cast<uint32_t>(world) *
+                                                 Nsmb2UiOffsets::kGameDataWorldCourseStride +
+                                             static_cast<uint32_t>(course);
+                    uint16_t bestCoins = 0U;
+                    if (memory.Read16(gdPtr + Nsmb2UiOffsets::kGameDataCourseBestCoinsOff +
+                                          bestIdx * 2U,
+                                      &bestCoins)) {
+                        snap.CourseBestCoins = bestCoins;
+                    }
+                    if (world <= 7U) {
+                        const uint32_t idx = bestIdx;
+                        const uint32_t byteIdx = idx >> 1U;
+                        uint8_t packed = 0U;
+                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW07Bytes &&
+                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + byteIdx,
+                                         &packed)) {
+                            savedMask = ((idx & 1U) == 0U)
+                                ? static_cast<uint8_t>(packed & 0x07U)
+                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
+                        }
+                    } else if (world == 8U) {
+                        isMoonCoin = true;
+                        const uint32_t byteIdx = static_cast<uint32_t>(course) >> 1U;
+                        uint8_t packed = 0U;
+                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW8Bytes &&
+                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW8 + byteIdx,
+                                         &packed)) {
+                            savedMask = ((course & 1U) == 0U)
+                                ? static_cast<uint8_t>(packed & 0x07U)
+                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
+                        }
+                    }
+                }
+            }
+        }
+
         uint32_t scCoursePtr = 0U;
-        if (memory.Read32(addrs.ScCourseInstance, &scCoursePtr) &&
+        if (addrs.ScCourseInstance != 0U &&
+            memory.Read32(addrs.ScCourseInstance, &scCoursePtr) &&
             ui_detail::IsValidGuestPtr(scCoursePtr)) {
             uint8_t liveMask = 0U;
             bool allLiveRead = true;
@@ -1146,45 +1240,6 @@ template <typename Memory>
                 snap.ReserveItemValid = true;
                 snap.ReserveItemP1 = liveResP1;
                 snap.ReserveItemP2 = liveResP2;
-            }
-
-            uint8_t savedMask = 0U;
-            bool isMoonCoin = false;
-            uint32_t courseInfoPtr = 0U;
-            if (addrs.CourseInfoInstance != 0U && ui_detail::IsValidGuestPtr(gdPtr) &&
-                memory.Read32(addrs.CourseInfoInstance, &courseInfoPtr) &&
-                ui_detail::IsValidGuestPtr(courseInfoPtr)) {
-                uint8_t world = 0xFFU;
-                uint8_t course = 0xFFU;
-                if (memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoWorldOffset, &world) &&
-                    memory.Read8(courseInfoPtr + Nsmb2UiOffsets::kCourseInfoCourseOffset, &course) &&
-                    course < Nsmb2UiOffsets::kGameDataWorldCourseStride) {
-                    if (world <= 7U) {
-                        const uint32_t idx = static_cast<uint32_t>(world) *
-                                                 Nsmb2UiOffsets::kGameDataWorldCourseStride +
-                                             static_cast<uint32_t>(course);
-                        const uint32_t byteIdx = idx >> 1U;
-                        uint8_t packed = 0U;
-                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW07Bytes &&
-                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW07 + byteIdx,
-                                         &packed)) {
-                            savedMask = ((idx & 1U) == 0U)
-                                ? static_cast<uint8_t>(packed & 0x07U)
-                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
-                        }
-                    } else if (world == 8U) {
-                        isMoonCoin = true;
-                        const uint32_t byteIdx = static_cast<uint32_t>(course) >> 1U;
-                        uint8_t packed = 0U;
-                        if (byteIdx < Nsmb2UiOffsets::kGameDataSavedW8Bytes &&
-                            memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataSavedStarCoinsW8 + byteIdx,
-                                         &packed)) {
-                            savedMask = ((course & 1U) == 0U)
-                                ? static_cast<uint8_t>(packed & 0x07U)
-                                : static_cast<uint8_t>((packed >> 4U) & 0x07U);
-                        }
-                    }
-                }
             }
 
             if (allLiveRead) {
@@ -1332,11 +1387,32 @@ template <typename Memory>
             if (memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) &&
                 ui_detail::IsValidGuestPtr(pauseTopPtr)) {
                 snap.CoursePauseTopState = ui_detail::ReadPanelLifecycle(memory, pauseTopPtr, addrs);
+                if (IsPanelVisible(snap.CoursePauseTopState)) {
+                    uint32_t bgPanePtr = 0U;
+                    uint8_t bgFlags = 0U;
+                    uint8_t bgAlpha = 0U;
+                    if (memory.Read32(pauseTopPtr + Nsmb2UiOffsets::kPauseTopBgPaneOff, &bgPanePtr) &&
+                        ui_detail::IsValidGuestPtr(bgPanePtr) &&
+                        memory.Read8(bgPanePtr + Nsmb2UiOffsets::kLytPaneFlagsOffset, &bgFlags) &&
+                        memory.Read8(bgPanePtr + Nsmb2UiOffsets::kLytPaneAlphaOff, &bgAlpha)) {
+                        uint8_t bgGlbAlpha = bgAlpha;
+                        (void)memory.Read8(bgPanePtr + Nsmb2UiOffsets::kLytPaneGlbAlphaOff, &bgGlbAlpha);
+                        snap.PauseTopBgVisible =
+                            ((bgFlags & 0x01U) != 0U) && (bgAlpha >= 16U) && (bgGlbAlpha >= 16U);
+                    }
+                }
             }
         }
     }
 
-    // Live per-player P-Meter / P-Wing state during active courses (P1 Mario & P2 Luigi).
+    // Live per-player P-Meter / P-Wing state (and player X positions on Course Pause for radar).
+    float p1WorldX = 0.0F;
+    float p2WorldX = 0.0F;
+    bool hasP1WorldX = false;
+    bool hasP2WorldX = false;
+    const bool coursePauseOpen =
+        (snap.Scene == Nsmb2SceneId::Course) &&
+        (IsPanelVisible(snap.CoursePauseTopState) || IsPanelVisible(snap.CommonWindowState));
     if (snap.Scene == Nsmb2SceneId::Course && addrs.PlayerMgrInstance != 0U) {
         uint32_t playerMgrPtr = 0U;
         if (memory.Read32(addrs.PlayerMgrInstance, &playerMgrPtr) &&
@@ -1345,11 +1421,28 @@ template <typename Memory>
             bool anyPlayerRead = false;
             for (uint32_t idx = 0U; idx < playerCount; ++idx) {
                 uint32_t playerPtr = 0U;
-                uint8_t powerup = 0U;
                 if (!memory.Read32(playerMgrPtr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + idx * 4U,
                                    &playerPtr) ||
-                    !ui_detail::IsValidGuestPtr(playerPtr) ||
-                    !memory.Read8(playerPtr + Nsmb2UiOffsets::kPlayerPowerupOff, &powerup)) {
+                    !ui_detail::IsValidGuestPtr(playerPtr)) {
+                    continue;
+                }
+                if (coursePauseOpen && netCoopActive) {
+                    uint32_t pxBits = 0U;
+                    if (memory.Read32(playerPtr + Nsmb2UiOffsets::kPlayerPosXOff, &pxBits)) {
+                        const float px = std::bit_cast<float>(pxBits);
+                        if (std::isfinite(px)) {
+                            if (idx == 0U) {
+                                p1WorldX = px;
+                                hasP1WorldX = true;
+                            } else {
+                                p2WorldX = px;
+                                hasP2WorldX = true;
+                            }
+                        }
+                    }
+                }
+                uint8_t powerup = 0U;
+                if (!memory.Read8(playerPtr + Nsmb2UiOffsets::kPlayerPowerupOff, &powerup)) {
                     continue;
                 }
                 anyPlayerRead = true;
@@ -1363,6 +1456,58 @@ template <typename Memory>
                 }
             }
             snap.PMeterValid = anyPlayerRead;
+        }
+    }
+
+    // Live PlaySceneRadar_00 course progress bar (read on Course Pause for zero
+    // per-frame gameplay overhead!).
+    if (coursePauseOpen && addrs.PlaySceneRadarInstance != 0U) {
+        uint32_t radarPtr = 0U;
+        if (memory.Read32(addrs.PlaySceneRadarInstance, &radarPtr) &&
+            ui_detail::IsValidGuestPtr(radarPtr)) {
+            uint8_t radarVisible = 0U;
+            uint32_t p1ProgBits = 0U;
+            if (memory.Read8(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarVisibleOff, &radarVisible) &&
+                memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff, &p1ProgBits)) {
+                const float p1Prog = std::bit_cast<float>(p1ProgBits);
+                if (std::isfinite(p1Prog)) {
+                    snap.CourseProgressValid = true;
+                    snap.CourseProgressVisible = (radarVisible != 0U);
+                    snap.CourseP1Progress = std::clamp(p1Prog, 0.0F, 1.0F);
+                    uint32_t hasFlag = 0U;
+                    uint32_t flagProgBits = 0U;
+                    if (memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, &hasFlag) &&
+                        hasFlag != 0U &&
+                        memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff, &flagProgBits)) {
+                        const float flagProg = std::bit_cast<float>(flagProgBits);
+                        if (std::isfinite(flagProg) && flagProg > 0.02F && flagProg < 0.98F) {
+                            snap.CourseHasMidFlag = true;
+                            snap.CourseMidFlagProgress = flagProg;
+                            uint8_t reachedA = 0U;
+                            uint8_t reachedB = 0U;
+                            const bool hasA = memory.Read8(
+                                radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedAOff, &reachedA);
+                            const bool hasB = memory.Read8(
+                                radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedBOff, &reachedB);
+                            if (hasA || hasB) {
+                                snap.CourseMidFlagReached = (reachedA != 0U || reachedB != 0U);
+                            }
+                        }
+                    }
+                    if (netCoopActive && hasP1WorldX && hasP2WorldX) {
+                        uint32_t courseLenBits = 0U;
+                        if (memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarCourseLenOff, &courseLenBits)) {
+                            const float courseLen = std::bit_cast<float>(courseLenBits);
+                            if (std::isfinite(courseLen) && courseLen > 64.0F) {
+                                snap.CourseP2ProgressValid = true;
+                                snap.CourseP2Progress = std::clamp(
+                                    snap.CourseP1Progress + (p2WorldX - p1WorldX) / courseLen,
+                                    0.0F, 1.0F);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1422,6 +1567,48 @@ inline bool TryLiftNsmb2PauseBanner(
         ? Nsmb2UiOffsets::kCoursePauseBannerLiftYBits
         : Nsmb2UiOffsets::kMapPauseBannerLiftYBits;
     return memory.Write32(pausePanePtr + Nsmb2UiOffsets::kLytPaneTranslateYOff, liftYBits);
+}
+
+// Hides PauseTop_00's upper-screen N_Save_00 ("Saving...") and N_Wait_00
+// ("Please wait...") null panes on ScCourseSelect so raw floating yellow
+// "Saving..." text NEVER bleeds over Mario & Luigi when the bottom Save dialog
+// opens or closes (verified EUR PauseTop_00 0x0034C4D4..0x0034CD80: +0x14C =
+// N_Save_00, +0x154 = N_Wait_00, [pane + 0xB7] bit 0 = nw::lyt::Pane visible).
+template <typename Memory>
+inline bool TryHideNsmb2PauseTopSaveText(
+    const Memory& memory, const Nsmb2UiAddressTable& addrs,
+    const Nsmb2UiGuestSnapshot& snap) noexcept {
+    if (!addrs.Supported || !snap.Valid ||
+        snap.Scene != Nsmb2SceneId::CourseSelect ||
+        addrs.MapPauseMgrInstance == 0U) {
+        return false;
+    }
+    uint32_t pauseMgrPtr = 0U;
+    uint32_t pauseTopPtr = 0U;
+    if (!memory.Read32(addrs.MapPauseMgrInstance, &pauseMgrPtr) ||
+        !ui_detail::IsValidGuestPtr(pauseMgrPtr) ||
+        !memory.Read32(pauseMgrPtr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, &pauseTopPtr) ||
+        !ui_detail::IsValidGuestPtr(pauseTopPtr)) {
+        return false;
+    }
+    bool hiddenAny = false;
+    for (const uint32_t paneSlotOff : {Nsmb2UiOffsets::kPauseTopSavePaneOff,
+                                       Nsmb2UiOffsets::kPauseTopWaitPaneOff}) {
+        uint32_t panePtr = 0U;
+        uint8_t flags = 0U;
+        if (!memory.Read32(pauseTopPtr + paneSlotOff, &panePtr) ||
+            !ui_detail::IsValidGuestPtr(panePtr) ||
+            !memory.Read8(panePtr + Nsmb2UiOffsets::kLytPaneFlagsOffset, &flags)) {
+            continue;
+        }
+        if ((flags & 0x01U) != 0U) {
+            if (memory.Write8(panePtr + Nsmb2UiOffsets::kLytPaneFlagsOffset,
+                              static_cast<uint8_t>(flags & ~0x01U))) {
+                hiddenAny = true;
+            }
+        }
+    }
+    return hiddenAny;
 }
 
 // Directly selects and confirms a CommonWindowA menu button (Continue=6,

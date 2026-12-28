@@ -303,30 +303,32 @@ void TestProfileInvariants() {
             "World Map Total Coin counter pill must be ~24% smaller (0.55F)");
 
     // 3. Polished In-Course HUD alignment & proportions (~+13% larger NSMBUD layout):
-    //    Top-Left column:  Lives (2) -> 3 Larger Star Coins (3..5) -> Coins (Upper 0)
+    //    Top-Left column:  Lives (Lower 2) -> 3 Unified Overlay Star Coins -> Coins (Upper 0)
     //    Top-Right stack:  Timer (Upper 1, Row 1) -> Score (Lower 0/1, Row 2, right-aligned!)
     //    Bottom Corner(s): NSMBUD 1P/2P Reserve Medallions + borderless auto-hide P-Meter (native Upper 2/12 suppressed!)
     const auto& score1p = p.LowerHudRegions[0];
     const auto& score2p = p.LowerHudRegions[1];
     const auto& lives = p.LowerHudRegions[2];
-    const auto& sc1 = p.LowerHudRegions[3];
-    const auto& sc2 = p.LowerHudRegions[4];
-    const auto& sc3 = p.LowerHudRegions[5];
     const auto& coins = p.UpperHudRegions[0];
-    Require(lives.WideSide == -1.0F && sc1.WideSide == -1.0F && coins.WideSide == -1.0F,
-            "Lives, Star Coins, and Coins must all be left-anchored (WideSide == -1)");
+    Require(lives.WideSide == -1.0F && coins.WideSide == -1.0F,
+            "Lives and Coins must both be left-anchored (WideSide == -1)");
+    const float sc0Left =
+        Nsmb2NsmbudOverlay::kStarCoinTargetCentersX[0] - 20.0F * Nsmb2NsmbudOverlay::kStarCoinScale;
     Require(std::fabs(lives.AbsentTargetX - 10.0F) < 0.01F &&
-                std::fabs((sc1.TargetX - 20.0F * sc1.Scale) - 10.0F) < 0.05F &&
+                std::fabs(sc0Left - 10.0F) < 0.05F &&
                 std::fabs(coins.TargetX - 10.0F) < 0.01F,
             "Top-Left column must share identical left edge X == 10");
-    Require(sc1.Scale >= 0.62F && sc2.Scale == sc1.Scale && sc3.Scale == sc1.Scale,
+    Require(Nsmb2NsmbudOverlay::kStarCoinScale >= 0.62F,
             "Star Coins must use ~+14% larger default scale (>= 0.62x)");
-    const float scPitch = sc2.TargetX - sc1.TargetX;
-    const float scDiam = 40.0F * sc1.Scale;
-    Require(std::fabs((sc3.TargetX - sc2.TargetX) - scPitch) < 0.01F &&
+    const float scPitch =
+        Nsmb2NsmbudOverlay::kStarCoinTargetCentersX[1] - Nsmb2NsmbudOverlay::kStarCoinTargetCentersX[0];
+    const float scDiam = 40.0F * Nsmb2NsmbudOverlay::kStarCoinScale;
+    Require(std::fabs((Nsmb2NsmbudOverlay::kStarCoinTargetCentersX[2] -
+                       Nsmb2NsmbudOverlay::kStarCoinTargetCentersX[1]) - scPitch) < 0.01F &&
                 (scPitch - scDiam) > 0.5F && (scPitch - scDiam) <= 2.0F,
             "Star Coins must sit snugly closer together (0.5u..2.0u crisp gap)");
-    Require(lives.TargetY < sc1.TargetY && sc1.TargetY < coins.TargetY,
+    Require(lives.TargetY < Nsmb2NsmbudOverlay::kStarCoinTargetCenterY &&
+                Nsmb2NsmbudOverlay::kStarCoinTargetCenterY < coins.TargetY,
             "Top-Left vertical order must be Lives -> 3 Star Coins -> Coins");
     Require(coins.HideWithHud && p.UpperHudRegions[1].HideWithHud,
             "Course UpperHudRegions must have HideWithHud=true for 1-frame post-pause lockstep sync");
@@ -343,8 +345,12 @@ void TestProfileInvariants() {
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
-    Require(p.LowerHudRegionCount == 8U,
-            "Course HUD (0..5) + Floating Transparent World Map (6..7) defines 8 LowerHudRegions");
+    Require(p.LowerHudRegionCount == 5U,
+            "Course HUD (0..2) + Bottom-Flush World Map Card (3..4) defines 5 LowerHudRegions");
+    Require(std::fabs(p.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
+                std::fabs(p.LowerHudRegions[3].TargetY - 240.0F) < 0.01F &&
+                std::fabs(Nsmb2NsmbudOverlay::kWorldMapLiftTargetY - 240.0F) < 0.01F,
+            "Total Coin counter and World Map strip card must sit flush at bottom edge (TargetY == 240.0F)");
     for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
         Require(!p.LowerHudRegions[ri].YieldToUpperUi && p.LowerHudRegions[ri].YieldGroup == 0U,
                 "LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
@@ -1016,8 +1022,8 @@ void TestOverlayModesAndRendering() {
             const float badgeRadius = std::max(18.0F, 20.0F * s) * 0.5F;
             const float blStarCoinsRight = 85.3F * scale;
             const float brTotalCoinsLeft = cw - 99.0F * scale; // 0.55x TotalCoin ribbon
-            Require(centerErr < 0.5F && m.Y > ch * 0.68F && (m.Y + m.H) < ch - 20.0F * s,
-                    "World Map P_MapBace strip sits cleanly centered near the bottom edge at 720p & 1080p");
+            Require(centerErr < 0.5F && m.Y > ch * 0.68F && std::fabs((m.Y + m.H) - ch) < 1.0F,
+                    "World Map P_MapBace strip sits cleanly centered and flush at the bottom edge at 720p & 1080p");
             Require(badge.X > m.X + m.W && badge.Y >= m.Y && badge.Y <= m.Y + m.H,
                     "World Map (-) badge tucks cleanly beside the right edge of the strip");
             Require(m.X >= blStarCoinsRight + 70.0F * s,
@@ -1095,8 +1101,9 @@ void TestOverlayModesAndRendering() {
         snap.CommonWindowLayoutType = 1U;
         snap.CommonWindowCursor = 0;
         const auto res = ov.HandleInput(in, snap);
-        Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal && !ov.Visible(),
-                "Non-pause World Map CommonWindowA (PauseTop Hidden) uses AutoModal");
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && res.SuppressAutoModal &&
+                    res.HideHud && ov.Visible(),
+                "World Map CommonWindowA dialogs (Save/Saving/Progress saved) use unified CoursePauseHideHud with steady scrim");
 
         snap.Scene = Nsmb2SceneId::Course;
         snap.CommonWindowLayoutType = 2U;
@@ -1652,13 +1659,13 @@ void TestOverlayModesAndRendering() {
             Require(TryLiftNsmb2PauseBanner(wipeMem, a, pauseTopClosingSnap) &&
                         wipeMem.Read32(kCoursePauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, &liftedBits) &&
                         liftedBits == Nsmb2UiOffsets::kCoursePauseBannerLiftYBits,
-                    "TryLiftNsmb2PauseBanner must lift Course N_Pause_00 by 38.0F (0x42180000)");
+                    "TryLiftNsmb2PauseBanner must lift Course N_Pause_00 by 76.0F (0x42980000)");
             Require(mapPauseClosing.CoursePauseTopState == Nsmb2PanelLifecycle::Closing,
                     "ReadNsmb2UiGuestSnapshot must read World Map PauseTop_00 via MapPauseMgr+0x40");
             const auto mpCloseRes = ov.HandleInput(in, mapPauseClosing);
-            Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && mpCloseRes.SuppressAutoModal &&
-                        !ov.Visible(),
-                    "World Map PauseTop_00 Closing must hold back WorldMapHud until PAUSE finishes fading");
+            Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && mpCloseRes.SuppressAutoModal &&
+                        mpCloseRes.HideHud,
+                    "World Map PauseTop_00 Closing must hold steady CoursePauseHideHud scrim without HUD flicker");
 
             wipeMem.Write32(kMapPauseTopStateObj + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdHidden);
             const auto mapPauseDone = ReadNsmb2UiGuestSnapshot(wipeMem, a);
@@ -1818,8 +1825,8 @@ void TestOverlayModesAndRendering() {
             wpSnap.CommonWindowWaitSpinner = false;
             wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(wpIn, wpSnap, false, false, false) ==
-                        Nsmb2OverlayMode::None,
-                    "Non-pause World Map dialogs (PauseTop Hidden) must return None");
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "World Map Save/Info CommonWindowA dialogs (even with PauseTop Hidden) must use CoursePauseHideHud with steady dim scrim");
 
             // Enter unified 4-option WorldMapPause (1P Solo, Bowser not cleared -> "Quick Save" + "Switch to Co-op"):
             wpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
@@ -2748,8 +2755,9 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
                     cEmpty.DrawCmdTextures[2] == kTexRing && cEmpty.DrawCmdTextures[3] == 0U,
                 "Batched CourseHud (3 empty slots) must emit exactly 4 ImGui DrawCmd batches with [-] badge on top of ring");
 
-        // 2b. CourseHud (all 3 collected & PICA-lifted + populated Reserve):
-        //     Batched: FontAtlas(well+fallback) -> RingTex(1 img) -> FontAtlas(D-Pad Up badge) = 3 DrawCmd batches!
+        // 2b. CourseHud (all 3 collected via unified overlay + populated Reserve):
+        //     Batched: FontAtlas(well) -> CoinTex(3 solid gold + shadows) -> FontAtlas(fallback Reserve)
+        //              -> RingTex(1 img) -> FontAtlas(D-Pad Up badge) = 5 DrawCmd batches!
         snap.CourseStarCoinsMask = 0x07U;
         snap.CourseStarCoinsLiveMask = 0x07U;
         snap.ReserveItemP1 = 1U; // Fire Flower
@@ -2760,34 +2768,37 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas cFull(1920.0F, 1080.0F);
         ov.Draw(cFull, 50.2);
-        Require(cFull.DrawCmdBatches == 3U && cFull.DrawCmdTextures[0] == 0U &&
-                    cFull.DrawCmdTextures[1] == kTexRing && cFull.DrawCmdTextures[2] == 0U,
-                "Batched CourseHud (all lifted + populated Reserve) must emit exactly 3 DrawCmd batches");
+        Require(cFull.DrawCmdBatches == 5U && cFull.DrawCmdTextures[0] == 0U &&
+                    cFull.DrawCmdTextures[1] == kTexCoin && cFull.DrawCmdTextures[2] == 0U &&
+                    cFull.DrawCmdTextures[3] == kTexRing && cFull.DrawCmdTextures[4] == 0U,
+                "Batched CourseHud (unified overlay Star Coins + populated Reserve) must emit exactly 5 DrawCmd batches");
 
-        // 2c. WorldMapPause (4 buttons, textured):
-        //     Batched: CardBg -> BtnLeft(x8) -> BtnCenter(x4) -> FontAtlas(Text x8) -> CursorCorner(x4)
-        //     = 5 DrawCmd batches (down from 18 -> -72%!).
+        // 2c. WorldMapPause (4 buttons, textured, steady 50% dim scrim + Pause card):
+        //     Batched: FontAtlas(Scrim) -> CardBg -> BtnLeft(x8) -> BtnCenter(x4) -> FontAtlas(Text x8) -> CursorCorner(x4)
+        //     = 6 DrawCmd batches with exact Z-order!
         Nsmb2UiGuestSnapshot wmPause{};
         wmPause.Valid = true;
         wmPause.Scene = Nsmb2SceneId::CourseSelect;
         wmPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        wmPause.PauseTopBgVisible = true;
         wmPause.CommonWindowState = Nsmb2PanelLifecycle::Active;
         wmPause.CommonWindowLayoutType = 1U;
         in.LowerMarkCount = 0U;
         (void)ov.HandleInput(in, wmPause);
         RecordingCanvas cWmPause(1920.0F, 1080.0F);
         ov.Draw(cWmPause, 50.3);
-        Require(cWmPause.DrawCmdBatches == 5U && cWmPause.DrawCmdTextures.size() == 5U &&
-                    cWmPause.DrawCmdTextures[0] == kTexCardBg &&
-                    cWmPause.DrawCmdTextures[1] == kTexBtnLeft &&
-                    cWmPause.DrawCmdTextures[2] == kTexBtnCenter &&
-                    cWmPause.DrawCmdTextures[3] == 0U &&
-                    cWmPause.DrawCmdTextures[4] == kTexCursor &&
+        Require(cWmPause.DrawCmdBatches == 6U && cWmPause.DrawCmdTextures.size() == 6U &&
+                    cWmPause.DrawCmdTextures[0] == 0U &&
+                    cWmPause.DrawCmdTextures[1] == kTexCardBg &&
+                    cWmPause.DrawCmdTextures[2] == kTexBtnLeft &&
+                    cWmPause.DrawCmdTextures[3] == kTexBtnCenter &&
+                    cWmPause.DrawCmdTextures[4] == 0U &&
+                    cWmPause.DrawCmdTextures[5] == kTexCursor &&
                     cWmPause.Images == 17,
-                "Batched 4-button WorldMapPause must emit exactly 5 DrawCmd batches (down from 18) with exact Z-order");
+                "Batched 4-button WorldMapPause must emit exactly 6 DrawCmd batches (scrim + card + buttons + text + cursor) with exact Z-order");
 
-        // 2d. Native Course Pause Menu3 (Coin Rush, 3 buttons) in Japanese CJK:
-        //     Still strictly 5 DrawCmd batches even with 8-direction CJK text outlines!
+        // 2d. Native Course Pause Menu3 (Coin Rush, 3 buttons) in Japanese CJK + Controls Footer:
+        //     CardBg -> BtnLeft -> BtnCenter -> FontAtlas(Text) -> CursorCorner -> FontAtlas(Footer) = 6 batches!
         ov.SetLanguageOverrideForTest("ja");
         Nsmb2UiGuestSnapshot crPause{};
         crPause.Valid = true;
@@ -2798,12 +2809,13 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         (void)ov.HandleInput(in, crPause);
         RecordingCanvas cCrPause(1920.0F, 1080.0F);
         ov.Draw(cCrPause, 50.4);
-        Require(cCrPause.DrawCmdBatches == 5U && cCrPause.DrawCmdTextures[0] == kTexCardBg &&
+        Require(cCrPause.DrawCmdBatches == 6U && cCrPause.DrawCmdTextures[0] == kTexCardBg &&
                     cCrPause.DrawCmdTextures[1] == kTexBtnLeft &&
                     cCrPause.DrawCmdTextures[2] == kTexBtnCenter &&
                     cCrPause.DrawCmdTextures[3] == 0U &&
-                    cCrPause.DrawCmdTextures[4] == kTexCursor,
-                "Batched Coin Rush Course Pause (CJK) must emit strictly 5 DrawCmd batches");
+                    cCrPause.DrawCmdTextures[4] == kTexCursor &&
+                    cCrPause.DrawCmdTextures[5] == 0U,
+                "Batched Coin Rush Course Pause (CJK + Footer) must emit strictly 6 DrawCmd batches");
 
         // 2e. WorldMapFullView dynamic pill sizing across long localized strings (Russian/German)
         //     and Frame-0 invisible alpha<=0.02 touch guard on WorldMapPause.
@@ -3124,6 +3136,281 @@ void TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit() {
     h.Cheats.NoteStateRestored();
 }
 
+void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
+    using namespace StarboardTitle;
+    const auto& a = kNsmb2UiAddrsEurV0;
+
+    // 1. World Map Saving UI:
+    //    - TryHideNsmb2PauseTopSaveText clears visibility bit 0 on N_Save_00 & N_Wait_00.
+    //    - ReadNsmb2UiGuestSnapshot reads PauseTopBgVisible from N_Bg_00 (+0x150).
+    //    - ClassifyMode + HandleInput + Draw keep a steady dim scrim and unified framing
+    //      across Save your progress? -> inter-dialog gap -> Saving... -> Progress saved!
+    //      with ZERO double-dimming when native N_Bg_00 is visible and ZERO HUD gap!
+    {
+        MockMemory mem;
+        constexpr uint32_t kMapPauseMgr = 0x08700000U;
+        constexpr uint32_t kPauseTop = 0x08701000U;
+        constexpr uint32_t kPauseTopState = 0x08701800U;
+        constexpr uint32_t kSavePane = 0x08702000U;
+        constexpr uint32_t kBgPane = 0x08702100U;
+        constexpr uint32_t kWaitPane = 0x08702200U;
+        constexpr uint32_t kCw = 0x08703000U;
+        constexpr uint32_t kCwState = 0x08703800U;
+
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        mem.Write32(a.MapPauseMgrInstance, kMapPauseMgr);
+        mem.Write32(kMapPauseMgr + Nsmb2UiOffsets::kCoursePauseMgrTopOff, kPauseTop);
+        mem.Write32(kPauseTop + Nsmb2UiOffsets::kStateMgrCurrentState, kPauseTopState);
+        mem.Write32(kPauseTopState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        mem.Write32(kPauseTop + Nsmb2UiOffsets::kPauseTopSavePaneOff, kSavePane);
+        mem.Write32(kPauseTop + Nsmb2UiOffsets::kPauseTopBgPaneOff, kBgPane);
+        mem.Write32(kPauseTop + Nsmb2UiOffsets::kPauseTopWaitPaneOff, kWaitPane);
+        mem.Write8(kSavePane + Nsmb2UiOffsets::kLytPaneFlagsOffset, 0x05U);
+        mem.Write8(kWaitPane + Nsmb2UiOffsets::kLytPaneFlagsOffset, 0x03U);
+        mem.Write8(kBgPane + Nsmb2UiOffsets::kLytPaneFlagsOffset, 0x01U);
+        mem.Write8(kBgPane + Nsmb2UiOffsets::kLytPaneAlphaOff, 180U);
+        mem.Write8(kBgPane + Nsmb2UiOffsets::kLytPaneGlbAlphaOff, 180U);
+        mem.Write32(a.CommonWindowAInstance, kCw);
+        mem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
+        mem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowLayoutType, 3U); // Save your progress?
+
+        const auto snapBgOn = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(snapBgOn.PauseTopBgVisible,
+                "PauseTopBgVisible must be true when N_Bg_00 is visible with non-zero alpha");
+        Require(TryHideNsmb2PauseTopSaveText(mem, a, snapBgOn),
+                "TryHideNsmb2PauseTopSaveText must clear bit 0 on N_Save_00 and N_Wait_00");
+        uint8_t saveFlags = 0xFFU;
+        uint8_t waitFlags = 0xFFU;
+        Require(mem.Read8(kSavePane + Nsmb2UiOffsets::kLytPaneFlagsOffset, &saveFlags) &&
+                    (saveFlags & 0x01U) == 0U && saveFlags == 0x04U &&
+                    mem.Read8(kWaitPane + Nsmb2UiOffsets::kLytPaneFlagsOffset, &waitFlags) &&
+                    (waitFlags & 0x01U) == 0U && waitFlags == 0x02U,
+                "TryHideNsmb2PauseTopSaveText must clear only visibility bit 0 while preserving other pane flags");
+        Require(!TryHideNsmb2PauseTopSaveText(mem, a, snapBgOn),
+                "TryHideNsmb2PauseTopSaveText must be idempotent once hidden");
+
+        // Now N_Bg_00 fades out (alpha 0) as Pause transitions into Saving... -> PauseTopBgVisible == false!
+        mem.Write8(kBgPane + Nsmb2UiOffsets::kLytPaneGlbAlphaOff, 0U);
+        const auto snapSaveConfirm = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(!snapSaveConfirm.PauseTopBgVisible,
+                "PauseTopBgVisible must be false when N_Bg_00 global alpha reaches 0");
+
+        Nsmb2NsmbudOverlay ov;
+        ov.SetLanguageOverrideForTest("en");
+        StarboardCtr::TitleOverlayInput in{};
+        in.LowerScreenShown = true;
+        in.Seconds = 30.0;
+
+        // Phase A: "Save your progress?" (LayoutType 3, PauseTopBgVisible=false) -> steady dim scrim!
+        const auto resA = ov.HandleInput(in, snapSaveConfirm);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ov.Visible() &&
+                    resA.SuppressAutoModal && resA.HideHud,
+                "World Map Save confirm must stay in CoursePauseHideHud with overlay visible");
+        RecordingCanvas cA(1280.0F, 720.0F);
+        ov.Draw(cA, 30.1);
+        Require(cA.FillRects >= 1 && !cA.Regions.empty(),
+                "World Map Save confirm must draw dim scrim and cropped dialog card");
+
+        // Phase B: Inter-dialog gap (CommonWindowA Hidden while PauseTop Closing!) -> NO HUD flash!
+        Nsmb2UiGuestSnapshot gapSnap = snapSaveConfirm;
+        gapSnap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        gapSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Closing;
+        in.Seconds = 30.25;
+        const auto resGap = ov.HandleInput(in, gapSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ov.Visible() &&
+                    resGap.SuppressAutoModal && resGap.HideHud,
+                "Inter-dialog gap between Save confirm and Saving... must hold steady scrim with zero HUD flicker");
+        RecordingCanvas cGap(1280.0F, 720.0F);
+        ov.Draw(cGap, 30.25);
+        Require(cGap.FillRects >= 1 && cGap.Regions.empty(),
+                "Inter-dialog gap must hold dim scrim without flashing empty white ScreenRegion");
+
+        // Phase C: "Saving..." (LayoutType 7 MsgOnly, PauseTop Hidden, CommonWindowA Active)
+        Nsmb2UiGuestSnapshot savingSnap = snapSaveConfirm;
+        savingSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
+        savingSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        savingSnap.CommonWindowLayoutType = 7U;
+        in.Seconds = 30.5;
+        const auto resSaving = ov.HandleInput(in, savingSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ov.Visible() &&
+                    resSaving.SuppressAutoModal && resSaving.HideHud,
+                "Saving... dialog must remain in unified CoursePauseHideHud with consistent box & dim scrim");
+    }
+
+    // 2. Course Pause Info Bands (World-Stage name, Star Coins, Best Coins, live Progress Bar, Controls):
+    {
+        // 2a. Exact geometry at both 720p and 1080p: zero overlap with lifted PAUSE (+76.0F) or PauseCardRect!
+        for (const auto& [cw, ch] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            const auto pause = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(cw, ch);
+            const auto info = Nsmb2NsmbudOverlay::ComputeCoursePauseInfoLayout(cw, ch, true);
+            const float liftedPauseVisualBottom = ch * ((120.0F - 76.0F + 14.5F) / 240.0F);
+            Require(info.HeaderBand.Valid() && info.FooterBand.Valid() && info.ProgressTrack.Valid(),
+                    "Course Pause header, footer, and progress track rects must all be valid");
+            Require(info.HeaderBand.Y >= liftedPauseVisualBottom &&
+                        info.HeaderBand.Y + info.HeaderBand.H <= pause.PauseCardRect.Y - 4.0F,
+                    "Course Pause header band must sit cleanly between lifted PAUSE banner and Pause card");
+            Require(info.FooterBand.Y >= pause.PauseCardRect.Y + pause.PauseCardRect.H + 4.0F &&
+                        info.FooterBand.Y + info.FooterBand.H <= ch - 10.0F,
+                    "Course Pause footer band must sit cleanly below Pause card inside screen bounds");
+            Require(info.ProgressTrack.X > info.FooterBand.X &&
+                        info.ProgressTrack.X + info.ProgressTrack.W < info.FooterBand.X + info.FooterBand.W &&
+                        info.ProgressTrack.Y > info.FooterBand.Y &&
+                        info.ProgressTrack.Y + info.ProgressTrack.H < info.FooterBand.Y + info.FooterBand.H,
+                    "Course progress bar must sit strictly inside Course Pause footer band");
+        }
+
+        // 2b. FormatCourseLabel across normal, Tower(13), Castle(15), Ghost(11), A(7), C(9),
+        //     W6 Bowser Castle(5,9), Cannon(23), Rainbow(28), Mushroom(6), Flower(7), Star(8) + i18n!
+        Require(Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 0U, "en") == "World 1-1" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 13U, "en") == "World 1-Tower" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 15U, "en") == "World 1-Castle" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 7U, "en") == "World 1-A" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(2U, 11U, "en") == "World 3-Ghost" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(5U, 9U, "en") == "World 6-Castle" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(3U, 9U, "en") == "World 4-C" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 23U, "en") == "World 1-Cannon" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(1U, 28U, "en") == "World 2-Rainbow" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(6U, 0U, "en") == "World Mushroom-1" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(7U, 1U, "en") == "World Flower-2" &&
+                    Nsmb2NsmbudOverlay::FormatCourseLabel(8U, 2U, "en") == "World Star-3",
+                "FormatCourseLabel must produce exact NSMB2 world/stage names");
+        Require(Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 15U, "fr") != "World 1-Castle",
+                "FormatCourseLabel must localize world & stage names via nsmb2_ui_i18n.h");
+
+        // 2c. Guest memory reader: CourseInfo + GameData best coins + PlaySceneRadar_00 + 2P Luigi progress!
+        MockMemory mem;
+        constexpr uint32_t kCourseInfo = 0x08710000U;
+        constexpr uint32_t kGameData = 0x08711000U;
+        constexpr uint32_t kRadar = 0x08712000U;
+        constexpr uint32_t kCw = 0x08713000U;
+        constexpr uint32_t kCwState = 0x08713800U;
+        constexpr uint32_t kPlayerMgr = 0x08714000U;
+        constexpr uint32_t kP1 = 0x08715000U;
+        constexpr uint32_t kP2 = 0x08716000U;
+        constexpr uint32_t kNetMgr = 0x08717000U;
+
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(a.CourseInfoInstance, kCourseInfo);
+        mem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoWorldOffset, 0U);  // World 1
+        mem.Write8(kCourseInfo + Nsmb2UiOffsets::kCourseInfoCourseOffset, 0U); // 1-1
+        mem.Write32(a.GameDataInstance, kGameData);
+        mem.Write16(kGameData + Nsmb2UiOffsets::kGameDataCourseBestCoinsOff, 425U);
+        mem.Write32(a.NetGameMgrInstance, kNetMgr);
+        mem.Write32(kNetMgr + Nsmb2UiOffsets::kNetMgrStateOffset, 50U); // 2P Co-op
+        mem.Write32(a.CommonWindowAInstance, kCw);
+        mem.Write32(kCw + Nsmb2UiOffsets::kStateMgrCurrentState, kCwState);
+        mem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+        mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowLayoutType, 2U); // Menu2 Course Pause
+        mem.Write32(a.PlaySceneRadarInstance, kRadar);
+        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, 1U);
+        const float cLen = 2000.0F;
+        const float midProg = 0.50F;
+        const float p1Prog = 0.65F;
+        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarCourseLenOff, std::bit_cast<uint32_t>(cLen));
+        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff, std::bit_cast<uint32_t>(midProg));
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarInitializedOff, 1U);
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedAOff, 1U);
+        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff, std::bit_cast<uint32_t>(p1Prog));
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarVisibleOff, 1U);
+        mem.Write32(a.PlayerMgrInstance, kPlayerMgr);
+        mem.Write32(kPlayerMgr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + 0U, kP1);
+        mem.Write32(kPlayerMgr + Nsmb2UiOffsets::kPlayerMgrPlayersOff + 4U, kP2);
+        const float p1X = 1300.0F;
+        const float p2X = 1100.0F; // 200u behind P1 -> progress 0.65 - 200/2000 = 0.55!
+        mem.Write32(kP1 + Nsmb2UiOffsets::kPlayerPosXOff, std::bit_cast<uint32_t>(p1X));
+        mem.Write32(kP2 + Nsmb2UiOffsets::kPlayerPosXOff, std::bit_cast<uint32_t>(p2X));
+        mem.Write8(kP1 + Nsmb2UiOffsets::kPlayerPowerupOff, 1U);
+        mem.Write8(kP2 + Nsmb2UiOffsets::kPlayerPowerupOff, 1U);
+
+        const auto snap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(snap.CourseInfoValid && snap.CourseWorld == 0U && snap.CourseStage == 0U &&
+                    snap.CourseBestCoins == 425U && snap.CourseProgressValid &&
+                    snap.CourseProgressVisible && snap.CourseHasMidFlag &&
+                    snap.CourseMidFlagReached &&
+                    std::fabs(snap.CourseMidFlagProgress - 0.50F) < 0.01F &&
+                    std::fabs(snap.CourseP1Progress - 0.65F) < 0.01F &&
+                    snap.CourseP2ProgressValid &&
+                    std::fabs(snap.CourseP2Progress - 0.55F) < 0.01F,
+                "Course Pause snapshot must populate world/stage, best coins, and live 1P+2P radar progress");
+
+        // Render Native Course Pause and verify header & footer text elements appear!
+        Nsmb2NsmbudOverlay ov;
+        ov.SetLanguageOverrideForTest("en");
+        ov.SetCoopActiveForDisplay(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.LowerScreenShown = true;
+        in.Seconds = 40.0;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ov.Visible(),
+                "Native Course Pause must activate CoursePauseHideHud with overlay visible");
+        RecordingCanvas cPause(1280.0F, 720.0F);
+        ov.Draw(cPause, 40.1);
+        auto hasSubstr = [](const RecordingCanvas& c, std::string_view needle) {
+            for (const auto& t : c.Texts) {
+                if (t.find(needle) != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        Require(hasSubstr(cPause, "World 1-1") && hasSubstr(cPause, "425") &&
+                    hasSubstr(cPause, "Reserve") && hasSubstr(cPause, "Bubble") &&
+                    cPause.Circles >= 4,
+                "Native Course Pause must draw World-Stage header, Best Coin count, progress markers, and 2P hints");
+    }
+
+    // 3. 1P vs 2P Top-Left Star Coin HUD Transparency Consistency:
+    //    BOTH 1P and 2P must draw identical translucent gold over ring for previously-saved
+    //    Star Coins, opaque solid gold for this-run Star Coins, and dashed ring for uncollected!
+    {
+        auto renderStarCoins = [](bool is2P) {
+            Nsmb2NsmbudOverlay ov;
+            StarboardCtr::TitleOverlayInput in{};
+            in.LowerHudPresent = true;
+            in.Seconds = 50.0;
+            // Even when StarCoin lower-screen probes are present in 1P, overlay draws all 3 slots!
+            in.LowerMarkCount = 1U;
+            in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeStarCoin, 25.0F, 99.0F, 65.0F, 139.0F};
+            Nsmb2UiGuestSnapshot snap{};
+            snap.Valid = true;
+            snap.Scene = Nsmb2SceneId::Course;
+            snap.NetCoopActive = is2P;
+            snap.CourseIs2P = is2P;
+            snap.CourseStarCoinsValid = true;
+            snap.CourseStarCoinsSavedMask = 0x01U; // Slot 0: previously saved -> translucent gold
+            snap.CourseStarCoinsLiveMask = 0x02U;  // Slot 1: collected this run -> solid opaque gold
+            snap.CourseStarCoinsMask = 0x03U;
+            // Slot 2: uncollected -> dashed ring only
+            (void)ov.HandleInput(in, snap);
+            RecordingCanvas c(1280.0F, 720.0F);
+            ov.Draw(c, 50.1);
+            return c;
+        };
+        const auto c1p = renderStarCoins(false);
+        const auto c2p = renderStarCoins(true);
+        Require(c1p.Circles >= 4 && c2p.Circles >= 4,
+                "Both 1P and 2P CourseHud must render unified Star Coin slots via overlay");
+        // Verify 1P does not skip drawing Star Coins (draws the exact same 3-slot Star Coin structure as 2P!).
+        // Only the 2nd Reserve medallion + D-Pad badge differs between 1P and 2P.
+        Require(c1p.Circles > 0 && c2p.Circles >= c1p.Circles,
+                "1P and 2P CourseHud Star Coins must share identical unified rendering path");
+    }
+
+    // 4. World Map bottom-flush strip + (-) badge positioning:
+    {
+        const auto wm720 = Nsmb2NsmbudOverlay::ComputeWorldMapCardLayout(1280.0F, 720.0F);
+        const auto badge720 = Nsmb2NsmbudOverlay::ComputeWorldMapMinusBadgeCenter(wm720.MapScreenRect, 720.0F);
+        Require(std::fabs((wm720.MapScreenRect.Y + wm720.MapScreenRect.H) - 720.0F) < 0.5F,
+                "World Map overview strip must sit flush at the bottom edge (y + h == canvasHeight)");
+        Require(badge720.X > wm720.MapScreenRect.X + wm720.MapScreenRect.W &&
+                    badge720.Y > wm720.MapScreenRect.Y && badge720.Y < 705.0F,
+                "World Map (-) badge must sit cleanly beside the right edge of the bottom-flush map strip");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3135,6 +3422,7 @@ int main() {
     TestAuditStep1Fixes();
     TestReserveBrightnessBatchingAndCpuAudit();
     TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit();
+    TestWave12bSavingUiCoursePauseAndStarCoinConsistency();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

@@ -773,10 +773,12 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
              snap.PlayerSelectState == Nsmb2PanelLifecycle::Active)) {
             coop.NotifyTitleModeSelectVisible();
         }
-        // Only inspect/lift PauseTop_00 N_Pause_00 when PauseTop_00 is actually
-        // visible (saves 5 guest RAM reads on every unpaused gameplay/map frame).
+        // Only inspect/lift PauseTop_00 N_Pause_00 (and hide World Map top-screen
+        // N_Save_00 / N_Wait_00 orphaned "Saving..." text) when PauseTop_00 is
+        // actually visible (zero overhead on unpaused gameplay/map frames).
         if (IsPanelVisible(snap.CoursePauseTopState)) {
             (void)TryLiftNsmb2PauseBanner(memory, *uiAddrs, snap);
+            (void)TryHideNsmb2PauseTopSaveText(memory, *uiAddrs, snap);
         }
         PublishNsmb2UiGuestSnapshot(snap);
     }

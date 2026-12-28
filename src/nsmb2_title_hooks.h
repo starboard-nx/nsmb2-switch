@@ -309,8 +309,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 6: Title / File Select / World Map / Coin Rush bottom-right Total Coins
     // ribbon (TotalCoin_00 P_TCoinBase_00 [224..400, 208..240]). Compact 0.55x scale
-    // raised cleanly to TargetY=221.0 (+57 px at 720p) inside the safe area with crisp
-    // breathing room above the bottom-right Clock/perf pill, flush-docked to the right edge.
+    // docked flush at the bottom-right corner (TargetX=400.0, TargetY=240.0) while
+    // preserving the right end-cap cleanly (SrcRight=406.0, MinDrawWidth=6.0).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 218.0F;
@@ -324,7 +324,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 400.0F;
         r.AnchorY = 240.0F;
         r.TargetX = 400.0F;
-        r.TargetY = 221.0F;
+        r.TargetY = 240.0F;
         r.Scale = 0.55F;
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
@@ -588,7 +588,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // LOWER-SCREEN GAMEPLAY & WORLD MAP HUD REGIONS (native 320x240 -> NSMBUD)
     //   Top-Left vertical stack (1P & 2P Co-op, flush left margin X = 10.0u):
     //     Row 1 (y=6.5):  Lives (Region 2, 0.74x, 1P Mario or 2P Mario+Luigi)
-    //     Row 2 (y=44.5): 3 Larger Star Coins (1P Regions 3..5 / 2P overlay, 0.64x)
+    //     Row 2 (y=44.5): 3 Star/Moon Coins (1P & 2P unified overlay for exact
+    //                     uncollected / translucent-saved / opaque-this-run parity!)
     //     Row 3 (y=61.0): Coins (UpperHudRegion 0, 0.64x)
     //   Top-Right vertical stack (flush right margin X = 390.0u):
     //     Row 1 (y=6.5):  Timer (UpperHudRegion 1, 0.69x)
@@ -597,8 +598,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     //     1P bottom-left / 2P mirrored bottom-left + bottom-right Reserve medallion,
     //     compact D-Pad Up cross badge, and slim borderless auto-hide P-Meter.
     //   World Map (CourseSelect_00):
-    //     Rounded map-strip card (P_MapBaceL/C/R) + course nodes & paths (Region 6,
-    //     gated on invisible P_TotalCoin_00 Region 7), excluding P_BasePattern_00!
+    //     Rounded map-strip card (P_MapBaceL/C/R) + course nodes & paths (Region 3,
+    //     flush at bottom TargetY=240, gated on invisible P_TotalCoin_00 Region 4),
+    //     strictly excluding P_BasePattern_00!
     // =========================================================================
     p.LowerHudMinLowerDraws = 4U;
     p.LowerHudRequiresUpper3dScene = true;
@@ -693,88 +695,17 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Regions 3, 4, 5: 1P 3 Star/Moon Coins -> Scale 0.64 (+14.3%: 25.6u diam,
-    // 27.0u pitch, 1.4u crisp gap, left edge X=10.0 flush with Lives & Coins!)
-    // directly beneath Lives in Top-Left Row 2.
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 18.0F;
-        r.SrcTop = 90.0F;
-        r.SrcRight = 72.0F;
-        r.SrcBottom = 154.0F;
-        r.MinDrawWidth = 36.0F;
-        r.MaxDrawWidth = 54.0F;
-        r.MinDrawHeight = 36.0F;
-        r.MaxDrawHeight = 54.0F;
-        r.AnchorX = 45.0F;
-        r.AnchorY = 119.0F;
-        r.TargetX = 22.8F;
-        r.TargetY = 44.5F;
-        r.Scale = 0.64F;
-        r.WideSide = -1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = (1U << 0U);
-        p.AddLowerHudRegion(r);
-    }
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 72.0F;
-        r.SrcTop = 90.0F;
-        r.SrcRight = 122.0F;
-        r.SrcBottom = 154.0F;
-        r.MinDrawWidth = 36.0F;
-        r.MaxDrawWidth = 54.0F;
-        r.MinDrawHeight = 36.0F;
-        r.MaxDrawHeight = 54.0F;
-        r.AnchorX = 96.0F;
-        r.AnchorY = 119.0F;
-        r.TargetX = 49.8F;
-        r.TargetY = 44.5F;
-        r.Scale = 0.64F;
-        r.WideSide = -1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = (1U << 0U);
-        p.AddLowerHudRegion(r);
-    }
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 122.0F;
-        r.SrcTop = 90.0F;
-        r.SrcRight = 176.0F;
-        r.SrcBottom = 154.0F;
-        r.MinDrawWidth = 36.0F;
-        r.MaxDrawWidth = 54.0F;
-        r.MinDrawHeight = 36.0F;
-        r.MaxDrawHeight = 54.0F;
-        r.AnchorX = 147.0F;
-        r.AnchorY = 119.0F;
-        r.TargetX = 76.8F;
-        r.TargetY = 44.5F;
-        r.Scale = 0.64F;
-        r.WideSide = -1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = true;
-        r.RequireMatchedRegionMask = (1U << 0U);
-        p.AddLowerHudRegion(r);
-    }
-
-    // Region 6: World Map overview strip card (P_MapBaceL+R batched [9..311.5, -2..88]
+    // Region 3: World Map overview strip card (P_MapBaceL+R batched [9..311.5, -2..88]
     // 302.5x90 + P_MapBaceC [40.5..279.5, -2..88] 239x90 rounded white card) +
     // CourseSelectParts course nodes & connecting paths ([27.4..292.6, 13.7..76.3]).
     // SrcBounds [6..314, -4..91] and MaxDrawWidth=310 / MaxDrawHeight=96 include
     // both P_MapBaceC and batched P_MapBaceL+R cleanly while strictly excluding
     // P_BasePattern_00 (320x240 outer lower-screen backdrop) and World Select
-    // medallions (y=80.4..144.4). Gated on Region 7, scaled to 0.64x at TargetY=228
-    // (aligned cleanly with bottom-left Star Coins & clearing perf/Clock pills and
-    // raised bottom-right Total Coins).
+    // medallions (y=80.4..144.4). Gated on Region 4, docked flush at bottom edge
+    // (TargetY=240.0, Scale=0.64F).
+    // Note: 1P & 2P Star/Moon Coins are rendered uniformly by Nsmb2NsmbudOverlay
+    // so previously-saved coins render translucent and this-run coins render solid
+    // opaque gold consistently in BOTH 1P and 2P!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 6.0F;
@@ -788,7 +719,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 160.0F;
         r.AnchorY = 88.0F;
         r.TargetX = 200.0F;
-        r.TargetY = 228.0F;
+        r.TargetY = 240.0F;
         r.Scale = 0.64F;
         r.WideSide = 0.0F;
         r.OutlinePixels = 0.0F;
@@ -796,13 +727,13 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = false;
-        r.RequireMatchedRegionMask = (1U << 7U);
+        r.RequireMatchedRegionMask = (1U << 4U);
         p.AddLowerHudRegion(r);
     }
 
-    // Region 7: Invisible CourseSelect_00 layout gate (P_TotalCoin_00 27.2x27.2
+    // Region 4: Invisible CourseSelect_00 layout gate (P_TotalCoin_00 27.2x27.2
     // 32x32 quad at [186.6..213.8, 210..237.2], drawn before CourseSelectParts).
-    // Sets matched bit 7 on Frame 0 while clipping to [0..1, 0..1] offscreen at
+    // Sets matched bit 4 on Frame 0 while clipping to [0..1, 0..1] offscreen at
     // TargetY=300 (zero visible pixels, CountsForHudPresence=false).
     {
         CtrTitleProfile::LowerHudRegion r{};

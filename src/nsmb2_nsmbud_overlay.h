@@ -56,6 +56,13 @@ struct Nsmb2PauseMenuLayout {
     std::array<StarboardCtr::TitleOverlayRect, 4> ButtonRects{};
 };
 
+struct Nsmb2CoursePauseInfoLayout {
+    StarboardCtr::TitleOverlayRect HeaderBand{};
+    StarboardCtr::TitleOverlayRect FooterBand{};
+    StarboardCtr::TitleOverlayRect ProgressTrack{};
+    bool ShowProgress = false;
+};
+
 struct Nsmb2StarCoinSlotRect {
     float CenterX = 0.0F;
     float CenterY = 0.0F;
@@ -178,17 +185,17 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
-    // World Map overview strip bounds matching LowerHudRegion 6 (P_MapBaceL/C/R
+    // World Map overview strip bounds matching LowerHudRegion 3 (P_MapBaceL/C/R
     // rounded white map card [9..311.5, 0..88] + CourseSelectParts nodes & paths,
-    // anchored at (160, 88) -> (200, 228), Scale = 0.64F, WideSide = 0.0F;
-    // excludes P_BasePattern_00 outer lower-screen backdrop cleanly!).
+    // anchored at (160, 88) -> (200, 240) flush at bottom edge, Scale = 0.64F,
+    // WideSide = 0.0F; excludes P_BasePattern_00 outer lower-screen backdrop!).
     static constexpr float kWorldMapSrcLeft = 9.0F;
     static constexpr float kWorldMapSrcTop = 0.0F;
     static constexpr float kWorldMapSrcRight = 311.5F;
     static constexpr float kWorldMapSrcBottom = 88.0F;
     static constexpr float kWorldMapLiftScale = 0.64F;
     static constexpr float kWorldMapLiftAnchorY = 88.0F;
-    static constexpr float kWorldMapLiftTargetY = 228.0F;
+    static constexpr float kWorldMapLiftTargetY = 240.0F;
 
     // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00
     // ([16.02..303.98, 15.51..218.49]) so zero darkened PlaySceneInfoMeter or
@@ -407,6 +414,59 @@ class Nsmb2NsmbudOverlay {
                !snap.CommonWindowWaitSpinner;
     }
 
+    // Clean header & footer info bands framing the Course Pause card without
+    // overlapping the lifted PAUSE banner (y ~ 84..172 px at 720p) or the Pause
+    // card (y ~ 240..600 px at 720p), displaying the skipped bottom-screen info
+    // (World-Stage name, 3 Star/Moon Coins, Best Coin Record, live Course Progress
+    // Bar, and compact Switch controls hint).
+    [[nodiscard]] static constexpr Nsmb2CoursePauseInfoLayout ComputeCoursePauseInfoLayout(
+        float canvasWidth, float canvasHeight, bool showProgress) noexcept {
+        Nsmb2CoursePauseInfoLayout out{};
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return out;
+        }
+        const auto pause = ComputePauseMenuLayout(canvasWidth, canvasHeight);
+        const auto& card = pause.PauseCardRect;
+        if (!card.Valid()) {
+            return out;
+        }
+        const float s = canvasHeight / 720.0F;
+        out.ShowProgress = showProgress;
+
+        // Top info pill: sits cleanly between lifted PAUSE banner (~172 px) and card.Y (~240 px).
+        const float headerH = 44.0F * s;
+        const float headerW = std::min(canvasWidth - 48.0F * s, std::max(card.W, 560.0F * s));
+        const float headerGap = 10.0F * s;
+        const float headerY = std::max(176.0F * s, card.Y - headerGap - headerH);
+        out.HeaderBand = {(canvasWidth - headerW) * 0.5F, headerY, headerW, headerH};
+
+        // Bottom info pill: sits cleanly below card bottom (~600 px) with safe bottom margin.
+        const float footerGap = 12.0F * s;
+        const float footerH = showProgress ? (78.0F * s) : (40.0F * s);
+        const float footerW = std::min(canvasWidth - 48.0F * s, std::max(card.W + 64.0F * s, 600.0F * s));
+        const float maxFooterY = canvasHeight - footerH - 16.0F * s;
+        const float footerY = std::min(card.Y + card.H + footerGap, maxFooterY);
+        out.FooterBand = {(canvasWidth - footerW) * 0.5F, footerY, footerW, footerH};
+
+        if (showProgress) {
+            const float trackPadX = 48.0F * s;
+            const float trackH = 8.0F * s;
+            const float trackY = footerY + 23.0F * s - trackH * 0.5F;
+            out.ProgressTrack = {
+                out.FooterBand.X + trackPadX,
+                trackY,
+                std::max(40.0F * s, footerW - 2.0F * trackPadX),
+                trackH,
+            };
+        }
+        return out;
+    }
+
+    // Formats localized NSMB2 World-Stage label (e.g. "WORLD 1-1", "WORLD 1-Tower",
+    // "WORLD 1-Castle", "WORLD 1-A", "WORLD Mushroom-1", "WORLD Star-1").
+    [[nodiscard]] static std::string FormatCourseLabel(
+        uint8_t world, uint8_t stage, std::string_view lang) noexcept;
+
     // Exact inner ScreenRegion rect inside PauseCardRect tucked cleanly beneath
     // mTexPauseCardFrame's rounded golden border so all 4 square ScreenRegion
     // corners stay strictly inside the opaque rounded border rim!
@@ -541,18 +601,21 @@ class Nsmb2NsmbudOverlay {
                 if (worldMapPauseMenu) {
                     return Nsmb2OverlayMode::WorldMapPause;
                 }
-                if (IsPanelVisible(snap.CoursePauseTopState) &&
-                    IsPanelVisible(snap.CommonWindowState)) {
-                    return Nsmb2OverlayMode::CoursePauseHideHud;
-                }
                 if (snap.TopWipeActive || snap.BottomWipeActive ||
                     input.UpperFadeAlpha >= 0.85F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
-                if (!input.LowerScreenShown && !input.HideHud &&
-                    !IsPanelVisible(snap.CommonWindowState)) {
-                    if (IsPanelVisible(snap.CoursePauseTopState) ||
-                        input.UpperFadeAlpha >= 0.05F) {
+                // Keep ALL World Map Pause & Save modal phases ("Save your progress?"
+                // -> brief inter-dialog gap -> "Saving..." -> "Progress saved!") in
+                // unified CoursePauseHideHud so dim scrim, 0.50H rounded card framing,
+                // and HUD hiding remain 100% seamless with zero flicker or taller-box pop!
+                if (!input.HideHud &&
+                    (IsPanelVisible(snap.CoursePauseTopState) ||
+                     IsPanelVisible(snap.CommonWindowState))) {
+                    return Nsmb2OverlayMode::CoursePauseHideHud;
+                }
+                if (!input.LowerScreenShown && !input.HideHud) {
+                    if (input.UpperFadeAlpha >= 0.05F) {
                         return Nsmb2OverlayMode::CutsceneClean;
                     }
                     return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
@@ -732,6 +795,11 @@ class Nsmb2NsmbudOverlay {
                               const PausePillButtonSpec* buttons, size_t count,
                               float cardH, float s, float animAlpha,
                               std::string_view lang, float cursorPulse) const noexcept;
+    void DrawCoursePauseInfoBands(StarboardCtr::TitleOverlayCanvas& canvas,
+                                  float animAlpha, float s,
+                                  std::string_view lang) const noexcept;
+    void DrawWorldMapModalScrim(StarboardCtr::TitleOverlayCanvas& canvas,
+                                float scrimAlpha) const noexcept;
     void DrawNativeCoursePause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
@@ -778,6 +846,7 @@ class Nsmb2NsmbudOverlay {
     std::array<bool, 3> mSavedCollected = {false, false, false};
     std::array<bool, 3> mProbeStarCoinSeen = {false, false, false};
     float mTitleFadeAlpha = 0.0F;
+    float mWorldMapScrimAlpha = 0.0F;
     bool mTitleLowerScreenShown = false;
     bool mStartUpClosingActive = false;
     double mStartUpClosingStartedAt = 0.0;

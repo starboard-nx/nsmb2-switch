@@ -486,9 +486,9 @@ void TestProfileAndLayoutBounds() {
             "Native PlayScenePMeterTop_00 (Regions 2 & 12) must widen suppression past y=292 for slide-in & Pause while excluding World Map");
     Require(std::fabs(profile.UpperHudRegions[6].Scale - 0.55F) < 0.01F &&
                 std::fabs(profile.UpperHudRegions[6].TargetX - 400.0F) < 0.01F &&
-                std::fabs(profile.UpperHudRegions[6].TargetY - 221.0F) < 0.01F &&
+                std::fabs(profile.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
                 profile.UpperHudRegions[6].OffscreenSlideMargin >= 40.0F,
-            "Total Coin ribbon must be 0.55F, raised to (400,221) with clean gap above perf bar, and keep slide margin");
+            "Total Coin ribbon must be 0.55F, flush bottom-right at (400,240), and keep slide margin");
     Require(profile.UpperHudRegions[3].HideWithHud &&
                 profile.UpperHudRegions[4].HideWithHud &&
                 profile.UpperHudRegions[5].HideWithHud &&
@@ -504,8 +504,8 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
                 profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
             "PauseTop_00 suppresses Pause HUD and Regions 14/15 handle 2P Coin underline cleanly");
-    Require(profile.LowerHudRegionCount == 8U,
-            "profile should register 8 verified LowerHudRegions (1P/2P Score, Lives, 3 Star Coins, Floating World Map Strip + P_TotalCoin gate)");
+    Require(profile.LowerHudRegionCount == 5U,
+            "profile should register 5 verified LowerHudRegions (1P/2P Score, Lives, Bottom-Flush World Map Strip + P_TotalCoin gate)");
     Require(!profile.LowerHudRegions[0].AnchorToMeasuredLeft &&
                 profile.LowerHudRegions[0].MinDrawWidth >= 80.0F &&
                 profile.LowerHudRegions[0].RequiredTextureWidth == 256U &&
@@ -515,16 +515,17 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerHudRegions[1].RequiredTextureWidth == 256U &&
                 profile.LowerHudRegions[1].RequiredTextureHeight == 512U,
             "Score LowerHudRegions 0 & 1 must be right-aligned below Timer and immune to World Map 34.1px labels");
-    Require(profile.LowerHudRegions[6].RequireMatchedRegionMask == (1U << 7U) &&
-                !profile.LowerHudRegions[6].CountsForHudPresence &&
-                profile.LowerHudRegions[6].MaxDrawHeight >= 90.0F &&
-                profile.LowerHudRegions[6].MaxDrawHeight <= 100.0F &&
-                profile.LowerHudRegions[6].Scale >= 0.62F &&
-                profile.LowerHudRegions[6].OutlinePixels == 0.0F &&
-                !profile.LowerHudRegions[7].CountsForHudPresence &&
-                profile.LowerHudRegions[7].ClipToSourceRegion &&
-                profile.LowerHudRegions[7].HasClipRect(),
-            "World Map LowerHudRegions 6 & 7 must lift P_MapBaceL/C/R card + nodes while excluding 240px P_BasePattern_00");
+    Require(profile.LowerHudRegions[3].RequireMatchedRegionMask == (1U << 4U) &&
+                !profile.LowerHudRegions[3].CountsForHudPresence &&
+                profile.LowerHudRegions[3].MaxDrawHeight >= 90.0F &&
+                profile.LowerHudRegions[3].MaxDrawHeight <= 100.0F &&
+                profile.LowerHudRegions[3].Scale >= 0.62F &&
+                std::fabs(profile.LowerHudRegions[3].TargetY - 240.0F) < 0.01F &&
+                profile.LowerHudRegions[3].OutlinePixels == 0.0F &&
+                !profile.LowerHudRegions[4].CountsForHudPresence &&
+                profile.LowerHudRegions[4].ClipToSourceRegion &&
+                profile.LowerHudRegions[4].HasClipRect(),
+            "World Map LowerHudRegions 3 & 4 must lift P_MapBaceL/C/R card + nodes flush at bottom (y=240) while excluding 240px P_BasePattern_00");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
@@ -647,7 +648,8 @@ void TestProfileAndLayoutBounds() {
 
     // Verify exact .bclyt lower-screen gameplay HUD matching:
     //   0 = 1P Score (presence), 1 = 2P Score (presence), 2 = Lives,
-    //   3..5 = Bigger & tighter 1P Star Coins 1..3 (Reserve moved to NSMBUD overlay!).
+    //   3..4 = World Map Strip + P_TotalCoin gate.
+    //   Star Coins & Reserve render via unified NSMBUD overlay for identical 1P/2P transparency!
     Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, false) == 0,
             "1P T_ScoreNumber_00 must match LowerHudRegion 0 (1P presence anchor)");
     Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, false) == 1,
@@ -674,40 +676,38 @@ void TestProfileAndLayoutBounds() {
     Require(MatchLowerRegion(profile, {192.0F, 5.0F, 220.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2 &&
                 MatchLowerRegion(profile, {216.0F, 3.0F, 248.0F, 35.0F, 64U, 64U}, true, (1U << 1U)) == 2,
             "2P Mario + Luigi life icons must both match Region 2");
-    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 3,
-            "1P StarCoin_00 slot 0 must match LowerHudRegion 3");
-    Require(MatchLowerRegion(profile, {76.0F, 99.0F, 116.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 4,
-            "1P StarCoin_00 slot 1 must match LowerHudRegion 4");
-    Require(MatchLowerRegion(profile, {127.0F, 99.0F, 167.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == 5,
-            "1P StarCoin_00 slot 2 must match LowerHudRegion 5");
+    Require(MatchLowerRegion(profile, {25.0F, 99.0F, 65.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == -1 &&
+                MatchLowerRegion(profile, {76.0F, 99.0F, 116.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == -1 &&
+                MatchLowerRegion(profile, {127.0F, 99.0F, 167.0F, 139.0F, 64U, 64U}, true, (1U << 0U)) == -1,
+            "1P StarCoin_00 quads must NOT be PICA-lifted so unified NSMBUD overlay gives identical 1P/2P transparency");
     Require(MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 512U, 256U}, true, (1U << 0U)) == -1,
             "opaque PlaySceneInfoMeter P_Back_00 backdrop must not be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {194.6F, 119.4F, 258.6F, 183.4F, 32U, 64U}, false, 0U) == -1 &&
                 MatchLowerRegion(profile, {254.6F, 120.4F, 318.6F, 184.4F, 32U, 64U}, false, 0U) == -1,
             "CourseSelect_00 64x64 P_IconShadow must not match HUD presence");
     // World Map strip card (CourseSelect_00) verification:
-    //   - P_TotalCoin_00 matches invisible gate Region 7 (CountsForHudPresence == false)
+    //   - P_TotalCoin_00 matches invisible gate Region 4 (CountsForHudPresence == false)
     //   - Rounded map-strip background card P_MapBaceL/C/R (32x90 / 239x90 / 32x90) AND
-    //     course nodes (16x16) / road lines (8x8) lift cleanly via Region 6 once bit 7 matches
+    //     course nodes (16x16) / road lines (8x8) lift cleanly via Region 3 once bit 4 matches
     //   - Outer lower-screen P_BasePattern_00 (320x240), World Select medallions (y=80..144),
     //     and W1..W8 labels (34.1x26.6) are 100% excluded!
-    Require(MatchLowerRegion(profile, {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, false, 0U) == 7,
-            "CourseSelect_00 P_TotalCoin_00 must match invisible gate LowerHudRegion 7");
-    Require(MatchLowerRegion(profile, {9.0F, -2.0F, 41.0F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {279.5F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {27.4F, 37.0F, 43.4F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {152.0F, 37.0F, 168.0F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6 &&
-                MatchLowerRegion(profile, {276.6F, 37.0F, 292.6F, 53.0F, 16U, 16U}, false, (1U << 7U)) == 6,
-            "CourseSelect P_MapBaceL/C/R card and CourseSelectParts nodes/roads must lift via LowerHudRegion 6");
+    Require(MatchLowerRegion(profile, {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, false, 0U) == 4,
+            "CourseSelect_00 P_TotalCoin_00 must match invisible gate LowerHudRegion 4");
+    Require(MatchLowerRegion(profile, {9.0F, -2.0F, 41.0F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {279.5F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {27.4F, 37.0F, 43.4F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {152.0F, 37.0F, 168.0F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
+                MatchLowerRegion(profile, {276.6F, 37.0F, 292.6F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3,
+            "CourseSelect P_MapBaceL/C/R card and CourseSelectParts nodes/roads must lift via LowerHudRegion 3");
     Require(MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, 0U) == -1 &&
-                MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U}, false, (1U << 7U)) == -1 &&
-                MatchLowerRegion(profile, {50.0F, 80.4F, 114.0F, 144.4F, 64U, 64U}, false, (1U << 7U)) == -1 &&
-                MatchLowerRegion(profile, {66.0F, 174.0F, 100.1F, 200.6F, 256U, 512U}, false, (1U << 7U)) == -1 &&
-                MatchLowerRegion(profile, {161.0F, 174.0F, 195.1F, 200.6F, 256U, 512U}, false, (1U << 7U)) == -1,
+                MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U}, false, (1U << 4U)) == -1 &&
+                MatchLowerRegion(profile, {50.0F, 80.4F, 114.0F, 144.4F, 64U, 64U}, false, (1U << 4U)) == -1 &&
+                MatchLowerRegion(profile, {66.0F, 174.0F, 100.1F, 200.6F, 256U, 512U}, false, (1U << 4U)) == -1 &&
+                MatchLowerRegion(profile, {161.0F, 174.0F, 195.1F, 200.6F, 256U, 512U}, false, (1U << 4U)) == -1,
             "Outer P_BasePattern_00 (320x240), World Select medallions, and World labels must NEVER match LowerHudRegions");
 
     // Verify LowerScreenAutoModeRule classification across all major scenes.
@@ -840,15 +840,13 @@ void TestProfileAndLayoutBounds() {
             "In-course gameplay with Score HUD must suppress all LowerScreenAutoModeRules");
 
     // Verify polished NSMBUD gameplay HUD layout:
-    //   Top-left stack:   Lives (2) -> 3 Larger Star Coins (3..5) -> Coins (Upper 0)
+    //   Top-left stack:   Lives (Lower 2) -> 3 Unified Overlay Star Coins -> Coins (Upper 0)
     //   Top-right stack:  Timer (Upper 1, Row 1) -> Score (Lower 0/1, Row 2, right-aligned!)
     //   Bottom corner(s): NSMBUD Reserve Medallions + auto-hide borderless P-Meter (native Upper 2/12 suppressed!)
-    Require(profile.LowerHudRegions[2].TargetY < profile.LowerHudRegions[3].TargetY &&
-                profile.LowerHudRegions[3].TargetY < profile.UpperHudRegions[0].TargetY &&
+    Require(profile.LowerHudRegions[2].TargetY < profile.UpperHudRegions[0].TargetY &&
                 profile.LowerHudRegions[2].WideSide < 0.0F &&
-                profile.LowerHudRegions[3].WideSide < 0.0F &&
                 profile.UpperHudRegions[0].WideSide < 0.0F,
-            "Top-left stack must order Lives -> Star Coins -> Coins vertically");
+            "Top-left stack must order Lives above Coins with room for unified overlay Star Coins between them");
     Require(profile.LowerHudRegions[0].WideSide > 0.0F &&
                 std::fabs(profile.LowerHudRegions[0].TargetX - profile.UpperHudRegions[1].TargetX) < 0.01F &&
                 profile.LowerHudRegions[0].TargetY > profile.UpperHudRegions[1].TargetY + 12.0F &&
@@ -856,8 +854,8 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerHudRegions[1].TargetY > profile.UpperHudRegions[1].TargetY + 12.0F,
             "1P & 2P Score digits must stack right-aligned directly below Timer in top-right corner");
     Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                profile.LowerHudRegionCount == 8U,
-            "Native P-Meter is suppressed and LowerHudRegions hold Course HUD (0..5) + Floating World Map (6..7)");
+                profile.LowerHudRegionCount == 5U,
+            "Native P-Meter is suppressed and LowerHudRegions hold Course HUD (0..2) + Bottom-Flush World Map Card (3..4)");
     Require(profile.UpperHudRegions[0].Scale >= 0.62F && profile.UpperHudRegions[0].Scale <= 0.68F &&
                 profile.UpperHudRegions[1].Scale >= 0.67F && profile.UpperHudRegions[1].Scale <= 0.72F &&
                 profile.LowerHudRegions[0].Scale >= 0.61F && profile.LowerHudRegions[0].Scale <= 0.66F,
@@ -3164,12 +3162,19 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
             "RewriteNsmb2FileSelectArcLivesDigits must patch all 5 T_MarioNumber_00..04 panes");
     const size_t worldOff = dataOff + 0x14U;
     const size_t lives0Off = worldOff + 0x50U;
+    const float livesTx = getLeF32(darc, lives0Off + 0x24U);
+    const float livesTy = getLeF32(darc, lives0Off + 0x28U);
+    const float livesSx = getLeF32(darc, lives0Off + 0x3CU);
+    const float livesSy = getLeF32(darc, lives0Off + 0x40U);
+    const float livesScreenLeft = 160.0F + livesTx - 0.5F * 94.0F * livesSx;
+    const float livesScreenRight = 160.0F + livesTx + 0.5F * 94.0F * livesSx;
     Require(std::fabs(getLeF32(darc, worldOff + 0x3CU) - 1.0F) < 0.01F &&
-                std::fabs(getLeF32(darc, lives0Off + 0x24U) - 119.0F) < 0.01F &&
-                std::fabs(getLeF32(darc, lives0Off + 0x28U) - (-2.0F)) < 0.01F &&
-                std::fabs(getLeF32(darc, lives0Off + 0x3CU) - 0.68F) < 0.01F &&
-                std::fabs(getLeF32(darc, lives0Off + 0x40U) - 0.70F) < 0.01F,
-            "FileSelect lives digits must scale to (0.68,0.70) at (119,-2) leaving T_WorldName untouched");
+                std::fabs(livesTx - 113.5F) < 0.01F &&
+                std::fabs(livesTy - (-2.5F)) < 0.01F &&
+                std::fabs(livesSx - 0.56F) < 0.01F &&
+                std::fabs(livesSy - 0.60F) < 0.01F &&
+                livesScreenLeft > 246.78F && livesScreenRight < 304.5F,
+            "FileSelect lives digits must scale to (0.56,0.60) at (113.5,-2.5) strictly inside file slot bounds (246.78..304.5)");
     const auto secondRes = RewriteNsmb2FileSelectArcLivesDigits(darc);
     Require(!secondRes.Rewritten && secondRes.PatchedPanes == 0U,
             "RewriteNsmb2FileSelectArcLivesDigits must be idempotent on already-patched archives");

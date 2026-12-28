@@ -2592,6 +2592,84 @@ void TestDynamicCoopCamera() {
         Require(afterZone.Rect.Left >= 2999.99F && afterZone.Rect.Right <= 5000.01F &&
                     std::fabs(afterZone.Zoom - 1.0F) < 0.01F,
                 "Zone change must reset dynamic camera immediately to new zone native rect");
+
+        // 6b. Wave 12B W1-5 underwater U-pit EffectiveBounds jump:
+        //     When ScrollLimitMgr shifts EffectiveBounds.Bottom/Top by ~100u inside the
+        //     SAME ZoneBounds, camera MUST glide smoothly (never half-screen 1-frame snap,
+        //     never reset mBlend=0, always staying strictly inside ZoneBounds!).
+        {
+            Nsmb2DynamicCoopCamera camPit;
+            auto pitIn = makeBaseInput();
+            pitIn.ZoneBounds = {0.0F, 0.0F, 2400.0F, 480.0F};
+            pitIn.EffectiveBounds = {0.0F, 120.0F, 2400.0F, 340.0F};
+            pitIn.NativeRect = {500.0F, 120.0F, 820.0F, 312.0F};
+            pitIn.P1X = 620.0F;
+            pitIn.P1Y = 200.0F;
+            pitIn.P2X = 760.0F;
+            pitIn.P2Y = 220.0F;
+            Nsmb2DynamicCameraOutput prev{};
+            for (int f = 0; f < 45; ++f) {
+                prev = camPit.Step(pitIn);
+            }
+            // Mario drops into U-pit -> ScrollLimitMgr jumps EffectiveBounds down by 110u in 1 frame!
+            pitIn.EffectiveBounds = {0.0F, 10.0F, 2400.0F, 260.0F};
+            pitIn.NativeRect = {500.0F, 10.0F, 820.0F, 202.0F};
+            pitIn.P1Y = 60.0F;
+            pitIn.P2Y = 190.0F;
+            float maxDy = 0.0F;
+            Nsmb2DynamicCameraOutput cur = prev;
+            for (int f = 0; f < 60; ++f) {
+                cur = camPit.Step(pitIn);
+                const float dy = std::fabs(cur.Rect.CenterY() - prev.Rect.CenterY());
+                if (dy > maxDy) {
+                    maxDy = dy;
+                }
+                Require(cur.Rect.Bottom >= pitIn.ZoneBounds.Bottom - 0.05F &&
+                            cur.Rect.Top <= pitIn.ZoneBounds.Top + 0.05F,
+                        "Smoothed EffectiveBounds camera must never expose void outside ZoneBounds");
+                prev = cur;
+            }
+            Require(maxDy <= Tuning::kMaxPanStepY + 0.25F,
+                    "W1-5 ScrollLimitMgr EffectiveBounds 110u jump must glide smoothly without half-screen vertical snap");
+            Require(cur.Rect.Bottom < 80.0F,
+                    "After gliding, smoothed bounds must settle cleanly into the lower U-pit");
+        }
+
+        // 6c. Wave 12B continuous leader handoff (P1IsLeader <-> P2IsLeader flip):
+        //     Flipping camera leader while players are widely separated must glide smoothly
+        //     without a discontinuous horizontal snap!
+        {
+            Nsmb2DynamicCoopCamera camLead;
+            auto leadIn = makeBaseInput();
+            leadIn.ZoneBounds = {0.0F, 0.0F, 3000.0F, 384.0F};
+            leadIn.EffectiveBounds = leadIn.ZoneBounds;
+            leadIn.NativeRect = {600.0F, 0.0F, 920.0F, 192.0F};
+            leadIn.P1X = 680.0F;
+            leadIn.P1Y = 64.0F;
+            leadIn.P2X = 1180.0F;
+            leadIn.P2Y = 64.0F;
+            leadIn.P1IsLeader = true;
+            leadIn.P2IsLeader = false;
+            Nsmb2DynamicCameraOutput prev{};
+            for (int f = 0; f < 50; ++f) {
+                prev = camLead.Step(leadIn);
+            }
+            // Flip leader from P1 to P2 instantaneously!
+            leadIn.P1IsLeader = false;
+            leadIn.P2IsLeader = true;
+            leadIn.NativeRect = {1020.0F, 0.0F, 1340.0F, 192.0F};
+            float maxDx = 0.0F;
+            for (int f = 0; f < 40; ++f) {
+                const auto cur = camLead.Step(leadIn);
+                const float dx = std::fabs(cur.Rect.CenterX() - prev.Rect.CenterX());
+                if (dx > maxDx) {
+                    maxDx = dx;
+                }
+                prev = cur;
+            }
+            Require(maxDx <= Tuning::kMaxPanStepX + 0.25F,
+                    "Leader handoff P1 <-> P2 must glide continuously without horizontal snap");
+        }
     }
 
     // 7. End-to-end guest-memory hook pipeline across ALL 10 worldwide ROM tables:
@@ -2709,6 +2787,10 @@ void TestDynamicCoopCamera() {
             putF(kStageCam + Off::kStageCamScreenRect + 0x04U, -192.0F);
             putF(kStageCam + Off::kStageCamScreenRect + 0x08U, 760.0F);
             putF(kStageCam + Off::kStageCamScreenRect + 0x0CU, 0.0F);
+            putF(kStageCam + Off::kStageCamInnerRect + 0x00U, 440.0F);
+            putF(kStageCam + Off::kStageCamInnerRect + 0x04U, 0.0F);
+            putF(kStageCam + Off::kStageCamInnerRect + 0x08U, 760.0F);
+            putF(kStageCam + Off::kStageCamInnerRect + 0x0CU, 192.0F);
         };
 
         Nsmb2CoopHooks coop;
@@ -2737,8 +2819,10 @@ void TestDynamicCoopCamera() {
             if (f > 0) {
                 Require(std::fabs(getF(kStageCam + Off::kStageCamZoom) - 1.0F) < 0.0001F &&
                             std::fabs(getF(kStageCam + Off::kStageCamRect + 0x00U) - 440.0F) < 0.0001F &&
-                            std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x00U) - 440.0F) < 0.0001F,
-                        "RootTask pre-hook must restore native StageCamera before StageCamera::execute()");
+                            std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x00U) - 440.0F) < 0.0001F &&
+                            std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x00U) - 440.0F) < 0.0001F &&
+                            std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x08U) - 760.0F) < 0.0001F,
+                        "RootTask pre-hook must restore native StageCamera (including mInnerRect) before StageCamera::execute()");
             }
             // Simulate StageCamera::execute() writing native frame output
             writeNativeStageCam();
@@ -2779,10 +2863,14 @@ void TestDynamicCoopCamera() {
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x04U) - (-dynT)) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x08U) - dynR) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamScreenRect + 0x0CU) - (-dynB)) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x00U) - dynL) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x04U) - dynB) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x08U) - dynR) < 0.001F &&
+                    std::fabs(getF(kStageCam + Off::kStageCamInnerRect + 0x0CU) - dynT) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamDistantViewX) - 0.5F * (dynL + dynR)) < 0.001F &&
                     std::fabs(getF(kStageCam + Off::kStageCamDistantViewY) -
                               (dynB + 0.5F * Tuning::kBaseViewHeight)) < 0.001F,
-                "Guest StageCamera derived edges, mScreenRect & DistantView pos must match dynamic zoomed rect on all 10 builds");
+                "Guest StageCamera derived edges, mScreenRect, mInnerRect (full zoomed rect!), & DistantView pos must match dynamic zoomed rect on all 10 builds");
 
         // Verify FormatPerfMetrics includes cam_dyn=1, cam_zoom=, and cam_peak=
         char perfBuf[256]{};

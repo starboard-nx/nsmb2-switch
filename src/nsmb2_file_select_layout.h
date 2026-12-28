@@ -7,10 +7,11 @@
 // (T_MarioNumber_00..04, 38u MarioFont inside a 94x38 txt1 box) is authored at
 // scale=(0.50, 0.50) and trans=(109, -5), rendering noticeably shorter (~20 px
 // at 720p) than the adjacent WORLD name (~29 px) and Mario head icon (~31 px).
-// Scaling T_MarioNumber_00..04 cleanly to scale=(0.68, 0.70) and centering at
-// trans=(119, -2) matches WORLD / Mario head proportions (~28 px at 720p) with
-// zero clipping, zero overlap, zero copyrighted bytes in git, and 100%
-// compatibility across all 10 worldwide ROM builds.
+// Scaling T_MarioNumber_00..04 cleanly to scale=(0.56, 0.60) and centering at
+// trans=(113.5, -2.5) keeps digits noticeably larger than vanilla while staying
+// strictly inside each file slot box's P_ButtonR right boundary (299.8 < 304.5)
+// with generous top/bottom/right padding, zero clipping, zero overlap, zero
+// copyrighted bytes in git, and 100% compatibility across all 10 worldwide ROMs.
 
 #include "starboard_title_hooks.h"
 
@@ -83,15 +84,16 @@ inline void WriteLeF32(std::span<uint8_t> buf, size_t off, float v) noexcept {
         return 0U;
     }
 
-    // Target proportions for T_MarioNumber_00..04 (matching WORLD name & Mario icon):
-    //   Vanilla: trans=(109.0, -5.0), scale=(0.50, 0.50), size=(94.0, 38.0) -> 47.0x19.0u
-    //   Polished: trans=(119.0, -2.0), scale=(0.68, 0.70) -> 63.9x26.6u (~28 px at 720p)
-    //   Left edge stays at 160 + 119 - 31.96 = 247.04 (flush right of P_MarioIcon 246.8),
-    //   vertical center aligns with P_MarioIcon & T_WorldName (transY = -2.0).
-    constexpr float kTargetTransX = 119.0F;
-    constexpr float kTargetTransY = -2.0F;
-    constexpr float kTargetScaleX = 0.68F;
-    constexpr float kTargetScaleY = 0.70F;
+    // Target proportions for T_MarioNumber_00..04 (larger than vanilla while
+    // strictly inside each file slot card's P_ButtonR right boundary 304.5!):
+    //   Vanilla:  trans=(109.0, -5.0), scale=(0.50, 0.50), size=(94.0, 38.0) -> 47.0x19.0u
+    //   Polished: trans=(113.5, -2.5), scale=(0.56, 0.60) -> 52.64x22.8u
+    //   Screen X = [247.18..299.82] (right of P_MarioIcon 246.78, inside P_ButtonR 304.5);
+    //   Screen Y = [54.1..76.9] (centered cleanly with P_MarioIcon [52.3..77.7] inside [36..94]).
+    constexpr float kTargetTransX = 113.5F;
+    constexpr float kTargetTransY = -2.5F;
+    constexpr float kTargetScaleX = 0.56F;
+    constexpr float kTargetScaleY = 0.60F;
 
     uint32_t patched = 0U;
     size_t pos = headerSize;
