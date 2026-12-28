@@ -427,7 +427,13 @@ class Nsmb2StarCoinSlotsOverlay {
                                     std::max(1.5F, 1.6F * s));
             }
             const float textX = iconX + iconD + gap;
-            const float textY = py + (pillH - fontSize) * 0.5F - 1.0F * s;
+            auto ink = canvas.MeasureTextInkBounds(StarboardCtr::TitleOverlayFont::Text,
+                                                   fontSize, "L+R");
+            if (!ink.Valid && ink.AdvanceW <= 0.0F) {
+                ink.AdvanceW = textW;
+                ink.LineH = labelSz.H > 0.0F ? labelSz.H : fontSize;
+            }
+            const float textY = StarboardCtr::ComputeCenteredInkOrigin(ink, 0.0F, py + pillH * 0.5F).Y;
             canvas.Text(StarboardCtr::TitleOverlayFont::Text, fontSize,
                         textX, textY, StarboardCtr::PackRgba32(246, 252, 255, 255), "L+R");
         }

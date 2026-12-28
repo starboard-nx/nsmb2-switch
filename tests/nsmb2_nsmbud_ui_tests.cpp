@@ -169,9 +169,26 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
         NoteTextureBind(0U);
         ++Triangles;
     }
+    struct TextRecord {
+        std::string Text;
+        float Size = 0.0F;
+        float X = 0.0F;
+        float Y = 0.0F;
+        uint32_t Colour = 0U;
+    };
+
     StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float size,
                                                std::string_view text) override {
         return {static_cast<float>(text.size()) * size * 0.52F, size};
+    }
+    StarboardCtr::TitleOverlayInkBounds MeasureTextInkBounds(StarboardCtr::TitleOverlayFont, float size,
+                                                             std::string_view text) const override {
+        if (text.empty()) {
+            return StarboardCtr::TitleOverlayInkBounds{0.0F, 0.0F, 0.0F, 0.0F, 0.0F, size, false};
+        }
+        const float advW = static_cast<float>(text.size()) * size * 0.56F;
+        return StarboardCtr::TitleOverlayInkBounds{
+            size * 0.08F, advW - size * 0.04F, size * 0.21F, size * 0.87F, advW, size, true};
     }
     void Text(StarboardCtr::TitleOverlayFont, float size, float x, float y, uint32_t col,
               std::string_view text, float) override {
@@ -179,6 +196,7 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
         NoteTextureBind(0U);
         Texts.emplace_back(text);
         TextColors.push_back(col);
+        TextRecords.push_back({std::string(text), size, x, y, col});
     }
     void Image(uint32_t tex, const StarboardCtr::TitleOverlayRect& r, float, float, float, float,
                uint32_t tint) override {
@@ -213,6 +231,7 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     std::vector<ImageRecord> ImageList;
     std::vector<uint32_t> TextColors;
     std::vector<std::string> Texts;
+    std::vector<TextRecord> TextRecords;
     std::vector<StarboardCtr::TitleOverlayScreenRegion> Regions;
 
   private:
@@ -3408,6 +3427,119 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
         Require(badge720.X > wm720.MapScreenRect.X + wm720.MapScreenRect.W &&
                     badge720.Y > wm720.MapScreenRect.Y && badge720.Y < 705.0F,
                 "World Map (-) badge must sit cleanly beside the right edge of the bottom-flush map strip");
+    }
+
+    // 5. Wave 17B ink-bounds badge centering: Mario 'M' & Luigi 'L' badges (both
+    //    2P Reserve medallion corner tags and Course Pause progress dots) and
+    //    P-Meter 'P' badge center strictly via MeasureTextInkBounds + ComputeCenteredInkOrigin.
+    {
+        const auto checkBadgeInkCentered = [](const RecordingCanvas& c,
+                                              std::string_view label,
+                                              uint32_t circleCol,
+                                              const char* msg) {
+            bool foundCircle = false;
+            float cx = 0.0F;
+            float cy = 0.0F;
+            for (const auto& ci : c.FillCircleList) {
+                if (ci.Color == circleCol) {
+                    foundCircle = true;
+                    cx = ci.Cx;
+                    cy = ci.Cy;
+                    break;
+                }
+            }
+            bool foundText = false;
+            float inkMidX = 0.0F;
+            float inkMidY = 0.0F;
+            for (const auto& tr : c.TextRecords) {
+                if (tr.Text == label) {
+                    const auto ink = c.MeasureTextInkBounds(
+                        StarboardCtr::TitleOverlayFont::Title, tr.Size, label);
+                    inkMidX = tr.X + (ink.MinX + ink.MaxX) * 0.5F;
+                    inkMidY = tr.Y + (ink.MinY + ink.MaxY) * 0.5F;
+                    foundText = true;
+                    break;
+                }
+            }
+            Require(foundCircle && foundText &&
+                        std::fabs(inkMidX - cx) < 1e-3F &&
+                        std::fabs(inkMidY - cy) < 1e-3F,
+                    msg);
+        };
+
+        // 5a. 2P CourseHud Reserve 'M' / 'L' corner tags + P-Meter 'P' fallback badge.
+        {
+            Nsmb2NsmbudOverlay ov;
+            ov.SetCoopActiveForDisplay(true);
+            StarboardCtr::TitleOverlayInput in{};
+            in.LowerScreenShown = false;
+            in.LowerHudPresent = true;
+            in.Seconds = 60.0;
+            Nsmb2UiGuestSnapshot snap{};
+            snap.Valid = true;
+            snap.Scene = Nsmb2SceneId::Course;
+            snap.NetCoopActive = true;
+            snap.CourseIs2P = true;
+            snap.CourseStarCoinsValid = true;
+            snap.PMeterValid = true;
+            snap.PMeters[0] = ComputeNsmb2PMeterState(4U, 126U, 0U);
+            (void)ov.HandleInput(in, snap);
+            RecordingCanvas c(1280.0F, 720.0F);
+            ov.Draw(c, 60.1);
+            checkBadgeInkCentered(
+                c, "M", StarboardCtr::PackRgba32(224, 38, 32, 245),
+                "2P Reserve corner 'M' badge must center via ink bounds on Mario tag circle");
+            checkBadgeInkCentered(
+                c, "L", StarboardCtr::PackRgba32(36, 176, 68, 245),
+                "2P Reserve corner 'L' badge must center via ink bounds on Luigi tag circle");
+            checkBadgeInkCentered(
+                c, "P", StarboardCtr::PackRgba32(236, 170, 24, 240),
+                "P-Meter fallback 'P' badge must center via ink bounds on P circle");
+        }
+
+        // 5b. Course Pause 2P progress dots ('M' and 'L') + Pause pill shared shadow/fill origin.
+        {
+            Nsmb2NsmbudOverlay ov;
+            ov.SetLanguageOverrideForTest("en");
+            ov.SetCoopActiveForDisplay(true);
+            StarboardCtr::TitleOverlayInput in{};
+            in.LowerScreenShown = true;
+            in.Seconds = 61.0;
+            Nsmb2UiGuestSnapshot snap{};
+            snap.Valid = true;
+            snap.Scene = Nsmb2SceneId::Course;
+            snap.NetCoopActive = true;
+            snap.CourseIs2P = true;
+            snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+            snap.CommonWindowLayoutType = 2U;
+            snap.CourseInfoValid = true;
+            snap.CourseProgressValid = true;
+            snap.CourseProgressVisible = true;
+            snap.CourseP1Progress = 0.65F;
+            snap.CourseP2ProgressValid = true;
+            snap.CourseP2Progress = 0.45F;
+            (void)ov.HandleInput(in, snap);
+            RecordingCanvas c(1280.0F, 720.0F);
+            ov.Draw(c, 61.1);
+            checkBadgeInkCentered(
+                c, "M", StarboardCtr::PackRgba32(226, 40, 34, 255),
+                "Course Pause progress 'M' marker must center via ink bounds on Mario dot");
+            checkBadgeInkCentered(
+                c, "L", StarboardCtr::PackRgba32(38, 178, 68, 255),
+                "Course Pause progress 'L' marker must center via ink bounds on Luigi dot");
+
+            // Pause button shadow + fill must share exact float X origin.
+            std::vector<RecordingCanvas::TextRecord> contHits;
+            for (const auto& tr : c.TextRecords) {
+                if (tr.Text == "Continue") {
+                    contHits.push_back(tr);
+                }
+            }
+            Require(contHits.size() == 2U &&
+                        std::fabs(contHits[0].X - contHits[1].X) < 1e-4F &&
+                        contHits[0].Y > contHits[1].Y,
+                    "Course Pause button shadow and fill must reuse exact ink-centered float origin");
+        }
     }
 }
 

@@ -101,6 +101,17 @@ void DrawCompactSwitchBadge(Canvas& canvas, uint32_t buttonBit, float cx, float 
     canvas.ButtonGlyph(buttonBit, cx, cy, glyphSize, alpha);
 }
 
+[[nodiscard]] StarboardCtr::TitleOverlayPoint MeasureCenteredTextOrigin(
+    Canvas& canvas, Font font, float size, std::string_view text, float cx, float cy) noexcept {
+    StarboardCtr::TitleOverlayInkBounds ink = canvas.MeasureTextInkBounds(font, size, text);
+    if (!ink.Valid && ink.AdvanceW <= 0.0F && !text.empty()) {
+        const StarboardCtr::TitleOverlaySize fallback = canvas.MeasureText(font, size, text);
+        ink.AdvanceW = fallback.W;
+        ink.LineH = fallback.H > 0.0F ? fallback.H : size;
+    }
+    return StarboardCtr::ComputeCenteredInkOrigin(ink, cx, cy);
+}
+
 // Draws a compact Switch button-cap + label hint pair, returning total width consumed.
 float DrawSwitchHintPair(Canvas& canvas, uint32_t buttonBit, std::string_view label,
                          float x, float cy, float glyphSize, float fontSize,
@@ -111,7 +122,8 @@ float DrawSwitchHintPair(Canvas& canvas, uint32_t buttonBit, std::string_view la
     canvas.ButtonGlyph(buttonBit, x + halfW, cy, glyphSize, alpha);
     const float textX = x + halfW * 2.0F + 6.0F * s;
     const auto ts = canvas.MeasureText(Font::Text, fontSize, label);
-    canvas.Text(Font::Text, fontSize, textX, cy - ts.H * 0.5F, ScaleAlpha(textCol, alpha), label);
+    const float textY = MeasureCenteredTextOrigin(canvas, Font::Text, fontSize, label, 0.0F, cy).Y;
+    canvas.Text(Font::Text, fontSize, textX, textY, ScaleAlpha(textCol, alpha), label);
     return (textX - x) + ts.W;
 }
 
@@ -1640,9 +1652,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             canvas.FillCircle(tagCx, tagCy, tagR, tagFill);
             canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * s));
             const float fSz = tagR * 1.38F;
-            const auto ts = canvas.MeasureText(Font::Title, fSz, tagText);
-            canvas.Text(Font::Title, fSz, tagCx - ts.W * 0.5F, tagCy - ts.H * 0.54F,
-                        kColWhite, tagText);
+            canvas.TextCentered(Font::Title, fSz, tagCx, tagCy, kColWhite, tagText);
         }
     }
 
@@ -1711,9 +1721,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
                 canvas.FillCircle(pCx, rowCy, pIconSz * 0.44F,
                                   pLit ? Rgba(236, 170, 24, 240) : Rgba(46, 52, 68, 175));
                 const float pfSz = pIconSz * 0.68F;
-                const auto pts = canvas.MeasureText(Font::Title, pfSz, "P");
-                canvas.Text(Font::Title, pfSz, pCx - pts.W * 0.5F, rowCy - pts.H * 0.54F,
-                            pCol, "P");
+                canvas.TextCentered(Font::Title, pfSz, pCx, rowCy, pCol, "P");
             }
         };
 
@@ -1894,13 +1902,14 @@ void Nsmb2NsmbudOverlay::DrawPausePillButtons(
         const float sidePad = capW * 0.72F;
         const float availTextW = std::max(40.0F, pill.W - 2.0F * sidePad);
         float fontSz = pill.H * 0.56F;
-        auto ts = canvas.MeasureText(Font::Title, fontSz, btn.Label);
+        const auto ts = canvas.MeasureText(Font::Title, fontSz, btn.Label);
         if (ts.W > availTextW && ts.W > 1.0F) {
             fontSz *= (availTextW / ts.W);
-            ts = canvas.MeasureText(Font::Title, fontSz, btn.Label);
         }
-        const float textX = pill.X + (pill.W - ts.W) * 0.5F - 1.5F * s;
-        const float textY = contentCy - ts.H * 0.57F;
+        const auto origin = MeasureCenteredTextOrigin(
+            canvas, Font::Title, fontSz, btn.Label, pill.X + pill.W * 0.5F, contentCy);
+        const float textX = origin.X;
+        const float textY = origin.Y;
         canvas.Text(Font::Title, fontSz, textX, textY + shadowDy,
                     ScaleAlpha(Rgba(0, 0, 0, btn.Disabled ? 56 : 88), animAlpha), btn.Label);
         if (isCjk) {
@@ -2047,7 +2056,8 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
             titleTs = canvas.MeasureText(Font::Title, titleSz, stageLabel);
         }
         const float titleX = hdr.X + padX;
-        const float titleY = cy - titleTs.H * 0.54F;
+        const float titleY = MeasureCenteredTextOrigin(
+            canvas, Font::Title, titleSz, stageLabel, 0.0F, cy).Y;
         canvas.Text(Font::Title, titleSz, titleX, titleY + 1.5F * s,
                     ScaleAlpha(Rgba(0, 0, 0, 145), animAlpha), stageLabel);
         canvas.Text(Font::Title, titleSz, titleX, titleY,
@@ -2106,7 +2116,8 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
             bestTs = canvas.MeasureText(Font::Title, bestSz, bestStr);
         }
         const float bestTextX = hdr.X + hdr.W - padX - bestTs.W;
-        const float bestTextY = cy - bestTs.H * 0.54F;
+        const float bestTextY = MeasureCenteredTextOrigin(
+            canvas, Font::Title, bestSz, bestStr, 0.0F, cy).Y;
         // Mini gold coin emblem just left of Best text
         const float coinR = 7.5F * s;
         const float coinCx = bestTextX - coinR - 6.0F * s;
@@ -2190,9 +2201,8 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
                 canvas.FillCircle(px, py, dotR, ScaleAlpha(fill, animAlpha));
                 canvas.StrokeCircle(px, py, dotR, ScaleAlpha(Rgba(255, 250, 235, 245), animAlpha), std::max(1.2F, 1.6F * s));
                 const float lfSz = 11.5F * s;
-                const auto lts = canvas.MeasureText(Font::Title, lfSz, ch);
-                canvas.Text(Font::Title, lfSz, px - lts.W * 0.5F, py - lts.H * 0.54F,
-                            ScaleAlpha(kColWhite, animAlpha), ch);
+                canvas.TextCentered(Font::Title, lfSz, px, py,
+                                    ScaleAlpha(kColWhite, animAlpha), ch);
             };
             const bool closePlayers = mSnap.CourseP2ProgressValid &&
                                       std::fabs(mSnap.CourseP1Progress - mSnap.CourseP2Progress) < 0.045F;
@@ -2226,7 +2236,9 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
         float hx = ftr.X + (ftr.W - totalHintW) * 0.5F;
         DrawSwitchDpadUpBadge(canvas, hx + dpadDiam * 0.5F, hintCy, dpadDiam * 0.5F, s, animAlpha);
         hx += dpadDiam + 7.0F * s;
-        canvas.Text(Font::Text, fSz, hx, hintCy - tsReserve.H * 0.52F,
+        const float reserveY = MeasureCenteredTextOrigin(
+            canvas, Font::Text, fSz, reserveStr, 0.0F, hintCy).Y;
+        canvas.Text(Font::Text, fSz, hx, reserveY,
                     ScaleAlpha(Rgba(242, 246, 255, 245), animAlpha), reserveStr);
         hx += tsReserve.W;
 
@@ -2237,14 +2249,14 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
             hx += sepW;
             canvas.ButtonGlyph(B::L, hx + gSz * 0.55F, hintCy, gSz, animAlpha);
             hx += gSz * 1.15F;
-            const auto tsPlus = canvas.MeasureText(Font::Text, fSz, "+");
-            canvas.Text(Font::Text, fSz, hx + (10.0F * s - tsPlus.W) * 0.5F, hintCy - tsPlus.H * 0.52F,
-                        ScaleAlpha(Rgba(210, 218, 232, 210), animAlpha), "+");
+            canvas.TextCentered(Font::Text, fSz, hx + 5.0F * s, hintCy,
+                                ScaleAlpha(Rgba(210, 218, 232, 210), animAlpha), "+");
             hx += 10.0F * s;
             canvas.ButtonGlyph(B::R, hx + gSz * 0.55F, hintCy, gSz, animAlpha);
             hx += gSz * 1.15F + 7.0F * s;
-            const auto tsBubble = canvas.MeasureText(Font::Text, fSz, bubbleStr);
-            canvas.Text(Font::Text, fSz, hx, hintCy - tsBubble.H * 0.52F,
+            const float bubbleY = MeasureCenteredTextOrigin(
+                canvas, Font::Text, fSz, bubbleStr, 0.0F, hintCy).Y;
+            canvas.Text(Font::Text, fSz, hx, bubbleY,
                         ScaleAlpha(Rgba(242, 246, 255, 245), animAlpha), bubbleStr);
         }
     }
