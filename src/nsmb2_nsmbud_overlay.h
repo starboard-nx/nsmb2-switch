@@ -187,13 +187,13 @@ class Nsmb2NsmbudOverlay {
 
     // World Map overview strip bounds matching LowerHudRegion 3 (P_MapBaceL/C/R
     // rounded white map card [9..311.5, 0..88] + CourseSelectParts nodes & paths,
-    // anchored at (160, 88) -> (200, 240) flush at bottom edge, Scale = 0.64F,
+    // anchored at (160, 88) -> (200, 240) flush at bottom edge, Scale = 0.42F,
     // WideSide = 0.0F; excludes P_BasePattern_00 outer lower-screen backdrop!).
     static constexpr float kWorldMapSrcLeft = 9.0F;
     static constexpr float kWorldMapSrcTop = 0.0F;
     static constexpr float kWorldMapSrcRight = 311.5F;
     static constexpr float kWorldMapSrcBottom = 88.0F;
-    static constexpr float kWorldMapLiftScale = 0.64F;
+    static constexpr float kWorldMapLiftScale = 0.42F;
     static constexpr float kWorldMapLiftAnchorY = 88.0F;
     static constexpr float kWorldMapLiftTargetY = 240.0F;
 
@@ -280,15 +280,15 @@ class Nsmb2NsmbudOverlay {
         return out;
     }
 
-    // Compact (-) Switch badge cleanly tucked beside the right edge of the
-    // floating transparent World Map strip (clear of Castle node & Total Coins).
+    // Compact (-) Switch badge docked cleanly straddling the World Map strip's
+    // top-right corner (never floating outside the strip).
     [[nodiscard]] static constexpr Nsmb2Point ComputeWorldMapMinusBadgeCenter(
         const StarboardCtr::TitleOverlayRect& mapRect, float canvasHeight) noexcept {
         if (!mapRect.Valid() || canvasHeight <= 0.0F) {
             return {};
         }
         const float s = canvasHeight / 720.0F;
-        return {mapRect.X + mapRect.W + 22.0F * s, mapRect.Y + mapRect.H * 0.5F};
+        return {mapRect.X + mapRect.W - 6.0F * s, mapRect.Y + 6.0F * s};
     }
 
     // Combines upper-screen GPU fade alpha with guest WipeMgr::sTop/sBottom
@@ -401,17 +401,13 @@ class Nsmb2NsmbudOverlay {
         return {pillX, cy - pillH * 0.5F, pillW, pillH};
     }
 
-    // True when ScCourse is showing NSMB2's main Course Pause menu (Menu2 = Normal
-    // Continue/Return to Map, or Menu3 = Coin Rush Continue/Retry From Start/Quit)
-    // so it renders 100% natively (zero ScreenRegion white PlaySceneInfoMeter bleed
-    // during Opening/Closing and zero LowerPictureMode::Fresh flip!).
+    // Disabled: Course Pause (Menu2/Menu3) renders NSMB2's real native 3DS
+    // CommonWindowA UI via DrawPauseCard ScreenRegion inside the rounded card
+    // frame (zero custom Course Pause chrome, zero redundant info bands or
+    // tiny text, and zero PlaySceneInfoMeter fade bleed via animAlpha gating).
     [[nodiscard]] static constexpr bool IsNativeCoursePauseMenu(
-        const Nsmb2UiGuestSnapshot& snap) noexcept {
-        return snap.Valid &&
-               snap.Scene == Nsmb2SceneId::Course &&
-               IsPanelVisible(snap.CommonWindowState) &&
-               (snap.CommonWindowLayoutType == 1U || snap.CommonWindowLayoutType == 2U) &&
-               !snap.CommonWindowWaitSpinner;
+        const Nsmb2UiGuestSnapshot& /*snap*/) noexcept {
+        return false;
     }
 
     // Clean header & footer info bands framing the Course Pause card without

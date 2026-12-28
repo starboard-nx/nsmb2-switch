@@ -535,13 +535,14 @@ void TestProfileAndLayoutBounds() {
                 !profile.LowerHudRegions[3].CountsForHudPresence &&
                 profile.LowerHudRegions[3].MaxDrawHeight >= 90.0F &&
                 profile.LowerHudRegions[3].MaxDrawHeight <= 100.0F &&
-                profile.LowerHudRegions[3].Scale >= 0.62F &&
+                profile.LowerHudRegions[3].Scale >= 0.40F &&
+                profile.LowerHudRegions[3].Scale <= 0.46F &&
                 std::fabs(profile.LowerHudRegions[3].TargetY - 240.0F) < 0.01F &&
                 profile.LowerHudRegions[3].OutlinePixels == 0.0F &&
                 !profile.LowerHudRegions[4].CountsForHudPresence &&
                 profile.LowerHudRegions[4].ClipToSourceRegion &&
                 profile.LowerHudRegions[4].HasClipRect(),
-            "World Map LowerHudRegions 3 & 4 must lift P_MapBaceL/C/R card + nodes flush at bottom (y=240) while excluding 240px P_BasePattern_00");
+            "World Map LowerHudRegions 3 & 4 must lift compact P_MapBaceL/C/R card + nodes flush at bottom (y=240) while excluding 240px P_BasePattern_00");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {

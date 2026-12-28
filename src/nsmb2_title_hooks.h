@@ -701,8 +701,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // SrcBounds [6..314, -4..91] and MaxDrawWidth=310 / MaxDrawHeight=96 include
     // both P_MapBaceC and batched P_MapBaceL+R cleanly while strictly excluding
     // P_BasePattern_00 (320x240 outer lower-screen backdrop) and World Select
-    // medallions (y=80.4..144.4). Gated on Region 4, docked flush at bottom edge
-    // (TargetY=240.0, Scale=0.64F).
+    // medallions (y=80.4..144.4). Gated on Region 4, docked compact & flush at
+    // bottom edge (TargetY=240.0, Scale=0.42F -> ~15.4% screen height, clear of
+    // Mario and World Map course nodes).
     // Note: 1P & 2P Star/Moon Coins are rendered uniformly by Nsmb2NsmbudOverlay
     // so previously-saved coins render translucent and this-run coins render solid
     // opaque gold consistently in BOTH 1P and 2P!
@@ -720,7 +721,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorY = 88.0F;
         r.TargetX = 200.0F;
         r.TargetY = 240.0F;
-        r.Scale = 0.64F;
+        r.Scale = 0.42F;
         r.WideSide = 0.0F;
         r.OutlinePixels = 0.0F;
         r.YieldToUpperUi = false;

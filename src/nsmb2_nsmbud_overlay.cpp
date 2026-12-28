@@ -947,9 +947,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
-            const float badgePad = 28.0F * (mLastCanvasH / 720.0F);
-            if (px >= card.OuterCard.X && px <= card.OuterCard.X + card.OuterCard.W + badgePad &&
-                py >= card.OuterCard.Y && py <= card.OuterCard.Y + card.OuterCard.H) {
+            const float cornerPad = 12.0F * (mLastCanvasH / 720.0F);
+            if (px >= card.OuterCard.X && px <= card.OuterCard.X + card.OuterCard.W + cornerPad &&
+                py >= card.OuterCard.Y - cornerPad && py <= card.OuterCard.Y + card.OuterCard.H) {
                 res.SwallowPointer = true;
                 res.SuppressLowerHud = true;
                 mFullWorldMapOpen = true;
@@ -1745,7 +1745,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noe
     const Rect& m = card.MapScreenRect;
     const float glyphSz = std::max(16.0F, 18.0F * s);
     const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h);
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 0.96F);
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 1.0F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
