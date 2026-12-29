@@ -898,11 +898,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const bool modalScrimActive =
         snap.Valid &&
         (snap.Scene == Nsmb2SceneId::CourseSelect ||
-         snap.Scene == Nsmb2SceneId::Course) &&
+         snap.Scene == Nsmb2SceneId::Course ||
+         IsCoinRushScene(snap.Scene)) &&
         (mMode == Nsmb2OverlayMode::WorldMapPause ||
          mMode == Nsmb2OverlayMode::CoursePauseHideHud);
     if (modalScrimActive) {
-        const float targetScrim = snap.PauseTopBgVisible ? 0.66F : 1.0F;
+        const float targetScrim =
+            IsCoinRushScene(snap.Scene) ? 0.68F : (snap.PauseTopBgVisible ? 0.66F : 1.0F);
         if (mPauseModalScrimAlpha <= 0.01F && mMode == Nsmb2OverlayMode::CoursePauseHideHud) {
             mPauseModalScrimAlpha = targetScrim;
         } else {
@@ -1152,7 +1154,41 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         }
         break;
 
+    case Nsmb2OverlayMode::CoinRushMenu: {
+        // Clean single-screen 16:9 Coin Rush menus: suppress AutoModal completely
+        // (eliminating the opaque yellow 4:3 cutout box and Rule 2 -> Rule 5
+        // empty-box transitions), lift real 3DS alpha-blended controls via PICA
+        // LowerMenuLifts, and map handheld touch 1:1 into 320x240 guest space.
+        res.SuppressAutoModal = true;
+        res.SuppressLowerHud = true;
+        if (snap.Valid) {
+            res.LowerMenuLifts = ComputeCoinRushLowerLifts(snap.Scene);
+            if (!input.SettingsMenuOpen && !input.Blocked && input.PointerDown) {
+                uint16_t tx = 0U;
+                uint16_t ty = 0U;
+                if (TryMapLowerLiftTouch(res.LowerMenuLifts, input.PointerX, input.PointerY,
+                                         mLastCanvasW, mLastCanvasH, tx, ty)) {
+                    res.SwallowPointer = true;
+                    res.GuestTouch = true;
+                    res.GuestTouchX = tx;
+                    res.GuestTouchY = ty;
+                }
+            }
+        }
+        break;
+    }
+
     case Nsmb2OverlayMode::CourseHud: {
+        // In Coin Rush gameplay (PlaySceneInfoMeterCoin1P_00 / StreetPass),
+        // there is no T_ScoreNumber_00 or P_MarioA lives counter, so lift
+        // "Course 1/2/3" (T_World_00) into Top-Left Row 1 with
+        // CountsForHudPresence=true to latch LowerHudPresent for Coins & Timer,
+        // and lift the StreetPass rival target record card (when present) cleanly
+        // beneath Top-Right Timer via lifts[1].
+        if (snap.Valid && snap.CourseIsCoinRush) {
+            res.LowerMenuLifts[0] = ComputeCoinRushCourseHudLift();
+            res.LowerMenuLifts[1] = ComputeCoinRushTargetRecordLift();
+        }
         // Synchronize custom CourseHud (Star Coins + bottom-corner Reserve/P-Meter)
         // to the exact frame native LowerHud (Lives/Score/Coins/Timer) latches after
         // level entry, pipe transitions, or unpause so nothing pops in 1 frame early!
@@ -1174,8 +1210,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                 res.SwallowButtons |= B::Up;
                 if (!(mSnap.Valid && mSnap.IsToadHouse)) {
                     res.GuestTouch = true;
-                    res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
-                    res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
+                    if (mSnap.Valid && mSnap.CourseIsCoinRush) {
+                        res.GuestTouchX = kReserveCoinRushTouchX;
+                        res.GuestTouchY = kReserveCoinRushTouchY;
+                    } else {
+                        res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
+                        res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
+                    }
                 }
             }
         }
@@ -1332,6 +1373,16 @@ Nsmb2NsmbudOverlay::BuildPreloadedAssetBundle() noexcept {
         cache, "Layout/PlaySceneTop.arc", "ft_TailMeterTriangle_00.bclim", 128U);
     bundle.PMeterP = LoadDarcBclimPixels(
         cache, "Layout/PlaySceneTop.arc", "ft_TailMeterP_00.bclim", 128U);
+    bundle.RadarMario = LoadDarcBclimPixels(
+        cache, "Layout/PlaySceneMarioIcon.arc", "tt_IconMario_00.bclim", 128U);
+    bundle.RadarLuigi = LoadDarcBclimPixels(
+        cache, "Layout/PlaySceneLuijiIcon.arc", "tt_LuijiSide_00.bclim", 128U);
+    bundle.RadarFlag = LoadDarcBclimPixels(
+        cache, "Layout/Flag.arc", "tt_FlagBeta2_00.bclim", 128U);
+    bundle.RadarBowser = LoadDarcBclimPixels(
+        cache, "Layout/PlaySceneRadar.arc", "tr_KuppaFront_00.bclim", 128U);
+    bundle.CoinIcon = LoadDarcBclimPixels(
+        cache, "Layout/TotalCoin.arc", "os_TotalCoin32_00.bclim", 128U);
     return bundle;
 }
 
@@ -1385,6 +1436,11 @@ void Nsmb2NsmbudOverlay::UploadPreloadedBundle(PreloadedAssetBundle& bundle) noe
     }
     upload(mTexPMeterTriangle, bundle.PMeterTriangle);
     upload(mTexPMeterP, bundle.PMeterP);
+    upload(mTexRadarMario, bundle.RadarMario);
+    upload(mTexRadarLuigi, bundle.RadarLuigi);
+    upload(mTexRadarFlag, bundle.RadarFlag);
+    upload(mTexRadarBowser, bundle.RadarBowser);
+    upload(mTexCoinIcon, bundle.CoinIcon);
 }
 
 void Nsmb2NsmbudOverlay::EnsureAssetsLoaded() noexcept {
@@ -1682,6 +1738,55 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * s));
             const float fSz = tagR * 1.38F;
             canvas.TextCentered(Font::Title, fSz, tagCx, tagCy, kColWhite, tagText);
+        }
+    }
+
+    // Pass 6b: 2P Co-op Bubble HUD medallion directly above each player's Reserve
+    // medallion using original 3DS BubbleIcon_00 (ht_Bubble_00.bclim) + compact
+    // "L+R" chord pill so both players always see the Bubble action indicator!
+    if (mIs2PCourse) {
+        for (uint8_t p = 0U; p < 2U; ++p) {
+            const Rect br = ComputeBubbleBadgeRect(w, h, p);
+            if (!br.Valid()) {
+                continue;
+            }
+            const float bcx = br.X + br.W * 0.5F;
+            const float bcy = br.Y + br.H * 0.5F;
+            const float bRad = br.W * 0.5F;
+            const bool isRightCorner = (p == 1U);
+            const uint32_t rimCol = (p == 0U)
+                ? Rgba(236, 72, 64, 224)
+                : Rgba(64, 206, 94, 224);
+
+            canvas.FillCircle(bcx, bcy + shadowOffY, bRad * 0.92F, Rgba(10, 14, 24, 118));
+            canvas.FillCircle(bcx, bcy, bRad * 0.88F, Rgba(24, 48, 76, 132));
+            if (mTexBubbleIcon != 0U) {
+                const float iconSz = br.W * 0.86F;
+                canvas.Image(mTexBubbleIcon,
+                             {bcx - iconSz * 0.5F, bcy - iconSz * 0.5F + shadowOffY * 0.7F, iconSz, iconSz},
+                             0.0F, 0.0F, 1.0F, 1.0F, Rgba(10, 14, 24, 110));
+                canvas.Image(mTexBubbleIcon,
+                             {bcx - iconSz * 0.5F, bcy - iconSz * 0.5F, iconSz, iconSz},
+                             0.0F, 0.0F, 1.0F, 1.0F, kColWhite);
+            } else {
+                // Host-test vector fallback when .bclim assets are disabled.
+                canvas.FillCircle(bcx, bcy, bRad * 0.62F, Rgba(136, 214, 255, 196));
+                canvas.StrokeCircle(bcx, bcy, bRad * 0.62F, Rgba(232, 248, 255, 232), std::max(1.2F, 1.6F * s));
+            }
+            canvas.StrokeCircle(bcx, bcy, bRad * 0.90F, rimCol, std::max(1.2F, 1.8F * s));
+
+            const float pillW = 24.5F * s;
+            const float pillH = 12.5F * s;
+            const float pillCx = isRightCorner
+                ? (bcx - bRad * 0.68F)
+                : (bcx + bRad * 0.68F);
+            const float pillCy = bcy + bRad * 0.72F;
+            const Rect pill{pillCx - pillW * 0.5F, pillCy - pillH * 0.5F, pillW, pillH};
+            canvas.FillRect({pill.X, pill.Y + 0.9F * s, pill.W, pill.H},
+                            Rgba(10, 12, 18, 150), pillH * 0.48F);
+            canvas.FillRect(pill, Rgba(18, 22, 32, 228), pillH * 0.48F);
+            canvas.StrokeRect(pill, Rgba(248, 240, 210, 220), pillH * 0.48F, std::max(1.0F, 1.0F * s));
+            canvas.TextCentered(Font::Title, 8.8F * s, pillCx, pillCy, kColWhite, "L+R");
         }
     }
 
@@ -2050,6 +2155,380 @@ void Nsmb2NsmbudOverlay::DrawPauseModalScrim(
     canvas.FillRect({0.0F, 0.0F, canvas.Width(), canvas.Height()}, Rgba(6, 10, 22, a), 0.0F);
 }
 
+void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
+    Canvas& canvas, uint8_t btnCount, float animAlpha, float s,
+    std::string_view lang) const noexcept {
+    // Borderless NSMBU-Deluxe course info footer directly beneath the yellow
+    // Course Pause card: surfaces every piece of original 3DS bottom-screen
+    // PlaySceneInfoMeter info missing or hidden during Course Pause (Course
+    // Name, 3 Star/Moon Coins, Best Coin Record, Reserve Item medallion(s),
+    // and live PlaySceneRadar course progress bar) using original 3DS .bclim
+    // sprites + crisp outlined MarioFont32 with ZERO dark backing box!
+    if (!mSnap.Valid || mSnap.Scene != Nsmb2SceneId::Course || mSnap.IsToadHouse ||
+        animAlpha <= 0.02F) {
+        return;
+    }
+    const float w = canvas.Width();
+    const float h = canvas.Height();
+    const bool isThreeBtn = (btnCount == 3U);
+    const bool showProgress = mSnap.CourseProgressValid && mSnap.CourseProgressVisible;
+    const auto info = ComputeCoursePauseInfoLayout(w, h, showProgress, btnCount);
+    const auto tr = [&](std::string_view key) noexcept -> std::string_view {
+        const char* t = TranslateNsmb2UiText(key, lang);
+        return (t != nullptr && t[0] != '\0') ? std::string_view(t) : key;
+    };
+    const auto drawOutlinedTitle = [&](float fontSz, float x, float y,
+                                       uint32_t col, std::string_view text) noexcept {
+        const float out = std::max(1.2F, 1.6F * s);
+        const uint32_t outCol = ScaleAlpha(Rgba(14, 16, 26, 215), animAlpha);
+        const uint32_t shCol = ScaleAlpha(Rgba(6, 8, 14, 165), animAlpha);
+        canvas.Text(Font::Title, fontSz, x, y + 2.2F * s, shCol, text);
+        canvas.Text(Font::Title, fontSz, x - out, y, outCol, text);
+        canvas.Text(Font::Title, fontSz, x + out, y, outCol, text);
+        canvas.Text(Font::Title, fontSz, x, y - out, outCol, text);
+        canvas.Text(Font::Title, fontSz, x, y + out, outCol, text);
+        canvas.Text(Font::Title, fontSz, x, y, ScaleAlpha(col, animAlpha), text);
+    };
+
+    // 1. Row 1 (Meta strip): [Course Name]  [3 Star/Moon Coins]  [Best Coins]  [Reserve Item(s)]
+    if (info.HeaderBand.Valid()) {
+        const Rect& meta = info.HeaderBand;
+        const float cy = meta.Y + meta.H * 0.5F;
+        const float maxRowW = std::max(320.0F * s, w - 72.0F * s);
+
+        const bool hasCourseName = mSnap.CourseInfoValid;
+        const std::string stageLabel = hasCourseName
+            ? FormatCourseLabel(mSnap.CourseWorld, mSnap.CourseStage, lang)
+            : std::string{};
+        float titleSz = (isThreeBtn ? 22.0F : 24.5F) * s;
+        float titleW = 0.0F;
+        if (hasCourseName && !stageLabel.empty()) {
+            const float maxTitleW = 240.0F * s;
+            auto ts = canvas.MeasureText(Font::Title, titleSz, stageLabel);
+            if (ts.W > maxTitleW && ts.W > 1.0F) {
+                titleSz *= (maxTitleW / ts.W);
+                ts = canvas.MeasureText(Font::Title, titleSz, stageLabel);
+            }
+            titleW = ts.W;
+        }
+
+        const bool hasStarCoins = mSnap.CourseStarCoinsValid || mCollected[0] || mCollected[1] || mCollected[2];
+        const float coinDiam = (isThreeBtn ? 30.0F : 34.0F) * s;
+        const float coinGap = 5.0F * s;
+        const float coinsW = hasStarCoins ? (3.0F * coinDiam + 2.0F * coinGap) : 0.0F;
+
+        const bool hasBest = mSnap.CourseInfoValid && !mSnap.CourseIsCoinRush;
+        char bestBuf[48]{};
+        std::string_view bestStr{};
+        float bestSz = (isThreeBtn ? 18.5F : 20.5F) * s;
+        const float bestIconSz = (isThreeBtn ? 21.0F : 24.0F) * s;
+        const float bestIconGap = 6.0F * s;
+        float bestW = 0.0F;
+        if (hasBest) {
+            const std::string_view bestLbl = tr("Best");
+            if (mSnap.CourseBestCoins > 0U) {
+                std::snprintf(bestBuf, sizeof(bestBuf), "%.*s %u",
+                              static_cast<int>(bestLbl.size()), bestLbl.data(),
+                              static_cast<unsigned>(mSnap.CourseBestCoins));
+            } else {
+                std::snprintf(bestBuf, sizeof(bestBuf), "%.*s --",
+                              static_cast<int>(bestLbl.size()), bestLbl.data());
+            }
+            bestStr = bestBuf;
+            const float maxBestTextW = 148.0F * s;
+            auto bts = canvas.MeasureText(Font::Title, bestSz, bestStr);
+            if (bts.W > maxBestTextW && bts.W > 1.0F) {
+                bestSz *= (maxBestTextW / bts.W);
+                bts = canvas.MeasureText(Font::Title, bestSz, bestStr);
+            }
+            bestW = bestIconSz + bestIconGap + bts.W;
+        }
+
+        const bool hasReserve = mSnap.ReserveItemValid;
+        const uint8_t reserveCount = (mIs2PCourse || mSnap.CourseIs2P) ? 2U : 1U;
+        const float resDiam = (isThreeBtn ? 36.0F : 40.0F) * s;
+        const float resGap = 8.0F * s;
+        const float reserveW = hasReserve
+            ? (static_cast<float>(reserveCount) * resDiam +
+               static_cast<float>(reserveCount - 1U) * resGap)
+            : 0.0F;
+
+        const uint32_t itemCount =
+            (titleW > 0.0F ? 1U : 0U) +
+            (coinsW > 0.0F ? 1U : 0U) +
+            (bestW > 0.0F ? 1U : 0U) +
+            (reserveW > 0.0F ? 1U : 0U);
+        const float contentSum = titleW + coinsW + bestW + reserveW;
+        float groupGap = (isThreeBtn ? 22.0F : 28.0F) * s;
+        if (itemCount > 1U) {
+            const float gaps = static_cast<float>(itemCount - 1U);
+            if (contentSum + gaps * groupGap > maxRowW) {
+                groupGap = std::max(12.0F * s, (maxRowW - contentSum) / gaps);
+            }
+        }
+        const float totalRowW = contentSum + (itemCount > 1U ? static_cast<float>(itemCount - 1U) * groupGap : 0.0F);
+        float cursorX = (w - totalRowW) * 0.5F;
+        const float shDy = std::max(1.2F, 1.8F * s);
+
+        // 1a. Course Name (e.g. "World 1-Castle")
+        if (titleW > 0.0F) {
+            const float ty = MeasureCenteredTextOrigin(
+                canvas, Font::Title, titleSz, stageLabel, 0.0F, cy).Y;
+            drawOutlinedTitle(titleSz, cursorX, ty, Rgba(255, 250, 224, 255), stageLabel);
+            cursorX += titleW + groupGap;
+        }
+
+        // 1b. 3 Original 3DS Star/Moon Coins (uncollected / translucent-saved / opaque-live)
+        if (coinsW > 0.0F) {
+            const uint32_t coinTex =
+                (mIsMoonCoinCourse && mTexMoonCoinGold != 0U) ? mTexMoonCoinGold : mTexStarCoinGold;
+            for (size_t i = 0U; i < 3U; ++i) {
+                const float ccx = cursorX + coinDiam * 0.5F + static_cast<float>(i) * (coinDiam + coinGap);
+                const float r = coinDiam * 0.5F;
+                const Rect cr{ccx - r, cy - r, coinDiam, coinDiam};
+                const bool live = mLiveCollected[i];
+                const bool saved = mSavedCollected[i];
+                if (!live) {
+                    canvas.FillCircle(ccx, cy, r * 0.86F, ScaleAlpha(Rgba(12, 16, 26, 86), animAlpha));
+                    if (mTexStarCoinSlot != 0U) {
+                        canvas.Image(mTexStarCoinSlot,
+                                     {cr.X, cr.Y + shDy, cr.W, cr.H},
+                                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(10, 10, 8, 120), animAlpha));
+                        canvas.Image(mTexStarCoinSlot, cr, 0.0F, 0.0F, 1.0F, 1.0F,
+                                     ScaleAlpha(saved ? Rgba(248, 244, 226, 92) : Rgba(248, 244, 226, 190), animAlpha));
+                    } else {
+                        canvas.StrokeCircle(ccx, cy, r * 0.84F,
+                                            ScaleAlpha(Rgba(248, 244, 226, 190), animAlpha), std::max(1.4F, 1.8F * s));
+                    }
+                }
+                if (live || saved) {
+                    if (coinTex != 0U) {
+                        if (live) {
+                            canvas.Image(coinTex, {cr.X, cr.Y + shDy, cr.W, cr.H},
+                                         0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(10, 10, 8, 135), animAlpha));
+                        }
+                        const uint32_t tint = ScaleAlpha(live ? kColWhite : Rgba(255, 246, 200, 148), animAlpha);
+                        canvas.Image(coinTex, cr, 0.0F, 0.0F, 1.0F, 1.0F, tint);
+                    } else {
+                        canvas.FillCircle(ccx, cy, r * 0.84F,
+                                          ScaleAlpha(live ? kColCoinGold : Rgba(250, 200, 32, 152), animAlpha));
+                    }
+                }
+            }
+            cursorX += coinsW + groupGap;
+        }
+
+        // 1c. Best Coin Record (original 3DS gold coin + "Best 142")
+        if (bestW > 0.0F) {
+            const Rect iconRect{cursorX, cy - bestIconSz * 0.5F, bestIconSz, bestIconSz};
+            if (mTexCoinIcon != 0U) {
+                canvas.Image(mTexCoinIcon, {iconRect.X, iconRect.Y + shDy, iconRect.W, iconRect.H},
+                             0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(10, 10, 8, 140), animAlpha));
+                canvas.Image(mTexCoinIcon, iconRect, 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
+            } else {
+                const float coinR = bestIconSz * 0.44F;
+                const float coinCx = iconRect.X + iconRect.W * 0.5F;
+                canvas.FillCircle(coinCx, cy + shDy, coinR, ScaleAlpha(Rgba(10, 10, 8, 130), animAlpha));
+                canvas.FillCircle(coinCx, cy, coinR, ScaleAlpha(Rgba(252, 208, 42, 255), animAlpha));
+                canvas.StrokeCircle(coinCx, cy, coinR, ScaleAlpha(Rgba(158, 96, 12, 240), animAlpha), std::max(1.0F, 1.5F * s));
+            }
+            const float bestTextX = cursorX + bestIconSz + bestIconGap;
+            const float bestTextY = MeasureCenteredTextOrigin(
+                canvas, Font::Title, bestSz, bestStr, 0.0F, cy).Y;
+            drawOutlinedTitle(bestSz, bestTextX, bestTextY, Rgba(255, 224, 92, 255), bestStr);
+            cursorX += bestW + groupGap;
+        }
+
+        // 1d. Reserve Item medallion(s) (original 3DS StockIcon sprite + crisp gold/2P ring + D-Pad Up rim badge)
+        if (reserveW > 0.0F) {
+            const bool is2P = (reserveCount == 2U);
+            for (uint8_t p = 0U; p < reserveCount; ++p) {
+                const float rx = cursorX + static_cast<float>(p) * (resDiam + resGap);
+                const float rcx = rx + resDiam * 0.5F;
+                const float rcy = cy;
+                const float outerR = resDiam * 0.5F;
+                const uint8_t rawId = (p == 0U) ? mSnap.ReserveItemP1 : mSnap.ReserveItemP2;
+                const int iconIdx = ReserveIconIndexForItemId(rawId);
+                const bool occupied = (iconIdx >= 0 && iconIdx < static_cast<int>(kReserveIconCount));
+
+                canvas.FillCircle(rcx, rcy, outerR * 0.84F,
+                                  ScaleAlpha(occupied ? Rgba(16, 20, 32, 112) : Rgba(18, 24, 36, 134), animAlpha));
+                if (occupied) {
+                    const uint32_t iconTex = mTexReserveIcons[static_cast<size_t>(iconIdx)];
+                    const float iconSz = resDiam * 0.72F;
+                    if (iconTex != 0U) {
+                        canvas.Image(iconTex,
+                                     {rcx - iconSz * 0.5F, rcy - iconSz * 0.5F + shDy, iconSz, iconSz},
+                                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(12, 10, 8, 140), animAlpha));
+                        canvas.Image(iconTex,
+                                     {rcx - iconSz * 0.5F, rcy - iconSz * 0.5F, iconSz, iconSz},
+                                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
+                    } else {
+                        canvas.FillCircle(rcx, rcy, iconSz * 0.36F, ScaleAlpha(kColCoinGold, animAlpha));
+                    }
+                }
+                const uint32_t ringCol = !is2P
+                    ? kColWhite
+                    : ((p == 0U) ? Rgba(255, 92, 82, 255) : Rgba(74, 224, 106, 255));
+                if (mTexReserveRing != 0U) {
+                    const float texSpan = resDiam / 0.875F;
+                    canvas.Image(mTexReserveRing,
+                                 {rcx - texSpan * 0.5F, rcy - texSpan * 0.5F, texSpan, texSpan},
+                                 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(ringCol, animAlpha));
+                } else {
+                    const uint32_t strokeCol = !is2P
+                        ? Rgba(248, 210, 74, 240)
+                        : ((p == 0U) ? Rgba(228, 38, 32, 245) : Rgba(38, 186, 68, 245));
+                    canvas.StrokeCircle(rcx, rcy, outerR * 0.90F, ScaleAlpha(strokeCol, animAlpha),
+                                        std::max(1.8F, 2.6F * s));
+                }
+                if (p == 0U || is2P) {
+                    const float badgeR = 6.4F * s;
+                    DrawSwitchDpadUpBadge(canvas, rcx + outerR * 0.72F, rcy + outerR * 0.72F,
+                                          badgeR, s, animAlpha * 0.96F);
+                }
+            }
+        }
+    }
+
+    // 2. Row 2: Original 3DS Course Progress Bar (Start -> Checkpoint Flag -> Mario/Luigi -> Goal/Bowser)
+    if (showProgress && info.ProgressTrack.Valid()) {
+        const Rect& trk = info.ProgressTrack;
+        const float trkCy = trk.Y + trk.H * 0.5F;
+        const float trkRad = trk.H * 0.5F;
+        const float shDy = std::max(1.4F, 2.0F * s);
+
+        // Soft drop shadow + translucent bright pill track directly over dimmed course (ZERO dark box!)
+        canvas.FillRect({trk.X, trk.Y + shDy, trk.W, trk.H},
+                        ScaleAlpha(Rgba(6, 8, 14, 155), animAlpha), trkRad);
+        canvas.FillRect(trk, ScaleAlpha(Rgba(235, 240, 252, 92), animAlpha), trkRad);
+
+        // Warm gold fill up to furthest active player
+        const float leadProg = mSnap.CourseP2ProgressValid
+            ? std::max(mSnap.CourseP1Progress, mSnap.CourseP2Progress)
+            : mSnap.CourseP1Progress;
+        const float fillW = std::clamp(leadProg, 0.0F, 1.0F) * trk.W;
+        if (fillW > 2.0F * s) {
+            canvas.FillRect({trk.X, trk.Y, fillW, trk.H},
+                            ScaleAlpha(Rgba(255, 214, 52, 245), animAlpha), trkRad);
+        }
+        canvas.StrokeRect(trk, ScaleAlpha(Rgba(20, 24, 38, 210), animAlpha),
+                          trkRad, std::max(1.2F, 1.6F * s));
+
+        // Subtle 3DS course-meter notch ticks along the track
+        for (uint32_t t = 1U; t < 10U; ++t) {
+            const float tx = trk.X + (static_cast<float>(t) * 0.1F) * trk.W;
+            canvas.FillRect({tx - 0.8F * s, trk.Y + 1.5F * s, 1.6F * s, trk.H - 3.0F * s},
+                            ScaleAlpha(Rgba(24, 28, 42, 96), animAlpha), 0.5F * s);
+        }
+
+        // Start cap dot (left end)
+        const float startX = trk.X;
+        const float goalX = trk.X + trk.W;
+        canvas.FillCircle(startX, trkCy + shDy, 6.2F * s, ScaleAlpha(Rgba(6, 8, 14, 150), animAlpha));
+        canvas.FillCircle(startX, trkCy, 6.2F * s, ScaleAlpha(Rgba(250, 252, 255, 248), animAlpha));
+        canvas.StrokeCircle(startX, trkCy, 6.2F * s, ScaleAlpha(Rgba(26, 32, 48, 235), animAlpha),
+                            std::max(1.2F, 1.8F * s));
+
+        // Checkpoint Flag along the track (original 3DS Flag.arc sprite when available)
+        if (mSnap.CourseHasMidFlag) {
+            const float flagX = trk.X + std::clamp(mSnap.CourseMidFlagProgress, 0.06F, 0.94F) * trk.W;
+            if (mTexRadarFlag != 0U) {
+                const float flagH = 40.0F * s;
+                const float flagW = flagH * 0.5F;
+                const Rect fr{flagX - flagW * 0.28F, trkCy - flagH * 0.86F, flagW, flagH};
+                canvas.Image(mTexRadarFlag, {fr.X + 1.2F * s, fr.Y + shDy, fr.W, fr.H},
+                             0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(8, 10, 16, 145), animAlpha));
+                const uint32_t flagTint = mSnap.CourseMidFlagReached
+                    ? ScaleAlpha(kColWhite, animAlpha)
+                    : ScaleAlpha(Rgba(168, 178, 196, 215), animAlpha);
+                canvas.Image(mTexRadarFlag, fr, 0.0F, 0.0F, 1.0F, 1.0F, flagTint);
+            } else {
+                const float fTop = trkCy - 18.0F * s;
+                const float fBot = trkCy + 5.0F * s;
+                canvas.FillRect({flagX - 1.2F * s, fTop, 2.4F * s, fBot - fTop},
+                                ScaleAlpha(Rgba(242, 246, 255, 240), animAlpha), 0.8F * s);
+                const uint32_t flagCol = mSnap.CourseMidFlagReached
+                    ? Rgba(244, 62, 52, 255)
+                    : Rgba(175, 188, 210, 225);
+                canvas.FillTriangle(flagX + 1.0F * s, fTop + 0.5F * s,
+                                    flagX + 12.5F * s, fTop + 4.8F * s,
+                                    flagX + 1.0F * s, fTop + 9.5F * s,
+                                    ScaleAlpha(flagCol, animAlpha));
+            }
+        }
+
+        // Goal Emblem at right end: original 3DS mirrored Bowser emblem on Castle/Tower,
+        // or crisp Mario Goal Flagpole on standard courses!
+        const bool isBossStage =
+            mSnap.CourseInfoValid &&
+            (mSnap.CourseStage == 13U || mSnap.CourseStage == 15U ||
+             (mSnap.CourseWorld == 5U && mSnap.CourseStage == 9U));
+        if (isBossStage && mTexRadarBowser != 0U) {
+            const float bw = 34.0F * s;
+            const float bh = bw * (26.0F / 32.0F);
+            const float bx = goalX - bw * 0.5F;
+            const float by = trkCy - bh * 0.55F;
+            const uint32_t bSh = ScaleAlpha(Rgba(8, 10, 16, 175), animAlpha);
+            const uint32_t bCol = ScaleAlpha(Rgba(255, 246, 214, 255), animAlpha);
+            canvas.Image(mTexRadarBowser, {bx, by + shDy, bw * 0.5F, bh}, 0.0F, 0.0F, 1.0F, 1.0F, bSh);
+            canvas.Image(mTexRadarBowser, {bx + bw * 0.5F, by + shDy, bw * 0.5F, bh}, 1.0F, 0.0F, 0.0F, 1.0F, bSh);
+            canvas.Image(mTexRadarBowser, {bx, by, bw * 0.5F, bh}, 0.0F, 0.0F, 1.0F, 1.0F, bCol);
+            canvas.Image(mTexRadarBowser, {bx + bw * 0.5F, by, bw * 0.5F, bh}, 1.0F, 0.0F, 0.0F, 1.0F, bCol);
+        } else {
+            const float poleTop = trkCy - 21.0F * s;
+            const float poleBot = trkCy + 6.0F * s;
+            canvas.FillRect({goalX - 1.5F * s, poleTop + shDy, 3.0F * s, poleBot - poleTop},
+                            ScaleAlpha(Rgba(8, 10, 16, 145), animAlpha), 1.0F * s);
+            canvas.FillRect({goalX - 1.5F * s, poleTop, 3.0F * s, poleBot - poleTop},
+                            ScaleAlpha(Rgba(248, 250, 255, 250), animAlpha), 1.0F * s);
+            canvas.FillCircle(goalX, poleTop, 3.6F * s, ScaleAlpha(Rgba(255, 218, 58, 255), animAlpha));
+            canvas.FillTriangle(goalX + 1.4F * s, poleTop + 1.2F * s,
+                                goalX + 15.5F * s, poleTop + 6.0F * s,
+                                goalX + 1.4F * s, poleTop + 11.2F * s,
+                                ScaleAlpha(Rgba(236, 52, 42, 250), animAlpha));
+        }
+
+        // Live Mario & (2P) Luigi head markers perched along the track using real 3DS sprites!
+        const auto drawPlayerMarker = [&](float prog, float dxOff, float dyOff,
+                                          uint32_t tex, float aspectH,
+                                          uint32_t fallbackFill, std::string_view fallbackTag) noexcept {
+            const float px = trk.X + std::clamp(prog, 0.0F, 1.0F) * trk.W + dxOff;
+            const float py = trkCy + dyOff;
+            if (tex != 0U) {
+                const float iw = 34.0F * s;
+                const float ih = iw * aspectH;
+                const Rect ir{px - iw * 0.5F, py - ih * 0.72F, iw, ih};
+                canvas.Image(tex, {ir.X + 1.4F * s, ir.Y + shDy, ir.W, ir.H},
+                             0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(8, 10, 16, 165), animAlpha));
+                canvas.Image(tex, ir, 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
+            } else {
+                const float dotR = 9.5F * s;
+                canvas.FillCircle(px, py + shDy, dotR, ScaleAlpha(Rgba(8, 10, 16, 150), animAlpha));
+                canvas.FillCircle(px, py, dotR, ScaleAlpha(fallbackFill, animAlpha));
+                canvas.StrokeCircle(px, py, dotR, ScaleAlpha(Rgba(255, 250, 235, 245), animAlpha),
+                                    std::max(1.2F, 1.8F * s));
+                canvas.TextCentered(Font::Title, 12.5F * s, px, py,
+                                    ScaleAlpha(kColWhite, animAlpha), fallbackTag);
+            }
+        };
+        const bool closePlayers = mSnap.CourseP2ProgressValid &&
+                                  std::fabs(mSnap.CourseP1Progress - mSnap.CourseP2Progress) < 0.055F;
+        if (mSnap.CourseP2ProgressValid) {
+            drawPlayerMarker(mSnap.CourseP2Progress,
+                             closePlayers ? 9.0F * s : 0.0F,
+                             closePlayers ? -3.0F * s : 0.0F,
+                             mTexRadarLuigi, 40.0F / 32.0F,
+                             Rgba(38, 178, 68, 255), "L");
+        }
+        drawPlayerMarker(mSnap.CourseP1Progress,
+                         closePlayers ? -9.0F * s : 0.0F,
+                         0.0F,
+                         mTexRadarMario, 1.0F,
+                         Rgba(226, 40, 34, 255), "M");
+    }
+}
+
 void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) noexcept {
     // 100% native compact Course Pause card cohesive with DrawWorldMapPause
     // (zero ScreenRegion -> zero white PlaySceneInfoMeter bleed, zero cluttered
@@ -2140,6 +2619,11 @@ void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) n
     // thickness matches DrawWorldMapPause identically.
     const float refCardH = h * 0.50F * animScale;
     DrawPausePillButtons(canvas, specs.data(), btnCount, refCardH, s, animAlpha, lang, cursorPulse);
+
+    // 2. Borderless NSMBU-Deluxe original-3DS course info footer cleanly below
+    //    the yellow Pause card (Course Name, Star/Moon Coins, Best Coin Record,
+    //    Reserve Item(s), and live 3DS Course Progress Bar -- ZERO dark box!).
+    DrawCoursePauseInfoStrip(canvas, btnCount, animAlpha, s, lang);
 }
 
 void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept {
@@ -2149,7 +2633,9 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
     // and "Saving...").
     const bool drawModalScrim =
         mSnap.Valid &&
-        (mSnap.Scene == Nsmb2SceneId::CourseSelect || mSnap.Scene == Nsmb2SceneId::Course) &&
+        (mSnap.Scene == Nsmb2SceneId::CourseSelect ||
+         mSnap.Scene == Nsmb2SceneId::Course ||
+         IsCoinRushScene(mSnap.Scene)) &&
         mPauseModalScrimAlpha > 0.01F;
     // Render main Course Pause menus (Menu2/Menu3) 100% natively so Opening and
     // Closing fade smoothly with ZERO white PlaySceneInfoMeter bleed!
@@ -2411,6 +2897,11 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     }
     freeTex(mTexPMeterTriangle);
     freeTex(mTexPMeterP);
+    freeTex(mTexRadarMario);
+    freeTex(mTexRadarLuigi);
+    freeTex(mTexRadarFlag);
+    freeTex(mTexRadarBowser);
+    freeTex(mTexCoinIcon);
     mAssetsLoaded = false;
     mFullWorldMapOpen = false;
     mWorldMapCursor = 0U;

@@ -2,6 +2,7 @@
 #include "fast/backends/gfx_deko3d_pica_plan.h"
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
+#include "nsmb2_coin_rush_layout.h"
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
@@ -497,8 +498,8 @@ void TestProfileAndLayoutBounds() {
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");
     Require(profile.UpperHudRegionCount == 16U,
             "profile should register 10 relocated/suppressed + 4 pause-suppress + 2 2P-underline UpperHudRegions");
-    Require(profile.UpperDrawProbeCount == 3U,
-            "profile should register 3 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon + Course Timer)");
+    Require(profile.UpperDrawProbeCount == 4U,
+            "profile should register 4 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon + Course Timer + PackSelect/Shop L-bar)");
     Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[2].SrcTop <= 196.0F &&
                 profile.UpperHudRegions[2].SrcBottom >= 292.0F &&
@@ -520,14 +521,21 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[7].HideWithHud &&
                 profile.UpperHudRegions[8].HideWithHud,
             "All World Map UpperHudRegions (3..8) must set HideWithHud=true for 0-frame World Map Pause hide");
-    Require(profile.UpperHudRegions[6].ExcludeUpperProbeMask == (1U << 0U) &&
+    Require(profile.UpperHudRegions[6].ExcludeUpperProbeMask == ((1U << 0U) | (1U << 3U)) &&
                 profile.UpperHudRegions[10].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[11].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[13].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
                 profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
-            "PauseTop_00 suppresses Pause HUD and Regions 14/15 handle 2P Coin underline cleanly");
+            "PauseTop_00 suppresses Pause HUD, Probe 3 excludes PackSelect/Shop [R] from Region 6, and Regions 14/15 handle 2P Coin underline cleanly");
+    // Verify PackSelectTop_00 / ShopTop_00 bottom-right [R] (P_RInfo_00 [338..402, 208..240])
+    // is NOT captured by Region 6 (TotalCoin_00) when UpperDrawProbe 3 (P_LInfo_00) is active!
+    Require(MatchUpperRegion(profile, DrawRect{338.0F, 208.0F, 402.0F, 240.0F, 64U, 32U},
+                             false, static_cast<uint8_t>(1U << 3U)) == -1 &&
+                MatchUpperRegion(profile, DrawRect{224.0F, 208.0F, 400.0F, 240.0F, 8U, 8U},
+                                 false, 0U) == 6,
+            "UpperDrawProbe 3 must prevent Region 6 from shrinking PackSelect/Shop [R] while keeping TotalCoin_00 intact");
     Require(profile.LowerHudRegionCount == 5U,
             "profile should register 5 verified LowerHudRegions (1P/2P Score, Lives, Bottom-Flush World Map Strip + P_TotalCoin gate)");
     Require(!profile.LowerHudRegions[0].AnchorToMeasuredLeft &&
@@ -2451,6 +2459,104 @@ void TestDynamicAtlasCoinSubTileRules() {
         Require(quadMatches.size() == 2U,
                 "Live 1024x1024 ETC1A4 atlas must match both Pa2 (S1_Kinoko) and Pa3 (S2_Test) quadrants");
     }
+
+    // 7. Runtime 4x HD Red Coin & Blue Coin fallback HSV recolor synthesis from gold coin.ctpk.
+    {
+        bool checkedGold = false, checkedRed = false, checkedBlue = false, checkedHatena = false;
+        for (const auto& spec : subtile_detail::kNsmb2AnimStripSpecs) {
+            if (spec.EntryPath == "BG_tex/coin.ctpk") {
+                checkedGold = true;
+                Require(spec.FallbackPackSourceHash == 0ULL,
+                        "Gold coin strip must not set a fallback pack hash");
+            } else if (spec.EntryPath == "BG_tex/coin_red.ctpk") {
+                checkedRed = true;
+                Require(spec.FallbackPackSourceHash == kNsmb2CoinPackSourceHash &&
+                            spec.FallbackHueShiftDeg < -40.0F && spec.FallbackSatScale > 0.7F &&
+                            spec.FallbackValScale > 0.8F,
+                        "Red coin strip must wire gold coin fallback hash and warm-to-red HSV shift");
+            } else if (spec.EntryPath == "BG_tex/coin_blue.ctpk") {
+                checkedBlue = true;
+                Require(spec.FallbackPackSourceHash == kNsmb2CoinPackSourceHash &&
+                            spec.FallbackHueShiftDeg > 140.0F && spec.FallbackSatScale > 0.9F &&
+                            spec.FallbackValScale > 0.8F,
+                        "Blue coin strip must wire gold coin fallback hash and warm-to-blue HSV shift");
+            } else if (spec.EntryPath == "BG_tex/block_hatena.ctpk") {
+                checkedHatena = true;
+                Require(spec.FallbackPackSourceHash == 0ULL,
+                        "Question block strip must not set a coin fallback pack hash");
+            }
+        }
+        Require(checkedGold && checkedRed && checkedBlue && checkedHatena,
+                "kNsmb2AnimStripSpecs must include gold, red, blue coins and hatena blocks");
+
+        // Verify red/blue coin strip discovery emits 32 rules each (16 frames x 2 Pa0 dests).
+        std::vector<uint8_t> redCtpk = MakeSyntheticCoinCtpk(32U, 512U, 13U);
+        std::vector<uint8_t> blueCtpk = MakeSyntheticCoinCtpk(32U, 512U, 13U);
+        redCtpk[0x80U] ^= 0x33U;
+        blueCtpk[0x80U] ^= 0xCCU;
+        const auto dummyHash = [](uint16_t w, uint16_t h, uint8_t fmt,
+                                  std::span<const uint8_t> data, void*) noexcept -> uint64_t {
+            uint64_t acc = 0x517CC1B727220A95ULL ^ (static_cast<uint64_t>(w) << 32U) ^
+                           (static_cast<uint64_t>(h) << 16U) ^ fmt;
+            for (size_t i = 0U; i < data.size(); i += 64U) {
+                acc = (acc ^ data[i]) * 0x100000001B3ULL;
+            }
+            return acc;
+        };
+        struct MultiRomFs : FakeRomFs {
+            StarboardCtr::TitleRomFsReader FullReader() noexcept {
+                auto r = Reader();
+                r.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                                 std::vector<std::string>& outPaths) {
+                    auto* self = static_cast<FakeRomFs*>(ctx);
+                    for (const auto& [path, _] : self->Files) {
+                        if (dirPrefix.empty() || path.starts_with(dirPrefix)) {
+                            outPaths.push_back(path);
+                        }
+                    }
+                };
+                return r;
+            }
+        };
+        MultiRomFs coinVariantRomFs;
+        coinVariantRomFs.Add("/Unit/J_Kihon.sarc", MakeSyntheticSarc("BG_tex/coin_red.ctpk", redCtpk));
+        coinVariantRomFs.Add("/Unit/J_Chika.sarc", MakeSyntheticSarc("BG_tex/coin_blue.ctpk", blueCtpk));
+        const auto variantRules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+            coinVariantRomFs.FullReader(), dummyHash);
+        size_t redCount = 0U;
+        size_t blueCount = 0U;
+        for (const auto& r : variantRules) {
+            if (((r.CellX == 96U && r.CellY == 216U) || (r.CellX == 480U && r.CellY == 216U)) &&
+                r.CellW == 24U && r.CellH == 24U) {
+                ++redCount;
+#if defined(STARBOARD_HAS_SUBTILE_FALLBACK_RECOLOR)
+                Require(r.FallbackPackSourceHash == kNsmb2CoinPackSourceHash &&
+                            r.FallbackHueShiftDeg < -40.0F,
+                        "emitted red coin sub-tile rule must carry gold coin fallback hash and red HSV shift");
+                std::vector<uint8_t> px{245U, 204U, 0U, 255U};
+                Fast::Deko3d::ApplySubTileHsvRecolorRgba8(
+                    px, r.FallbackHueShiftDeg, r.FallbackSatScale, r.FallbackValScale);
+                Require(px[0] > 220U && px[1] < 60U && px[2] < 60U && px[3] == 255U,
+                        "red coin fallback HSV params must recolor 4x HD gold coin cleanly to red");
+#endif
+            } else if (((r.CellX == 384U && r.CellY == 0U) || (r.CellX == 0U && r.CellY == 240U)) &&
+                       r.CellW == 24U && r.CellH == 24U) {
+                ++blueCount;
+#if defined(STARBOARD_HAS_SUBTILE_FALLBACK_RECOLOR)
+                Require(r.FallbackPackSourceHash == kNsmb2CoinPackSourceHash &&
+                            r.FallbackHueShiftDeg > 140.0F,
+                        "emitted blue coin sub-tile rule must carry gold coin fallback hash and blue HSV shift");
+                std::vector<uint8_t> px{245U, 204U, 0U, 255U};
+                Fast::Deko3d::ApplySubTileHsvRecolorRgba8(
+                    px, r.FallbackHueShiftDeg, r.FallbackSatScale, r.FallbackValScale);
+                Require(px[0] < 25U && px[1] >= 90U && px[1] <= 145U && px[2] > 195U && px[3] == 255U,
+                        "blue coin fallback HSV params must recolor 4x HD gold coin cleanly to blue");
+#endif
+            }
+        }
+        Require(redCount == 32U && blueCount == 32U,
+                "Red and Blue coin strips must emit 32 sub-tile rules each across both Pa0 destinations");
+    }
 }
 
 void TestDoorStickIconRewrite() {
@@ -2624,7 +2730,7 @@ void TestDoorStickIconRewrite() {
                 "In-place CGFX door icon rewrite must preserve exact file size");
         Require(stats.ReplacedTriangles == 44U && stats.ReplacedVertices == 52U &&
                     stats.NewTriangles == 40U && stats.NewVertices == 45U,
-                "3D (L) stick cap rewrite must replace 44 tris / 52 verts with 40 active tris / 45 verts");
+                "3D Up-Arrow medallion rewrite must replace 44 tris / 52 verts with 40 active tris / 45 verts");
         Require(rewritten != orig, "Rewritten CGFX buffer must differ from original D-Pad mesh");
         // Verify Shape 0 lock verts (0x400..0x400+12*36) and Shape 1 '^' arrow verts stayed untouched!
         const size_t lockStart = 0x400U;
@@ -2635,7 +2741,15 @@ void TestDoorStickIconRewrite() {
                     std::memcmp(orig.data() + arrowStart, rewritten.data() + arrowStart, arrowEnd - arrowStart) == 0,
                 "CGFX door rewrite must leave doorknob/lock and '^' Up arrow geometry 100% bit-identical");
 
-        // Verify MTOB TEV Stage 5 patch upgrades (L) stick cap to full-contrast vertex color (v.A == 0)
+        // Verify idempotency on shape-only rewritten buffer (0 bytes mutated on 2nd call!).
+        {
+            const std::vector<uint8_t> snapBefore = rewritten;
+            const Nsmb2DoorIconRewriteResult second = RewriteNsmb2DoorBcresStickIcon(rewritten);
+            Require(!second.Rewritten && rewritten == snapBefore,
+                    "RewriteNsmb2DoorBcresStickIcon must be bit-exact idempotent on repeated calls");
+        }
+
+        // Verify MTOB TEV Stage 5 patch upgrades Up-Arrow medallion to full-contrast vertex color (v.A == 0)
         // while leaving non-D-Pad vertices untouched at v.A == 255!
         std::vector<uint8_t> withMtob = orig;
         const size_t mtobOff = (withMtob.size() + 3U) & ~size_t{3U};
@@ -2656,15 +2770,18 @@ void TestDoorStickIconRewrite() {
             return static_cast<uint32_t>(b[o]) | (static_cast<uint32_t>(b[o + 1U]) << 8U) |
                    (static_cast<uint32_t>(b[o + 2U]) << 16U) | (static_cast<uint32_t>(b[o + 3U]) << 24U);
         };
+        auto getLeF32 = [&](const std::vector<uint8_t>& b, size_t o) -> float {
+            return std::bit_cast<float>(getLe32(b, o));
+        };
         Require(mtobStats.Rewritten && mtobStats.PatchedMaterials == 1U &&
                     getLe32(withMtob, tev5CmdOff - 4U) == 0x0EEE000FU &&
                     getLe32(withMtob, tev5CmdOff + 4U) == 0x00000200U &&
                     getLe32(withMtob, tev5CmdOff + 8U) == 0x00000004U,
                 "CGFX door rewrite must patch unused MTOB TEV Stage 5 to RGB=Interpolate(Prev,Primary,Primary.a), A=Const(1)");
-        // Verify all 45 rewritten (L) vertices carry alpha == 0 (high-contrast vertex color)
-        // and the white 'L' letter verts (indices 37..44) are pure white (255,255,255,0)!
+        // Verify all 45 rewritten medallion vertices carry alpha == 0 (high-contrast vertex color)
+        // and the white Up-Arrow glyph verts (indices 37..44) are pure white (255,255,255,0)!
         bool allZeroAlpha = true;
-        bool allLetterWhite = true;
+        bool allArrowWhite = true;
         for (uint32_t vi = 0U; vi < 45U; ++vi) {
             const size_t colOff = lockEnd + vi * 36U + 32U;
             if (withMtob[colOff + 3U] != 0U) {
@@ -2672,11 +2789,55 @@ void TestDoorStickIconRewrite() {
             }
             if (vi >= 37U && (withMtob[colOff + 0U] != 255U || withMtob[colOff + 1U] != 255U ||
                               withMtob[colOff + 2U] != 255U)) {
-                allLetterWhite = false;
+                allArrowWhite = false;
             }
         }
-        Require(allZeroAlpha && allLetterWhite,
-                "Patched MTOB (L) stick cap vertices must use alpha==0 with bold pure-white L glyph");
+        Require(allZeroAlpha && allArrowWhite,
+                "Patched MTOB Up-Arrow medallion vertices must use alpha==0 with bold pure-white Up-Arrow glyph");
+
+        // Verify Up-Arrow symmetry, inner-circle bounds, upward orientation, and CCW winding!
+        const float cx = getLeF32(withMtob, lockEnd + 36U * 36U + 0U);
+        const float cy = getLeF32(withMtob, lockEnd + 36U * 36U + 4U);
+        const float innerRimX = getLeF32(withMtob, lockEnd + 12U * 36U + 0U);
+        const float innerRimY = getLeF32(withMtob, lockEnd + 12U * 36U + 4U);
+        const float rInner = std::hypot(innerRimX - cx, innerRimY - cy);
+        std::array<float, 8U> ax{};
+        std::array<float, 8U> ay{};
+        for (uint32_t k = 0U; k < 8U; ++k) {
+            const size_t vOff = lockEnd + (37U + k) * 36U;
+            ax[k] = getLeF32(withMtob, vOff + 0U);
+            ay[k] = getLeF32(withMtob, vOff + 4U);
+            const float dist = std::hypot(ax[k] - cx, ay[k] - cy);
+            Require(dist < rInner * 0.85F,
+                    "All 8 Up-Arrow glyph vertices must stay comfortably inside the inner charcoal medallion");
+        }
+        constexpr float kSymEps = 1.0e-4F;
+        // Mirror symmetry around cx: (37<->38), (40<->39), (41<->43), and (42,44) on centerline
+        Require(std::fabs((ax[0] + ax[1]) * 0.5F - cx) < kSymEps && std::fabs(ay[0] - ay[1]) < kSymEps &&
+                    std::fabs((ax[3] + ax[2]) * 0.5F - cx) < kSymEps && std::fabs(ay[3] - ay[2]) < kSymEps &&
+                    std::fabs((ax[4] + ax[6]) * 0.5F - cx) < kSymEps && std::fabs(ay[4] - ay[6]) < kSymEps &&
+                    std::fabs(ax[5] - cx) < kSymEps && std::fabs(ax[7] - cx) < kSymEps,
+                "Up-Arrow shaft and arrowhead must be bilaterally symmetric around medallion center cx");
+        // Upward orientation: apex(44) > shaftTop(39,40) >= headBase(41,42,43) > shaftBot(37,38),
+        // and arrowhead wings wider than shaft!
+        Require(ay[7] > ay[2] && ay[2] >= ay[4] && ay[4] > ay[0] &&
+                    (ax[6] - ax[4]) > (ax[1] - ax[0]) * 1.8F,
+                "Up-Arrow geometry must point upward with bold winged arrowhead wider than shaft");
+        // Positive CCW signed area for all 4 arrow triangles: {0,1,2}, {0,2,3}, {4,5,7}, {5,6,7}
+        const auto triArea2 = [&](uint32_t i0, uint32_t i1, uint32_t i2) -> float {
+            return (ax[i1] - ax[i0]) * (ay[i2] - ay[i0]) - (ay[i1] - ay[i0]) * (ax[i2] - ax[i0]);
+        };
+        Require(triArea2(0U, 1U, 2U) > 0.0F && triArea2(0U, 2U, 3U) > 0.0F &&
+                    triArea2(4U, 5U, 7U) > 0.0F && triArea2(5U, 6U, 7U) > 0.0F,
+                "All 4 Up-Arrow triangles must have strictly positive CCW front-facing winding");
+
+        // Verify idempotency with patched MTOB (must NOT flip alpha back to 255 or mutate any byte!).
+        {
+            const std::vector<uint8_t> mtobBefore = withMtob;
+            const Nsmb2DoorIconRewriteResult mtobSecond = RewriteNsmb2DoorBcresStickIcon(withMtob);
+            Require(!mtobSecond.Rewritten && withMtob == mtobBefore,
+                    "MTOB-patched Up-Arrow medallion rewrite must be 100% bit-exact idempotent");
+        }
     }
 
     // Bad magic / truncated / empty buffers fail closed without modifying bytes.
@@ -3508,6 +3669,185 @@ void TestWave15DExtraFragmentStatesSeeding() {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
+void TestCoinRushLayoutPatcher() {
+    using namespace StarboardTitle;
+
+    const auto putLe32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+        b[off + 0U] = static_cast<uint8_t>(v & 0xFFU);
+        b[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        b[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        b[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    };
+    const auto putLeF32 = [&](std::vector<uint8_t>& b, size_t off, float f) {
+        putLe32(b, off, std::bit_cast<uint32_t>(f));
+    };
+    const auto getLeF32 = [](const std::vector<uint8_t>& b, size_t off) -> float {
+        const uint32_t v = static_cast<uint32_t>(b[off]) |
+                           (static_cast<uint32_t>(b[off + 1U]) << 8U) |
+                           (static_cast<uint32_t>(b[off + 2U]) << 16U) |
+                           (static_cast<uint32_t>(b[off + 3U]) << 24U);
+        return std::bit_cast<float>(v);
+    };
+
+    struct PanSpec {
+        std::string_view Name;
+        float Tx;
+        float Ty;
+        float Sx;
+        float Sy;
+    };
+    const auto makeClyt = [&](std::initializer_list<PanSpec> panes,
+                              std::vector<size_t>& outRelOffsets) {
+        std::vector<uint8_t> clyt(0x14U, 0U);
+        std::memcpy(clyt.data(), "CLYT", 4U);
+        clyt[4] = 0xFFU;
+        clyt[5] = 0xFEU;
+        clyt[6] = 0x14U;
+        outRelOffsets.clear();
+        for (const auto& p : panes) {
+            const size_t base = clyt.size();
+            outRelOffsets.push_back(base);
+            clyt.resize(base + 0x4CU, 0U);
+            std::memcpy(clyt.data() + base, "pan1", 4U);
+            putLe32(clyt, base + 4U, 0x4CU);
+            std::memcpy(clyt.data() + base + 0x0CU, p.Name.data(),
+                        std::min<size_t>(p.Name.size(), 16U));
+            putLeF32(clyt, base + 0x24U, p.Tx);
+            putLeF32(clyt, base + 0x28U, p.Ty);
+            putLeF32(clyt, base + 0x3CU, p.Sx);
+            putLeF32(clyt, base + 0x40U, p.Sy);
+        }
+        putLe32(clyt, 0x0CU, static_cast<uint32_t>(clyt.size()));
+        return clyt;
+    };
+
+    struct DarcInputFile {
+        std::string_view Name;
+        std::vector<uint8_t> Bytes;
+    };
+    const auto buildDarc = [&](const std::vector<DarcInputFile>& files,
+                               std::vector<size_t>& outFileOffsets) {
+        // Entry 0: root dir (""), Entries 1..N: files.
+        const size_t entryCount = 1U + files.size();
+        std::vector<uint8_t> strTable;
+        std::vector<uint32_t> nameOffsets;
+        const auto addStr = [&](std::string_view s) {
+            nameOffsets.push_back(static_cast<uint32_t>(strTable.size()));
+            for (char ch : s) {
+                strTable.push_back(static_cast<uint8_t>(ch));
+                strTable.push_back(0U);
+            }
+            strTable.push_back(0U);
+            strTable.push_back(0U);
+        };
+        addStr("");
+        for (const auto& f : files) {
+            addStr(f.Name);
+        }
+        const size_t tableOff = 0x1CU;
+        const size_t tableLen = entryCount * 12U + strTable.size();
+        const size_t dataBase = (tableOff + tableLen + 0x1FU) & ~size_t{0x1FU};
+        std::vector<uint8_t> darc(dataBase, 0U);
+        std::memcpy(darc.data(), "darc", 4U);
+        darc[4] = 0xFFU;
+        darc[5] = 0xFEU;
+        putLe32(darc, 0x10U, static_cast<uint32_t>(tableOff));
+        putLe32(darc, 0x14U, static_cast<uint32_t>(tableLen));
+        // Root dir entry
+        putLe32(darc, tableOff + 0U, 0x01000000U | nameOffsets[0]);
+        putLe32(darc, tableOff + 4U, 0U);
+        putLe32(darc, tableOff + 8U, static_cast<uint32_t>(entryCount));
+        outFileOffsets.clear();
+        for (size_t i = 0U; i < files.size(); ++i) {
+            const size_t fileOff = darc.size();
+            outFileOffsets.push_back(fileOff);
+            darc.insert(darc.end(), files[i].Bytes.begin(), files[i].Bytes.end());
+            const size_t ent = tableOff + (i + 1U) * 12U;
+            putLe32(darc, ent + 0U, nameOffsets[i + 1U]);
+            putLe32(darc, ent + 4U, static_cast<uint32_t>(fileOff));
+            putLe32(darc, ent + 8U, static_cast<uint32_t>(files[i].Bytes.size()));
+        }
+        std::memcpy(darc.data() + tableOff + entryCount * 12U, strTable.data(), strTable.size());
+        putLe32(darc, 0x08U, static_cast<uint32_t>(darc.size()));
+        return darc;
+    };
+
+    // 1. SurechigaiTop.arc (SrechigaiTop_00.bclyt)
+    std::vector<size_t> sureRel, sureOff;
+    auto sureClyt = makeClyt({
+        {"N_Caption_00", 0.0F, 104.0F, 1.0F, 1.0F},
+        {"N_MyInfo_00", 0.0F, 25.0F, 1.0F, 1.0F},
+        {"N_Msg_00", 0.0F, -59.0F, 1.0F, 1.0F},
+    }, sureRel);
+    auto sureDarc = buildDarc({{"SrechigaiTop_00.bclyt", sureClyt}}, sureOff);
+    const auto sureRes = RewriteNsmb2CoinRushArc(kNsmb2SurechigaiTopArcPath, sureDarc);
+    Require(sureRes.Rewritten && sureRes.PatchedPanes == 2U,
+            "SurechigaiTop patcher must patch N_MyInfo_00 and N_Msg_00");
+    Require(std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[0] + 0x24U) - 0.0F) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[1] + 0x24U) - (-98.0F)) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[1] + 0x28U) - 26.0F) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[1] + 0x3CU) - 0.55F) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[2] + 0x24U) - (-98.0F)) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[2] + 0x28U) - (-44.0F)) < 1e-4F &&
+                std::fabs(getLeF32(sureDarc, sureOff[0] + sureRel[2] + 0x3CU) - 0.60F) < 1e-4F,
+            "SurechigaiTop patched coordinates must leave N_Caption_00 untouched and place N_MyInfo_00/N_Msg_00 cleanly in left column");
+    const auto sureIdem = RewriteNsmb2CoinRushArc(kNsmb2SurechigaiTopArcPath, sureDarc);
+    Require(!sureIdem.Rewritten && sureIdem.PatchedPanes == 0U,
+            "SurechigaiTop patcher must be idempotent on already-patched DARC");
+
+    // 2. PackSelectTop.arc (PackSelectTop_00.bclyt)
+    std::vector<size_t> packRel, packOff;
+    auto packClyt = makeClyt({{"N_Scroll_00", 0.0F, -52.0F, 1.0F, 1.0F}}, packRel);
+    auto packDarc = buildDarc({{"PackSelectTop_00.bclyt", packClyt}}, packOff);
+    const auto packRes = RewriteNsmb2CoinRushArc(kNsmb2PackSelectTopArcPath, packDarc);
+    Require(packRes.Rewritten && packRes.PatchedPanes == 1U &&
+                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x28U) - 3.5F) < 1e-4F &&
+                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x3CU) - 0.60F) < 1e-4F,
+            "PackSelectTop patcher must scale N_Scroll_00 to 0.60 at ty=+3.5");
+
+    // 3. CoinRushMiiListTop.arc (3 .bclyt files; N_BtnIcon_00 patches TX ONLY!)
+    std::vector<size_t> miiRel, myRel, abtnRel, miiOff;
+    auto miiClyt = makeClyt({
+        {"N_Open_00", 0.0F, 0.0F, 1.0F, 1.0F},
+        {"N_Hatena_01", 0.0F, 0.0F, 1.0F, 1.0F},
+    }, miiRel);
+    auto myClyt = makeClyt({{"N_MyInfo_00", 0.0F, 0.0F, 1.0F, 1.0F}}, myRel);
+    auto abtnClyt = makeClyt({{"N_BtnIcon_00", 0.0F, -103.0F, 1.0F, 1.0F}}, abtnRel);
+    auto miiDarc = buildDarc({
+        {"CoinRushMiiListMiiInfoTop_00.bclyt", miiClyt},
+        {"CoinRushMiiListMyInfoTop_00.bclyt", myClyt},
+        {"CoinRushABtnTop_00.bclyt", abtnClyt},
+    }, miiOff);
+    const auto miiRes = RewriteNsmb2CoinRushArc(kNsmb2CoinRushMiiListTopArcPath, miiDarc);
+    Require(miiRes.Rewritten && miiRes.PatchedPanes == 4U &&
+                std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[0] + 0x24U) - (-99.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[0] + 0x3CU) - 0.55F) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[1] + 0x24U) - (-99.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[1] + 0x3CU) - 0.60F) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[1] + myRel[0] + 0x28U) - (-10.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x24U) - (-38.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x3CU) - 1.0F) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x40U) - 1.0F) < 1e-4F,
+            "CoinRushMiiListTop patcher must patch all 4 panes and keep N_BtnIcon_00 SX/SY=1.0 for bclan safety");
+
+    // 4. ShopTop.arc (ShopTop_00.bclyt) + ApplyNsmb2CoinRushLayoutOverrides on preloaded outFiles
+    std::vector<size_t> shopRel, shopOff;
+    auto shopClyt = makeClyt({{"N_Scroll_00", 0.0F, 4.0F, 1.0F, 1.0F}}, shopRel);
+    auto shopDarc = buildDarc({{"ShopTop_00.bclyt", shopClyt}}, shopOff);
+    std::vector<StarboardCtr::TitleVirtualRomFsFile> outFiles;
+    StarboardCtr::TitleVirtualRomFsFile vf{};
+    vf.Path = std::string(kNsmb2ShopTopArcPath);
+    vf.VirtualSize = shopDarc.size();
+    vf.StaticData = shopDarc;
+    outFiles.push_back(std::move(vf));
+    StarboardCtr::TitleRomFsReader emptyReader{};
+    const uint32_t applied = ApplyNsmb2CoinRushLayoutOverrides(emptyReader, outFiles);
+    Require(applied == 1U &&
+                std::fabs(getLeF32(outFiles[0].StaticData, shopOff[0] + shopRel[0] + 0x28U) - 46.0F) < 1e-4F &&
+                std::fabs(getLeF32(outFiles[0].StaticData, shopOff[0] + shopRel[0] + 0x3CU) - 0.48F) < 1e-4F,
+            "ApplyNsmb2CoinRushLayoutOverrides must patch preloaded ShopTop.arc in-place");
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -3538,6 +3878,7 @@ int main() {
     TestBootRomFsPreload();
     TestFileSelectLayoutAndOpeningBgmFade();
     TestWave15DExtraFragmentStatesSeeding();
+    TestCoinRushLayoutPatcher();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);

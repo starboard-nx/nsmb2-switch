@@ -49,6 +49,7 @@ enum class Nsmb2OverlayMode : uint8_t {
     CourseHud = 5U,          // Star Coin slots + smooth Reserve Item medallion + [-] drop + 2P Bubble
     WorldMapPause = 6U,      // Unified 4-option World Map Pause card (with Switch to Co-op / Solo)
     TitleFade = 7U,          // Smooth Title bottom-menu / StartUp SD-card fade scrim
+    CoinRushMenu = 8U,       // Clean 16:9 Coin Rush menus via transparent PICA LowerMenuLifts
 };
 
 struct Nsmb2PauseMenuLayout {
@@ -169,6 +170,8 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kReserve2PCornerMarginX = 22.0F;
     static constexpr float kReserve2PTargetY = 212.5F;
     static constexpr float kReserve2PDiameterUpper = 27.0F;
+    static constexpr float kBubble2PTargetY = 180.5F;
+    static constexpr float kBubble2PDiameterUpper = 19.0F;
     static constexpr float kPMeterInnerGapX = 40.0F;
     static constexpr float kPMeterOuterX = 102.0F;
     static constexpr float kPMeterHeightUpper = 11.5F;
@@ -195,6 +198,8 @@ class Nsmb2NsmbudOverlay {
     // Exact StockIcon_00 lower-screen touch centers (player-driven D-Pad Up hold).
     static constexpr uint16_t kReserve1PTouchX = 248U;
     static constexpr uint16_t kReserve1PTouchY = 147U;
+    static constexpr uint16_t kReserveCoinRushTouchX = 250U;
+    static constexpr uint16_t kReserveCoinRushTouchY = 167U;
     static constexpr uint16_t kReserve2PTouchX = 276U;
     static constexpr uint16_t kReserve2PTouchY = 146U;
 
@@ -254,6 +259,23 @@ class Nsmb2NsmbudOverlay {
         const float diam = (is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper) * scale;
         const float cx = (is2P && playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
         const float cy = logicalY * scale;
+        return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
+    }
+
+    // 2P Co-op Bubble HUD medallion directly above each player's bottom-corner
+    // Reserve Item medallion (cy = 180.5u, diam = 19.0u -> y = [171..190],
+    // leaving a clean 9.0u vertical gap above Reserve y = [199..226] and zero
+    // overlap with the auto-hide P-Meter at y = [206.75..218.25]).
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeBubbleBadgeRect(
+        float canvasWidth, float canvasHeight, uint8_t playerIndex = 0U) noexcept {
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return {};
+        }
+        const float scale = canvasHeight / 240.0F;
+        const float marginX = kReserve2PCornerMarginX * scale;
+        const float diam = kBubble2PDiameterUpper * scale;
+        const float cx = (playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
+        const float cy = kBubble2PTargetY * scale;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
 
@@ -476,49 +498,60 @@ class Nsmb2NsmbudOverlay {
                !snap.CommonWindowWaitSpinner;
     }
 
-    // Clean header & footer info bands framing the Course Pause card without
-    // overlapping the lifted PAUSE banner (y ~ 84..172 px at 720p) or the Pause
-    // card (y ~ 240..600 px at 720p), displaying the skipped bottom-screen info
-    // (World-Stage name, 3 Star/Moon Coins, Best Coin Record, live Course Progress
-    // Bar, and compact Switch controls hint).
+    // Borderless NSMBU-Deluxe course info footer cleanly below the compact
+    // Course Pause card (ZERO overlap with the lifted PAUSE banner y=120..237
+    // or the yellow Pause card y=268..494 [2-btn] / y=240..544 [3-btn], and
+    // ZERO dark container box!).
+    //   - HeaderBand:    Row 1 floating metadata strip (Course Name, 3 Star/Moon
+    //                    Coins, Best Coin Record, and Reserve Item medallion(s))
+    //   - ProgressTrack: Row 2 original 3DS course progress bar (Start ->
+    //                    Midpoint Flag -> Mario/Luigi heads -> Goal/Bowser)
+    //   - FooterBand:    Clean bounding band covering Row 2 when shown.
     [[nodiscard]] static constexpr Nsmb2CoursePauseInfoLayout ComputeCoursePauseInfoLayout(
-        float canvasWidth, float canvasHeight, bool showProgress) noexcept {
+        float canvasWidth, float canvasHeight, bool showProgress,
+        uint8_t buttonCount = 2U) noexcept {
         Nsmb2CoursePauseInfoLayout out{};
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return out;
         }
-        const auto pause = ComputePauseMenuLayout(canvasWidth, canvasHeight);
+        const uint8_t effectiveBtns = (buttonCount == 3U) ? 3U : 2U;
+        const auto pause = ComputeCoursePauseLayout(canvasWidth, canvasHeight, effectiveBtns);
         const auto& card = pause.PauseCardRect;
         if (!card.Valid()) {
             return out;
         }
         const float s = canvasHeight / 720.0F;
+        const bool isThreeBtn = (effectiveBtns == 3U);
         out.ShowProgress = showProgress;
 
-        // Top info pill: sits cleanly between lifted PAUSE banner (~172 px) and card.Y (~240 px).
-        const float headerH = 44.0F * s;
-        const float headerW = std::min(canvasWidth - 48.0F * s, std::max(card.W, 560.0F * s));
-        const float headerGap = 10.0F * s;
-        const float headerY = std::max(176.0F * s, card.Y - headerGap - headerH);
-        out.HeaderBand = {(canvasWidth - headerW) * 0.5F, headerY, headerW, headerH};
+        // Row 1 (Meta strip): cleanly beneath the yellow Pause card.
+        const float metaH = (isThreeBtn ? 42.0F : 46.0F) * s;
+        const float metaGap = (isThreeBtn ? 18.0F : 26.0F) * s;
+        const float metaW = std::min(canvasWidth - 64.0F * s, 680.0F * s);
+        const float metaY = card.Y + card.H + metaGap;
+        out.HeaderBand = {(canvasWidth - metaW) * 0.5F, metaY, metaW, metaH};
 
-        // Bottom info pill: sits cleanly below card bottom (~600 px) with safe bottom margin.
-        const float footerGap = 12.0F * s;
-        const float footerH = showProgress ? (78.0F * s) : (40.0F * s);
-        const float footerW = std::min(canvasWidth - 48.0F * s, std::max(card.W + 64.0F * s, 600.0F * s));
-        const float maxFooterY = canvasHeight - footerH - 16.0F * s;
-        const float footerY = std::min(card.Y + card.H + footerGap, maxFooterY);
-        out.FooterBand = {(canvasWidth - footerW) * 0.5F, footerY, footerW, footerH};
-
+        // Row 2 (Course Progress Bar): cleanly beneath Row 1 with room for
+        // original 3DS Mario/Luigi head & Checkpoint Flag sprites above track.
         if (showProgress) {
-            const float trackPadX = 48.0F * s;
+            const float trackW = std::min(canvasWidth - 140.0F * s, 560.0F * s);
             const float trackH = 8.0F * s;
-            const float trackY = footerY + 23.0F * s - trackH * 0.5F;
+            const float trackOffsetFromMetaBottom = (isThreeBtn ? 48.0F : 56.0F) * s;
+            const float maxTrackCy = canvasHeight - 36.0F * s;
+            const float trackCy = std::min(metaY + metaH + trackOffsetFromMetaBottom, maxTrackCy);
             out.ProgressTrack = {
-                out.FooterBand.X + trackPadX,
-                trackY,
-                std::max(40.0F * s, footerW - 2.0F * trackPadX),
+                (canvasWidth - trackW) * 0.5F,
+                trackCy - trackH * 0.5F,
+                trackW,
                 trackH,
+            };
+            const float footerTop = trackCy - 36.0F * s;
+            const float footerH = 56.0F * s;
+            out.FooterBand = {
+                out.ProgressTrack.X - 24.0F * s,
+                footerTop,
+                out.ProgressTrack.W + 48.0F * s,
+                footerH,
             };
         }
         return out;
@@ -562,6 +595,243 @@ class Nsmb2NsmbudOverlay {
         const float availY = (canvasHeight - cardH - 2.0F * vMargin) > 0.0F
             ? (canvasHeight - cardH - 2.0F * vMargin) : 0.0F;
         return {(canvasWidth - cardW) * 0.5F, vMargin + availY * 0.89F, cardW, cardH};
+    }
+
+    [[nodiscard]] static constexpr bool IsCoinRushScene(Nsmb2SceneId scene) noexcept {
+        return scene == Nsmb2SceneId::CoinRushMenu ||
+               scene == Nsmb2SceneId::CoinRushMiiSelect ||
+               scene == Nsmb2SceneId::CoinRushResult ||
+               scene == Nsmb2SceneId::PackSelect ||
+               scene == Nsmb2SceneId::Shop;
+    }
+
+    // Exact transparent PICA LowerMenuLift placements for Coin Rush sub-screens
+    // (dropping full-screen 320x240 CoinRushBg_00 while floating original 3DS
+    // alpha-blended buttons alongside the repositioned .bclyt top-screen cards).
+    [[nodiscard]] static constexpr std::array<StarboardCtr::TitleOverlayLowerLiftSpec,
+                                              StarboardCtr::TitleOverlayInputResult::kMaxLowerMenuLifts>
+    ComputeCoinRushLowerLifts(Nsmb2SceneId scene) noexcept {
+        std::array<StarboardCtr::TitleOverlayLowerLiftSpec,
+                   StarboardCtr::TitleOverlayInputResult::kMaxLowerMenuLifts>
+            lifts{};
+        if (scene == Nsmb2SceneId::CoinRushMenu) {
+            auto& main = lifts[0];
+            main.Active = true;
+            main.SrcLeft = 0.0F;
+            main.SrcTop = 0.0F;
+            main.SrcRight = 320.0F;
+            main.SrcBottom = 240.0F;
+            main.MaxDrawWidth = 316.0F;
+            main.MaxDrawHeight = 230.0F;
+            main.AnchorX = 160.0F;
+            main.AnchorY = 120.0F;
+            main.TargetX = 306.0F;
+            main.TargetY = 128.0F;
+            main.Scale = 0.59F;
+            main.WideSide = 0.0F;
+            main.ClipToSourceRegion = true;
+            main.ClipLeft = 0.0F;
+            main.ClipTop = 0.0F;
+            main.ClipRight = 320.0F;
+            main.ClipBottom = 240.0F;
+        } else if (scene == Nsmb2SceneId::PackSelect) {
+            // Lift 0: Action buttons ("Challenge as Mario" / "Challenge as White
+            // Raccoon Mario") + L/R touch arrows cleanly below selected pack card.
+            auto& pills = lifts[0];
+            pills.Active = true;
+            pills.SrcLeft = 0.0F;
+            pills.SrcTop = 38.0F;
+            pills.SrcRight = 320.0F;
+            pills.SrcBottom = 188.0F;
+            pills.MaxDrawWidth = 316.0F;
+            pills.MaxDrawHeight = 230.0F;
+            pills.AnchorX = 160.0F;
+            pills.AnchorY = 113.0F;
+            pills.TargetX = 200.0F;
+            pills.TargetY = 173.8F;
+            pills.Scale = 0.44F;
+            pills.WideSide = 0.0F;
+            pills.ClipToSourceRegion = true;
+            pills.ClipLeft = 0.0F;
+            pills.ClipTop = 38.0F;
+            pills.ClipRight = 320.0F;
+            pills.ClipBottom = 188.0F;
+
+            // Lift 1: Bottom-left Back button tucked cleanly left of the pills
+            // and above PackSelectTop_00's [L] button (Y=208..240).
+            auto& back = lifts[1];
+            back.Active = true;
+            back.SrcLeft = 0.0F;
+            back.SrcTop = 204.0F;
+            back.SrcRight = 86.0F;
+            back.SrcBottom = 240.0F;
+            back.MaxDrawWidth = 92.0F;
+            back.MaxDrawHeight = 70.0F;
+            back.AnchorX = 43.0F;
+            back.AnchorY = 222.0F;
+            back.TargetX = 36.0F;
+            back.TargetY = 194.0F;
+            back.Scale = 0.50F;
+            back.WideSide = 0.0F;
+            back.ClipToSourceRegion = true;
+            back.ClipLeft = 0.0F;
+            back.ClipTop = 204.0F;
+            back.ClipRight = 86.0F;
+            back.ClipBottom = 240.0F;
+        } else if (scene == Nsmb2SceneId::CoinRushMiiSelect) {
+            // Clips at Y<=240 to exclude offscreen N_MyDataBtn_00 (Y=286..360)!
+            auto& list = lifts[0];
+            list.Active = true;
+            list.SrcLeft = 0.0F;
+            list.SrcTop = 0.0F;
+            list.SrcRight = 320.0F;
+            list.SrcBottom = 240.0F;
+            list.MaxDrawWidth = 316.0F;
+            list.MaxDrawHeight = 230.0F;
+            list.AnchorX = 160.0F;
+            list.AnchorY = 120.0F;
+            list.TargetX = 308.0F;
+            list.TargetY = 130.0F;
+            list.Scale = 0.60F;
+            list.WideSide = 0.0F;
+            list.ClipToSourceRegion = true;
+            list.ClipLeft = 0.0F;
+            list.ClipTop = 0.0F;
+            list.ClipRight = 320.0F;
+            list.ClipBottom = 240.0F;
+        } else if (scene == Nsmb2SceneId::Shop) {
+            // Sized at 0.45F centered in x=[128..272] (clearing ShopTop L/R bar
+            // at x<=62 and x>=338) and y=[125..233] (clearing patched N_Scroll_00
+            // bottom y=121.04 and screen bottom y=240).
+            auto& shop = lifts[0];
+            shop.Active = true;
+            shop.SrcLeft = 0.0F;
+            shop.SrcTop = 0.0F;
+            shop.SrcRight = 320.0F;
+            shop.SrcBottom = 240.0F;
+            shop.MaxDrawWidth = 316.0F;
+            shop.MaxDrawHeight = 230.0F;
+            shop.AnchorX = 160.0F;
+            shop.AnchorY = 120.0F;
+            shop.TargetX = 200.0F;
+            shop.TargetY = 179.0F;
+            shop.Scale = 0.45F;
+            shop.WideSide = 0.0F;
+            shop.ClipToSourceRegion = true;
+            shop.ClipLeft = 0.0F;
+            shop.ClipTop = 0.0F;
+            shop.ClipRight = 320.0F;
+            shop.ClipBottom = 240.0F;
+        }
+        return lifts;
+    }
+
+    // Coin Rush in-course lower HUD lift (PlaySceneInfoMeterCoin1P_00 &
+    // PlaySceneInfoMeterCoinStreetPass_00 lack T_ScoreNumber_00 & P_MarioA):
+    // lifts "Course 1/2/3" (T_World_00/T_WorldS_00) cleanly into Top-Left Row 1
+    // AND latches LowerHudPresent so Coins & Timer never get suppressed!
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeCoinRushCourseHudLift() noexcept {
+        StarboardCtr::TitleOverlayLowerLiftSpec lift{};
+        lift.Active = true;
+        lift.SrcLeft = 8.0F;
+        lift.SrcTop = 2.0F;
+        lift.SrcRight = 260.0F;
+        lift.SrcBottom = 40.0F;
+        lift.MinDrawWidth = 30.0F;
+        lift.MinDrawHeight = 14.0F;
+        lift.MaxDrawWidth = 252.0F;
+        lift.MaxDrawHeight = 38.0F;
+        lift.AnchorX = 13.0F;
+        lift.AnchorY = 5.0F;
+        lift.TargetX = 10.0F;
+        lift.TargetY = 6.5F;
+        lift.Scale = 0.68F;
+        lift.WideSide = -1.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequiredTextureWidth = 256U;
+        lift.RequiredTextureHeight = 512U;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = true;
+        lift.CountsForHudPresence = true;
+        return lift;
+    }
+
+    // Coin Rush StreetPass / rival target record lift
+    // (PlaySceneInfoMeterCoinStreetPass_00: P_ScoreBase_00 [14..174, 161..225],
+    // P_ScoreBaseS_00 [12.4..175.6, 186.1..231.9], T_RecordText_00, and
+    // T_Coin4Suuji_00). Uses strict containment (ClipToSourceRegion=false) with
+    // SrcTop=159.0F so PlaySceneInfoMeterCoin1P_00's StarCoin sprites (top
+    // 140..145) and StockIcon (x>=198) NEVER match in standard 1P Coin Rush,
+    // while lifting the full rival target card cleanly below Top-Right Timer.
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeCoinRushTargetRecordLift() noexcept {
+        StarboardCtr::TitleOverlayLowerLiftSpec lift{};
+        lift.Active = true;
+        lift.SrcLeft = 10.0F;
+        lift.SrcTop = 159.0F;
+        lift.SrcRight = 178.0F;
+        lift.SrcBottom = 234.0F;
+        lift.MinDrawWidth = 16.0F;
+        lift.MinDrawHeight = 14.0F;
+        lift.MaxDrawWidth = 170.0F;
+        lift.MaxDrawHeight = 74.0F;
+        lift.AnchorX = 174.0F;
+        lift.AnchorY = 161.0F;
+        lift.TargetX = 390.0F;
+        lift.TargetY = 25.0F;
+        lift.Scale = 0.55F;
+        lift.WideSide = 1.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = true;
+        lift.CountsForHudPresence = false;
+        return lift;
+    }
+
+    // Inverts a normalized host touch/pointer point (PointerX, PointerY in [0..1])
+    // through active LowerMenuLifts into exact 320x240 guest lower-screen touch
+    // pixels (pure player-driven pass-through, zero timed input synthesis).
+    [[nodiscard]] static constexpr bool TryMapLowerLiftTouch(
+        const std::array<StarboardCtr::TitleOverlayLowerLiftSpec,
+                         StarboardCtr::TitleOverlayInputResult::kMaxLowerMenuLifts>& lifts,
+        float pointerX, float pointerY, float canvasWidth, float canvasHeight,
+        uint16_t& outTouchX, uint16_t& outTouchY) noexcept {
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
+            return false;
+        }
+        const float pxPerUpper = canvasHeight / 240.0F;
+        if (pxPerUpper <= 0.0F) {
+            return false;
+        }
+        const float px = pointerX * canvasWidth;
+        const float py = pointerY * canvasHeight;
+        const float upperCanvasW = canvasWidth / pxPerUpper;
+        const float extraHalf = (upperCanvasW > 400.0F) ? ((upperCanvasW - 400.0F) * 0.5F) : 0.0F;
+        const float uxBase = 200.0F + (px - canvasWidth * 0.5F) / pxPerUpper;
+        const float uy = py / pxPerUpper;
+        for (const auto& lift : lifts) {
+            if (!lift.Valid()) {
+                continue;
+            }
+            const float ux = uxBase - lift.WideSide * extraHalf;
+            const float lx = lift.AnchorX + (ux - lift.TargetX) / lift.Scale;
+            const float ly = lift.AnchorY + (uy - lift.TargetY) / lift.Scale;
+            const float clipL = lift.HasClipRect() ? lift.ClipLeft : lift.SrcLeft;
+            const float clipT = lift.HasClipRect() ? lift.ClipTop : lift.SrcTop;
+            const float clipR = lift.HasClipRect() ? lift.ClipRight : lift.SrcRight;
+            const float clipB = lift.HasClipRect() ? lift.ClipBottom : lift.SrcBottom;
+            if (lx >= clipL && lx <= clipR && ly >= clipT && ly <= clipB) {
+                const float clampedX = lx < 0.0F ? 0.0F : (lx > 319.0F ? 319.0F : lx);
+                const float clampedY = ly < 0.0F ? 0.0F : (ly > 239.0F ? 239.0F : ly);
+                outTouchX = static_cast<uint16_t>(clampedX + 0.5F);
+                outTouchY = static_cast<uint16_t>(clampedY + 0.5F);
+                return true;
+            }
+        }
+        return false;
     }
 
     // Determines active overlay mode strictly from live guest snapshot + probes.
@@ -642,6 +912,34 @@ class Nsmb2NsmbudOverlay {
                                                   : Nsmb2OverlayMode::None;
                 }
                 return Nsmb2OverlayMode::None;
+            }
+
+            // Coin Rush & Pack Select & StreetPass Records & Shop & Results:
+            //   - Wipes/fades -> CutsceneClean (SuppressAutoModal = true -> kills
+            //     double-faded dark-rim box & Rule 2 -> Rule 5 empty yellow box!).
+            //   - CommonWindowA dialogs ("Please wait...", "~Coin Rush~",
+            //     "Activate StreetPass?", Save prompts) -> CoursePauseHideHud
+            //     (clean rounded yellow modal + steady dim scrim, zero jump to Rule 5).
+            //   - CoinRushResult without CommonWindowA -> None (AutoModal Rule 0
+            //     hides the 1-draw bare CoinRushResultBG_00 / failure pattern while
+            //     AutoModal Rule 2 pops the 52-pane SaveConfirmWindow_00 "Save this
+            //     record? Yes/No" dialog cleanly!).
+            //   - Interactive Coin Rush menus -> CoinRushMenu (SuppressAutoModal = true,
+            //     transparent PICA LowerMenuLifts drop 320x240 CoinRushBg_00 and
+            //     float real 3DS buttons beside the repositioned .bclyt cards!).
+            if (IsCoinRushScene(snap.Scene)) {
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    snap.TopWipeClosed || snap.BottomWipeClosed ||
+                    input.UpperFadeAlpha >= 0.05F) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
+                if (IsPanelVisible(snap.CommonWindowState)) {
+                    return Nsmb2OverlayMode::CoursePauseHideHud;
+                }
+                if (snap.Scene == Nsmb2SceneId::CoinRushResult) {
+                    return Nsmb2OverlayMode::None;
+                }
+                return Nsmb2OverlayMode::CoinRushMenu;
             }
 
             // World Map:
@@ -833,6 +1131,12 @@ class Nsmb2NsmbudOverlay {
         // 2 PlaySceneTop.arc .bclim P-Meter textures (TailMeterTriangle, TailMeterP)
         std::optional<StarboardCtr::TitleOverlayPixels> PMeterTriangle;
         std::optional<StarboardCtr::TitleOverlayPixels> PMeterP;
+        // Original 3DS Course Pause bottom-screen sprites (PlaySceneRadar, Mario/Luigi icons, Flag, Coin)
+        std::optional<StarboardCtr::TitleOverlayPixels> RadarMario;
+        std::optional<StarboardCtr::TitleOverlayPixels> RadarLuigi;
+        std::optional<StarboardCtr::TitleOverlayPixels> RadarFlag;
+        std::optional<StarboardCtr::TitleOverlayPixels> RadarBowser;
+        std::optional<StarboardCtr::TitleOverlayPixels> CoinIcon;
     };
 
     enum class PreloadState : uint8_t {
@@ -868,6 +1172,9 @@ class Nsmb2NsmbudOverlay {
                               std::string_view lang, float cursorPulse) const noexcept;
     void DrawPauseModalScrim(StarboardCtr::TitleOverlayCanvas& canvas,
                              float scrimAlpha) const noexcept;
+    void DrawCoursePauseInfoStrip(StarboardCtr::TitleOverlayCanvas& canvas,
+                                  uint8_t btnCount, float animAlpha, float s,
+                                  std::string_view lang) const noexcept;
     void DrawNativeCoursePause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
@@ -986,6 +1293,11 @@ class Nsmb2NsmbudOverlay {
     std::array<uint32_t, kReserveIconCount> mTexReserveIcons{};
     uint32_t mTexPMeterTriangle = 0U;
     uint32_t mTexPMeterP = 0U;
+    uint32_t mTexRadarMario = 0U;
+    uint32_t mTexRadarLuigi = 0U;
+    uint32_t mTexRadarFlag = 0U;
+    uint32_t mTexRadarBowser = 0U;
+    uint32_t mTexCoinIcon = 0U;
 
     std::string_view mLangOverride{};
 };

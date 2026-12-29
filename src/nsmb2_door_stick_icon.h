@@ -14,15 +14,16 @@
 // shape & MTOB fragment commands dynamically at boot (zero hardcoded file
 // offsets, zero copyrighted bytes in git, works across all 10 worldwide ROMs):
 //   1. Rewrites ONLY the 44 isolated D-Pad "+" triangles into a high-contrast
-//      3D beveled circular Switch Left Stick "(L)" cap with a bold white "L"
+//      3D beveled circular medallion with a bold centered pure-white Up-Arrow
 //      glyph (40 triangles / 45 vertices + 4 degenerate trailing triangles,
 //      vertex alpha = 0).
 //   2. Patches each door MTOB's unused TEV Stage 5 (0x804F00F8) to PICA200
 //      RGB = Interpolate(Previous, PrimaryColor, PrimaryColor.a), A = Const(1.0).
 //      Every vanilla door vertex (alpha = 255) renders bit-exact vanilla wood,
-//      lighting, "^" arrow, and HD texture pack art, while the "(L)" cap
-//      (alpha = 0) renders crisp true-color Switch charcoal, bright white bevel
-//      rim, and unmistakable bold pure-white "L" with zero grayish-green tint.
+//      lighting, "^" arrow, and HD texture pack art, while the Up-Arrow
+//      medallion (alpha = 0) renders crisp true-color Switch charcoal, bright
+//      white bevel rim, and an unmistakable bold pure-white Up-Arrow with zero
+//      grayish-green tint.
 
 #include "starboard_title_hooks.h"
 
@@ -170,7 +171,7 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
 // Dynamically locates every CGFX MTOB fragment shader block whose TEV Stage 5
 // (0x804F00F8) is an unused pass-through and patches it to blend between
 // Previous (vanilla textured/lit door when v.A == 255) and true-color
-// PrimaryColor.rgb (crisp Switch "(L)" stick cap when v.A == 0).
+// PrimaryColor.rgb (crisp Up-Arrow medallion when v.A == 0).
 [[nodiscard]] inline uint32_t PatchDoorMtobTevStage5(std::span<uint8_t> bcres) noexcept {
     if (bcres.size() < 0x300U) {
         return 0U;
@@ -210,8 +211,9 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
 
 // Dynamically locates the isolated 44-triangle 3D D-Pad "+" cross inside a
 // CGFX door .bcres buffer and rewrites it in-place into a clean 3D beveled
-// Switch Left Stick "(L)" cap (40 triangles / 45 vertices + 4 degenerate
-// trailing triangles), preserving exact buffer size and leaving the "^" arrow
+// circular medallion with a bold centered pure-white Up-Arrow (40 triangles /
+// 45 vertices + 4 degenerate trailing triangles), preserving exact buffer size,
+// remaining bit-exact idempotent on repeated calls, and leaving the "^" arrow
 // and door geometry untouched.
 [[nodiscard]] inline Nsmb2DoorIconRewriteResult RewriteNsmb2DoorBcresStickIcon(
     std::span<uint8_t> bcres) noexcept {
@@ -326,6 +328,7 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                     std::vector<uint32_t> dpadTris;
                     std::vector<uint8_t> usedByDpad(vertCount, 0U);
                     std::vector<uint8_t> usedByOther(vertCount, 0U);
+                    uint32_t degenerateDpadTris = 0U;
                     bool indicesValid = true;
 
                     for (uint32_t t = 0U; t < triCount; ++t) {
@@ -354,6 +357,9 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                         if (minU >= -0.25F && maxU <= 0.25F && minV > 0.70F &&
                             minZ >= 1.70F && maxZ <= 5.40F && maxY <= 36.15F) {
                             dpadTris.push_back(t);
+                            if (i0 == i1 || i1 == i2 || i0 == i2) {
+                                ++degenerateDpadTris;
+                            }
                             usedByDpad[i0] = 1U;
                             usedByDpad[i1] = 1U;
                             usedByDpad[i2] = 1U;
@@ -363,7 +369,11 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                             usedByOther[i2] = 1U;
                         }
                     }
-                    if (!indicesValid || dpadTris.size() != kExpectedDpadTriCount) {
+                    // Reject already-rewritten buffers (which carry 4 trailing degenerate
+                    // triangle slots, whereas vanilla D-Pad meshes have 0 degenerate tris)
+                    // so repeated calls stay 100% bit-exact idempotent.
+                    if (!indicesValid || dpadTris.size() != kExpectedDpadTriCount ||
+                        degenerateDpadTris != 0U) {
                         continue;
                     }
 
@@ -404,7 +414,7 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                     }
 
                     // Build 45 vertices & 40 CCW front-facing triangles for a crisp 3D
-                    // high-contrast Switch Left Stick "(L)" cap (vertex alpha = 0 so
+                    // high-contrast circular Up-Arrow medallion (vertex alpha = 0 so
                     // patched TEV Stage 5 renders pure true-color PrimaryColor.rgb with
                     // zero grayish-green texture tint while vanilla door vertices keep
                     // alpha = 255 and render 100% bit-exact textured/lit door wood):
@@ -412,11 +422,12 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                     //   - [12..23] Inner bevel ring crest       (12-gon, pure bright white)
                     //   - [24..35] Recessed charcoal cap rim    (12-gon, deep Switch charcoal)
                     //   - [36]     Recessed charcoal cap center (1 vert, subtle dome slate)
-                    //   - [37..44] Bold raised pure-white "L"   (2 quads = 8 verts, 4 tris)
+                    //   - [37..44] Bold raised pure-white Up-Arrow (shaft quad + 2-tri
+                    //              symmetric arrowhead = 8 verts, 4 tris)
                     // Triangles:
                     //   - 24 tris: outer beveled ring strip (12 quads)
                     //   - 12 tris: recessed inner charcoal cap fan (12 tris)
-                    //   -  4 tris: raised bold pure-white "L" stem + foot
+                    //   -  4 tris: raised bold pure-white Up-Arrow (2 shaft + 2 head)
                     //   Total = 40 tris / 45 verts; remaining 4 slots -> degenerate (p0, p0, p0).
                     constexpr uint32_t kSegs = 12U;
                     constexpr float kNeutralU = -0.1583F;
@@ -472,28 +483,33 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                         48U, 54U, 68U, iconAlpha,
                     };
 
-                    // Bold, high-contrast pure-white "L" glyph (CCW front winding).
-                    const float lx0 = cx - radius * 0.30F;
-                    const float lx1 = cx - radius * 0.04F;
-                    const float lx2 = cx + radius * 0.36F;
-                    const float lyTop = cy + radius * 0.46F;
-                    const float lyFootTop = cy - radius * 0.20F;
-                    const float lyBot = cy - radius * 0.46F;
+                    // Bold, high-contrast centered pure-white Up-Arrow glyph (CCW front
+                    // winding, strictly symmetric around cx and comfortably inside rInner):
+                    //   - Shaft quad [37..40]: slightly overlaps arrowhead base (yShaftTop >
+                    //     yHeadBase) so zero subpixel crack ever forms between shaft and head.
+                    //   - Arrowhead [41..44]: symmetric left + right triangles meeting at
+                    //     centerline (cx, yHeadBase) -> (cx, yTip).
+                    const float shaftHalfW = radius * 0.17F;
+                    const float headHalfW = radius * 0.42F;
+                    const float yBot = cy - radius * 0.44F;
+                    const float yHeadBase = cy + radius * 0.02F;
+                    const float yShaftTop = cy + radius * 0.05F;
+                    const float yTip = cy + radius * 0.48F;
 
                     const auto makeGlyphVert = [&](float x, float y) noexcept -> Vertex36 {
                         return {x, y, zGlyph, 0.0F, 0.0F, 1.0F, kNeutralU, kNeutralV,
                                 255U, 255U, 255U, iconAlpha};
                     };
-                    // Vertical bar: [lx0..lx1, lyBot..lyTop]
-                    newVerts[37U] = makeGlyphVert(lx0, lyBot);
-                    newVerts[38U] = makeGlyphVert(lx1, lyBot);
-                    newVerts[39U] = makeGlyphVert(lx1, lyTop);
-                    newVerts[40U] = makeGlyphVert(lx0, lyTop);
-                    // Horizontal foot: [lx0..lx2, lyBot..lyFootTop]
-                    newVerts[41U] = makeGlyphVert(lx0, lyBot);
-                    newVerts[42U] = makeGlyphVert(lx2, lyBot);
-                    newVerts[43U] = makeGlyphVert(lx2, lyFootTop);
-                    newVerts[44U] = makeGlyphVert(lx0, lyFootTop);
+                    // Shaft quad: [cx-shaftHalfW .. cx+shaftHalfW, yBot .. yShaftTop]
+                    newVerts[37U] = makeGlyphVert(cx - shaftHalfW, yBot);
+                    newVerts[38U] = makeGlyphVert(cx + shaftHalfW, yBot);
+                    newVerts[39U] = makeGlyphVert(cx + shaftHalfW, yShaftTop);
+                    newVerts[40U] = makeGlyphVert(cx - shaftHalfW, yShaftTop);
+                    // Symmetric arrowhead: left wing, center base, right wing, apex tip
+                    newVerts[41U] = makeGlyphVert(cx - headHalfW, yHeadBase);
+                    newVerts[42U] = makeGlyphVert(cx, yHeadBase);
+                    newVerts[43U] = makeGlyphVert(cx + headHalfW, yHeadBase);
+                    newVerts[44U] = makeGlyphVert(cx, yTip);
 
                     // Write all 45 new vertices into the first 45 isolated vertex slots;
                     // park any surplus unused D-Pad vertices cleanly at center.
@@ -522,11 +538,11 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
                         const uint32_t kn = (k + 1U) % kSegs;
                         newTris[ti++] = {cIdx, pool[2U * kSegs + k], pool[2U * kSegs + kn]};
                     }
-                    // 3. 4 raised bright "L" glyph triangles (CCW)
+                    // 3. 4 raised bright Up-Arrow glyph triangles (CCW: 2 shaft + 2 head)
                     newTris[ti++] = {pool[37U], pool[38U], pool[39U]};
                     newTris[ti++] = {pool[37U], pool[39U], pool[40U]};
-                    newTris[ti++] = {pool[41U], pool[42U], pool[43U]};
-                    newTris[ti++] = {pool[41U], pool[43U], pool[44U]};
+                    newTris[ti++] = {pool[41U], pool[42U], pool[44U]};
+                    newTris[ti++] = {pool[42U], pool[43U], pool[44U]};
 
                     // Overwrite the exact 44 original D-Pad triangle slots in-place
                     // (40 active + 4 degenerate trailing slots).
@@ -561,9 +577,9 @@ inline constexpr uint32_t kPicaTevStage5TrueColorOperations = 0x00000004U;
 }
 
 // Reads /Model/Map_obj/obj_door.bcres and /Model/Map_obj/obj_door_kinopio.bcres
-// from the mounted RomFS, applies the procedural 3D "(L)" stick icon rewrite
+// from the mounted RomFS, applies the procedural 3D Up-Arrow medallion rewrite
 // in-place, and inserts or replaces them inside `outFiles` so both doors render
-// the "(L)" icon from frame 1 (zero copyrighted bytes in git).
+// the Up-Arrow medallion from frame 1 (zero copyrighted bytes in git).
 inline uint32_t ApplyNsmb2DoorStickIconOverrides(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {

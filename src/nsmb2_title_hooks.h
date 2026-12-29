@@ -329,7 +329,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 48.0F;
         r.SuppressDuringWideOverlay = false;
-        r.ExcludeUpperProbeMask = (1U << 0U);
+        r.ExcludeUpperProbeMask = (1U << 0U) | (1U << 3U);
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
     }
@@ -449,6 +449,24 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         timerProbe.MinDrawHeight = 14.0F;
         timerProbe.MaxDrawHeight = 34.0F;
         p.AddUpperDrawProbe(timerProbe);
+    }
+    // UpperDrawProbe 3: PackSelectTop_00 / ShopTop_00 bottom-left [L] button
+    // (P_LInfo_00 / P_LInfoBase_00: [-2..62, 208..240], 64x32, tex 64x32).
+    // Unique to PackSelect & Shop; excludes Region 6 (TotalCoin_00) so bottom-right
+    // [R] (P_RInfo_00 [338..402, 208..240]) stays crisp 1.0x matching [L]!
+    {
+        CtrTitleProfile::UpperDrawProbe lrBarProbe{};
+        lrBarProbe.SrcLeft = -6.0F;
+        lrBarProbe.SrcTop = 204.0F;
+        lrBarProbe.SrcRight = 66.0F;
+        lrBarProbe.SrcBottom = 244.0F;
+        lrBarProbe.MinDrawWidth = 56.0F;
+        lrBarProbe.MaxDrawWidth = 68.0F;
+        lrBarProbe.MinDrawHeight = 26.0F;
+        lrBarProbe.MaxDrawHeight = 36.0F;
+        lrBarProbe.RequiredTextureWidth = 64U;
+        lrBarProbe.RequiredTextureHeight = 32U;
+        p.AddUpperDrawProbe(lrBarProbe);
     }
     // Region 10: Suppress stranded Course Coins whenever LowerHudPresent == false
     // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,

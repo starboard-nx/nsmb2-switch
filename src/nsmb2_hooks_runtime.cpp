@@ -1,6 +1,7 @@
 #include "nsmb2_hooks_entry.h"
 
 #include "nsmb2_boot_romfs.h"
+#include "nsmb2_coin_rush_layout.h"
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_door_stick_icon.h"
 #include "nsmb2_dynamic_atlas_subtiles.h"
@@ -1216,6 +1217,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
         reader, outFiles, QueryNsmb2SyncBootPreloadBudgetBytes());
     const uint32_t doorIconsApplied = ApplyNsmb2DoorStickIconOverrides(reader, outFiles);
     const uint32_t fileSelectPanesPatched = ApplyNsmb2FileSelectLayoutOverrides(reader, outFiles);
+    const uint32_t coinRushPanesPatched = ApplyNsmb2CoinRushLayoutOverrides(reader, outFiles);
 #if defined(__SWITCH__)
     const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
         reader, &ComputeNsmb2SwitchCtpkLegacyHash, nullptr, outFiles);
@@ -1229,7 +1231,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
     std::fprintf(
         stderr,
         "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) sync_budget=%llu (%.0f MiB) "
-        "skipped_budget=%zu failed=%zu door_icons=%u fs_lives=%u\n",
+        "skipped_budget=%zu failed=%zu door_icons=%u fs_lives=%u cr_panes=%u\n",
         preloadStats.FilesLoaded,
         static_cast<unsigned long long>(preloadStats.BytesLoaded),
         static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
@@ -1238,7 +1240,8 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
         preloadStats.FilesSkippedBudget,
         preloadStats.FilesFailedRead,
         doorIconsApplied,
-        fileSelectPanesPatched);
+        fileSelectPanesPatched,
+        coinRushPanesPatched);
     std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
 }
 

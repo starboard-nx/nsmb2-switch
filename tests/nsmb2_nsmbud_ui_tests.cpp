@@ -356,10 +356,11 @@ void TestProfileInvariants() {
                 p.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 p.UpperHudRegions[12].SrcBottom >= 292.0F,
             "Native PlayScenePMeterTop_00 (Regions 2 & 12) must suppress slide-in past y=292 with zero duplicates");
-    Require(p.UpperDrawProbeCount == 3U &&
+    Require(p.UpperDrawProbeCount == 4U &&
                 !score1p.AnchorToMeasuredLeft && !score2p.AnchorToMeasuredLeft &&
-                score1p.MinDrawWidth >= 80.0F && score2p.MinDrawWidth >= 80.0F,
-            "1P & 2P Score must be right-aligned below Timer and immune to World Map labels");
+                score1p.MinDrawWidth >= 80.0F && score2p.MinDrawWidth >= 80.0F &&
+                p.UpperHudRegions[6].ExcludeUpperProbeMask == ((1U << 0U) | (1U << 3U)),
+            "1P & 2P Score must be right-aligned below Timer, Probe 3 excludes PackSelect/Shop [R] from Region 6");
 
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
@@ -1239,9 +1240,8 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseCardCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseCardCanvas, 5.1);
-        Require(pauseCardCanvas.Regions.empty() && !pauseCardCanvas.Texts.empty() &&
-                    pauseCardCanvas.Circles == 0,
-                "Active native Course Pause Menu2 renders compact buttons + dim scrim with ZERO ScreenRegion or info bands");
+        Require(pauseCardCanvas.Regions.empty() && !pauseCardCanvas.Texts.empty(),
+                "Active native Course Pause Menu2 renders compact buttons + dim scrim with ZERO ScreenRegion bleed");
 
         // Confirm sub-dialog (LayoutType 3 = Msg2Btn) uses native yellow fade + dim scrim
         // while alpha < 0.96 (zero white PlaySceneInfoMeter bleed!) and 4-rect outside-inner
@@ -1427,8 +1427,8 @@ void TestOverlayModesAndRendering() {
             if (txt == "L") sawL = true;
             if (txt == "P") sawP = true;
         }
-        Require(!sawBubblePrompt && sawM && sawL && sawP && canvas2P.Triangles >= 6,
-                "2P Co-op CourseHud must draw Mario M + Luigi L corner badges and borderless active P2 P-Meter");
+        Require(sawBubblePrompt && sawM && sawL && sawP && canvas2P.Triangles >= 6,
+                "2P Co-op CourseHud must draw Mario M + Luigi L corner badges, compact L+R Bubble medallion, and borderless active P2 P-Meter");
 
         // Toad's House clean HUD: hides BOTH Reserve medallions AND all 3 empty Star Coin slots,
         // and D-Pad Up swallows Up without touching StockIcon!
@@ -3444,6 +3444,23 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                     "Compact Course Pause cards must sit cleanly below +60.0F lifted PAUSE banner");
         }
 
+        // 2a-2. Borderless Course Pause Info Strip geometry (2-btn Normal & 3-btn Coin Rush)
+        //       must sit strictly BELOW PauseCardRect with zero overlap and zero dark box!
+        for (const auto [cw, ch] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            for (const uint8_t btns : {uint8_t{2U}, uint8_t{3U}}) {
+                const auto cardL = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(cw, ch, btns);
+                const auto infoL = Nsmb2NsmbudOverlay::ComputeCoursePauseInfoLayout(cw, ch, true, btns);
+                Require(infoL.HeaderBand.Valid() && infoL.ProgressTrack.Valid() && infoL.FooterBand.Valid(),
+                        "Course Pause info layout rects must be valid for 2-btn and 3-btn menus");
+                Require(infoL.HeaderBand.Y > cardL.PauseCardRect.Y + cardL.PauseCardRect.H + 10.0F * (ch / 720.0F),
+                        "Course Pause Row 1 meta strip must sit cleanly below PauseCardRect");
+                Require(infoL.ProgressTrack.Y > infoL.HeaderBand.Y + infoL.HeaderBand.H + 18.0F * (ch / 720.0F),
+                        "Course Pause Row 2 progress track must leave clean vertical room below Row 1 for Mario/Flag sprites");
+                Require(infoL.ProgressTrack.Y + infoL.ProgressTrack.H < ch - 24.0F * (ch / 720.0F),
+                        "Course Pause progress track must stay cleanly inside canvas bottom margin");
+            }
+        }
+
         // 2b. FormatCourseLabel across normal, Tower(13), Castle(15), Ghost(11), A(7), C(9),
         //     W6 Bowser Castle(5,9), Cannon(23), Rainbow(28), Mushroom(6), Flower(7), Star(8) + i18n!
         Require(Nsmb2NsmbudOverlay::FormatCourseLabel(0U, 0U, "en") == "World 1-1" &&
@@ -3519,8 +3536,9 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                     std::fabs(snap.CourseP2Progress - 0.55F) < 0.01F,
                 "Course Pause snapshot must populate world/stage, best coins, and live 1P+2P radar progress");
 
-        // Render Course Pause and verify clean compact native Course Pause (Continue / Return to Map
-        // + steady dim scrim, ZERO ScreenRegion bleed, ZERO cluttered info bands / Reserve / Circles)!
+        // Render Course Pause and verify borderless NSMBU-Deluxe course info strip
+        // cleanly surfaces Course Name, Best Coins, Star Coins, Reserve Item, and
+        // live 1P+2P Progress Bar below the yellow card with ZERO ScreenRegion bleed!
         Nsmb2NsmbudOverlay ov;
         ov.DisableAssetLoadForTest(true);
         ov.SetLanguageOverrideForTest("en");
@@ -3537,15 +3555,55 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
         ov.Draw(cPause, 40.1);
         bool sawContinue = false;
         bool sawReturn = false;
-        bool sawClutter = false;
+        bool sawCourseName = false;
+        bool sawBest = false;
+        bool sawMarioMarker = false;
+        bool sawLuigiMarker = false;
+        bool sawControlClutter = false;
         for (const auto& t : cPause.Texts) {
             if (t == "Continue") sawContinue = true;
             if (t == "Return to Map") sawReturn = true;
-            if (t == "World 1-1" || t == "Reserve" || t == "Bubble") sawClutter = true;
+            if (t == "World 1-1") sawCourseName = true;
+            if (t == "Best 425") sawBest = true;
+            if (t == "M") sawMarioMarker = true;
+            if (t == "L") sawLuigiMarker = true;
+            if (t == "Reserve" || t == "Bubble") sawControlClutter = true;
         }
-        Require(cPause.Regions.empty() && sawContinue && sawReturn && !sawClutter &&
-                    cPause.Circles == 0 && cPause.FillRects >= 1,
-                "Compact native Course Pause must render Continue / Return to Map + dim scrim with ZERO info bands or ScreenRegion");
+        Require(cPause.Regions.empty() && sawContinue && sawReturn &&
+                    sawCourseName && sawBest && sawMarioMarker && sawLuigiMarker &&
+                    !sawControlClutter,
+                "Native Course Pause must surface Course Name, Best Coins, and 1P+2P progress cleanly with ZERO ScreenRegion or text clutter");
+
+        // Coin Rush 3-button Pause hides Best Coin Record while keeping Course Name & Progress Bar.
+        auto crSnap = snap;
+        crSnap.CommonWindowLayoutType = 1U;
+        crSnap.CourseIsCoinRush = true;
+        (void)ov.HandleInput(in, crSnap);
+        RecordingCanvas cCrPause(1280.0F, 720.0F);
+        ov.Draw(cCrPause, 40.2);
+        bool crSawBest = false;
+        bool crSawRetry = false;
+        bool crSawCourse = false;
+        for (const auto& t : cCrPause.Texts) {
+            if (t == "Best 425") crSawBest = true;
+            if (t == "Retry From Start") crSawRetry = true;
+            if (t == "World 1-1") crSawCourse = true;
+        }
+        Require(cCrPause.Regions.empty() && crSawRetry && crSawCourse && !crSawBest,
+                "Coin Rush 3-button Course Pause must keep Course Name and suppress Best Coin Record");
+
+        // Toad's House suppresses Course Pause info strip cleanly.
+        auto toadSnap = snap;
+        toadSnap.IsToadHouse = true;
+        (void)ov.HandleInput(in, toadSnap);
+        RecordingCanvas cToadPause(1280.0F, 720.0F);
+        ov.Draw(cToadPause, 40.3);
+        bool toadSawInfo = false;
+        for (const auto& t : cToadPause.Texts) {
+            if (t == "World 1-1" || t == "Best 425") toadSawInfo = true;
+        }
+        Require(!toadSawInfo,
+                "Toad House Course Pause must suppress Course Name / Best / Progress info strip");
     }
 
     // 3. 1P vs 2P Top-Left Star Coin HUD Transparency Consistency:
@@ -3770,6 +3828,269 @@ void TestWave24bLockstepAndTitleHooks() {
     }
 }
 
+void TestCoinRushUiModesLiftsTouchAndCourseHud() {
+    using namespace StarboardTitle;
+
+    // 1. ClassifyMode + HandleInput across all 5 Coin Rush scenes (opening/closing
+    //    wipes, CommonWindowA dialogs, CoinRushResult, and steady interactive menus).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 100.0;
+        in.LowerHudPresent = false;
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CoinRushMenu;
+
+        // (a) Fade-in / wipe -> CutsceneClean with SuppressAutoModal=true and ZERO lifts.
+        snap.TopWipeActive = true;
+        auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean &&
+                    res.SuppressAutoModal && res.SuppressLowerHud &&
+                    !res.LowerMenuLifts[0].Valid() && !res.LowerMenuLifts[1].Valid(),
+                "Coin Rush during TopWipeActive must stay CutsceneClean with SuppressAutoModal=true and no lifts");
+
+        // (b) CommonWindowA ("Please wait..." / "~Coin Rush~" / "Activate StreetPass?") ->
+        //     CoursePauseHideHud (rounded card + Fresh lower picture + steady dim scrim + SuppressAutoModal=true).
+        snap.TopWipeActive = false;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowAnimValid = true;
+        snap.CommonWindowAlpha = 1.0F;
+        snap.CommonWindowScale = 1.0F;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud &&
+                    res.SuppressAutoModal && res.SuppressLowerHud &&
+                    ov.Visible() &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh &&
+                    ov.PauseModalScrimAlpha() > 0.50F &&
+                    !res.LowerMenuLifts[0].Valid(),
+                "Coin Rush CommonWindowA dialog must use CoursePauseHideHud with Fresh lower picture, scrim, and SuppressAutoModal");
+
+        // (c) CommonWindowA closes -> steady CoinRushMenu (SuppressAutoModal=true,
+        //     transparent LowerMenuLifts[0] dropping 320x240 CoinRushBg_00!).
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
+                    res.SuppressAutoModal && res.SuppressLowerHud &&
+                    !ov.Visible() &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown &&
+                    res.LowerMenuLifts[0].Valid() && !res.LowerMenuLifts[1].Valid() &&
+                    res.LowerMenuLifts[0].MaxDrawWidth < 320.0F &&
+                    res.LowerMenuLifts[0].MaxDrawHeight < 240.0F,
+                "Steady ScCoinRushMenu must enter CoinRushMenu with SuppressAutoModal=true and backdrop-excluding lift");
+
+        // Verify zero overlap between patched SrechigaiTop left column (max X=202.1)
+        // and lifted Surechigai_00 right column (min X = 306 - 160*0.59 = 211.6).
+        const auto& crLift = res.LowerMenuLifts[0];
+        const float crLeftEdge = crLift.TargetX - crLift.AnchorX * crLift.Scale;
+        const float crTopEdge = crLift.TargetY - crLift.AnchorY * crLift.Scale;
+        const float crBotEdge = crLift.TargetY + (240.0F - crLift.AnchorY) * crLift.Scale;
+        Require(crLeftEdge > 205.0F && crTopEdge > 45.0F && crBotEdge < 220.0F,
+                "ScCoinRushMenu lifted right column must clear left cards (X<=202.1), header (Y<=45), and TotalCoin (Y>=222)");
+
+        // (d) ScPackSelect -> dual LowerMenuLifts (pills band + bottom-left Back button).
+        snap.Scene = Nsmb2SceneId::PackSelect;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
+                    res.SuppressAutoModal &&
+                    res.LowerMenuLifts[0].Valid() && res.LowerMenuLifts[1].Valid(),
+                "ScPackSelect must activate both pills band Lift[0] and Back button Lift[1]");
+        const float packPillsTop = res.LowerMenuLifts[0].TargetY + (res.LowerMenuLifts[0].ClipTop - res.LowerMenuLifts[0].AnchorY) * res.LowerMenuLifts[0].Scale;
+        const float packPillsBot = res.LowerMenuLifts[0].TargetY + (res.LowerMenuLifts[0].ClipBottom - res.LowerMenuLifts[0].AnchorY) * res.LowerMenuLifts[0].Scale;
+        const float packBackBot = res.LowerMenuLifts[1].TargetY + (240.0F - res.LowerMenuLifts[1].AnchorY) * res.LowerMenuLifts[1].Scale;
+        Require(packPillsTop > 139.3F && packPillsBot < 208.0F && packBackBot < 208.0F,
+                "ScPackSelect lifts must clear selected pack card (Y<=139.3) and N_LRInfo_00 bar (Y>=208)");
+
+        // (e) ScCoinRushMiiSelect -> single right-column lift clipped to Y<=240 (drops N_MyDataBtn_00 at Y=286..360).
+        snap.Scene = Nsmb2SceneId::CoinRushMiiSelect;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
+                    res.SuppressAutoModal &&
+                    res.LowerMenuLifts[0].Valid() &&
+                    res.LowerMenuLifts[0].ClipToSourceRegion &&
+                    res.LowerMenuLifts[0].ClipBottom <= 240.0F,
+                "ScCoinRushMiiSelect lift must clip at Y<=240 to exclude offscreen N_MyDataBtn_00");
+        const float miiLeftEdge = res.LowerMenuLifts[0].TargetX - res.LowerMenuLifts[0].AnchorX * res.LowerMenuLifts[0].Scale;
+        Require(miiLeftEdge > 205.0F,
+                "ScCoinRushMiiSelect right column must clear patched left info cards (X<=201.1)");
+
+        // (f) ScShop -> legible 0.45F ShopInfo_00 lift clearing patched ShopTop_00
+        //     N_Scroll_00 (bottom y=121.04), N_LRInfo_00 L/R buttons (x<=62, x>=338),
+        //     and screen bottom (y<240).
+        snap.Scene = Nsmb2SceneId::Shop;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
+                    res.SuppressAutoModal &&
+                    res.LowerMenuLifts[0].Valid() && !res.LowerMenuLifts[1].Valid() &&
+                    res.LowerMenuLifts[0].Scale >= 0.44F,
+                "ScShop must lift ShopInfo_00 at legible >=0.45F scale");
+        const auto& shopLift = res.LowerMenuLifts[0];
+        const float shopLeft = shopLift.TargetX - shopLift.AnchorX * shopLift.Scale;
+        const float shopRight = shopLift.TargetX + (320.0F - shopLift.AnchorX) * shopLift.Scale;
+        const float shopTop = shopLift.TargetY - shopLift.AnchorY * shopLift.Scale;
+        const float shopBot = shopLift.TargetY + (240.0F - shopLift.AnchorY) * shopLift.Scale;
+        Require(shopLeft > 62.0F && shopRight < 338.0F && shopTop > 121.5F && shopBot < 240.0F,
+                "ScShop 0.45F lift must clear N_Scroll_00 (y<=121.04), L/R bar (x<=62/x>=338), and bottom edge");
+
+        // (g) ScCoinRushResult:
+        //     - During wipe -> CutsceneClean (SuppressAutoModal=true)
+        //     - Steady without CommonWindowA -> None (SuppressAutoModal=false,
+        //       SuppressLowerHud=true, no lifts) so AutoModal Rule 0 hides bare
+        //       1-draw CoinRushResultBG_00 while Rule 2 pops SaveConfirmWindow_00!
+        //     - With CommonWindowA active -> CoursePauseHideHud (SuppressAutoModal=true).
+        snap.Scene = Nsmb2SceneId::CoinRushResult;
+        snap.TopWipeActive = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean &&
+                    res.SuppressAutoModal && !res.LowerMenuLifts[0].Valid(),
+                "ScCoinRushResult during wipe must stay CutsceneClean with SuppressAutoModal=true");
+        snap.TopWipeActive = false;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None &&
+                    !res.SuppressAutoModal && res.SuppressLowerHud &&
+                    !res.LowerMenuLifts[0].Valid() && !res.LowerMenuLifts[1].Valid(),
+                "Steady ScCoinRushResult without CommonWindowA must return None (SuppressAutoModal=false) so SaveConfirmWindow_00 displays via AutoModal Rule 2");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud &&
+                    res.SuppressAutoModal && !res.LowerMenuLifts[0].Valid(),
+                "ScCoinRushResult with CommonWindowA must still use CoursePauseHideHud");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+    }
+
+    // 2. 1:1 handheld touch reverse-mapping through TryMapLowerLiftTouch (16:9 & 5:3).
+    {
+        const auto crLifts = Nsmb2NsmbudOverlay::ComputeCoinRushLowerLifts(Nsmb2SceneId::CoinRushMenu);
+        // 16:9 (1280x720): lower center (160, 120) -> upper (306, 128) -> canvas (958, 384).
+        uint16_t tx = 0U, ty = 0U;
+        Require(Nsmb2NsmbudOverlay::TryMapLowerLiftTouch(
+                    crLifts, 958.0F / 1280.0F, 384.0F / 720.0F, 1280.0F, 720.0F, tx, ty) &&
+                    std::abs(static_cast<int>(tx) - 160) <= 1 &&
+                    std::abs(static_cast<int>(ty) - 120) <= 1,
+                "16:9 TryMapLowerLiftTouch must invert ScCoinRushMenu center accurately to (160,120)");
+        // Tapping left top-screen card (upper X=100 -> canvas X=340 at 1280x720) must miss lift.
+        Require(!Nsmb2NsmbudOverlay::TryMapLowerLiftTouch(
+                    crLifts, 340.0F / 1280.0F, 300.0F / 720.0F, 1280.0F, 720.0F, tx, ty),
+                "Tapping left top-screen info card must NOT trigger guest lower touch");
+
+        // ScPackSelect Lift[1] (Back button: anchor (43,222) -> target (36,194) at 5:3 1200x720).
+        const auto packLifts = Nsmb2NsmbudOverlay::ComputeCoinRushLowerLifts(Nsmb2SceneId::PackSelect);
+        Require(Nsmb2NsmbudOverlay::TryMapLowerLiftTouch(
+                    packLifts, (36.0F * 3.0F) / 1200.0F, (194.0F * 3.0F) / 720.0F,
+                    1200.0F, 720.0F, tx, ty) &&
+                    std::abs(static_cast<int>(tx) - 43) <= 1 &&
+                    std::abs(static_cast<int>(ty) - 222) <= 1,
+                "5:3 TryMapLowerLiftTouch must invert ScPackSelect Back button via Lift[1] to (43,222)");
+    }
+
+    // 3. Coin Rush in-course ScCourse + 0x5C reading + CourseHud presence lift & Reserve touch.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseIsCoinRush = true;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 110.0;
+        in.LowerHudPresent = true;
+        in.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
+        auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                    res.LowerMenuLifts[0].Valid() &&
+                    res.LowerMenuLifts[0].CountsForHudPresence &&
+                    res.LowerMenuLifts[0].RequireUpper3dScene &&
+                    res.LowerMenuLifts[0].HideWithHud &&
+                    res.LowerMenuLifts[0].ApplyHudScale &&
+                    res.LowerMenuLifts[1].Valid() &&
+                    !res.LowerMenuLifts[1].CountsForHudPresence &&
+                    !res.LowerMenuLifts[1].ClipToSourceRegion &&
+                    res.LowerMenuLifts[1].SrcTop >= 158.0F &&
+                    res.LowerMenuLifts[1].WideSide > 0.5F &&
+                    res.LowerMenuLifts[1].TargetY > 23.5F &&
+                    res.LowerMenuLifts[1].RequireUpper3dScene &&
+                    res.LowerMenuLifts[1].HideWithHud &&
+                    res.LowerMenuLifts[1].ApplyHudScale &&
+                    res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserveCoinRushTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserveCoinRushTouchY,
+                "Coin Rush ScCourse must emit Course 1/2/3 lift[0] + strict-contained StreetPass rival target lift[1] and use Coin Rush Reserve touch center");
+
+        // Regular Story ScCourse must NOT emit Coin Rush CourseHud lifts and keeps 1P Reserve touch center.
+        snap.CourseIsCoinRush = false;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                    !res.LowerMenuLifts[0].Valid() &&
+                    !res.LowerMenuLifts[1].Valid() &&
+                    res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY,
+                "Story ScCourse must leave LowerMenuLifts empty and keep standard 1P Reserve touch center");
+    }
+
+    // 4. 2P Co-op Bubble HUD medallion geometry & rendering (zero overlap with
+    //    Reserve medallion, P-Meter, or Star Coins; rendered ONLY in 2P Co-op).
+    {
+        auto rectsOverlap = [](const StarboardCtr::TitleOverlayRect& a,
+                               const StarboardCtr::TitleOverlayRect& b) noexcept {
+            return a.X < b.X + b.W && a.X + a.W > b.X &&
+                   a.Y < b.Y + b.H && a.Y + a.H > b.Y;
+        };
+        for (const float cw : {1280.0F, 1200.0F}) {
+            constexpr float ch = 720.0F;
+            for (uint8_t p = 0U; p < 2U; ++p) {
+                const auto bub = Nsmb2NsmbudOverlay::ComputeBubbleBadgeRect(cw, ch, p);
+                const auto resBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, p);
+                const auto pmBox = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, p);
+                Require(bub.Valid() && bub.X >= 0.0F && bub.X + bub.W <= cw &&
+                            bub.Y >= 0.0F && bub.Y + bub.H < resBox.Y &&
+                            !rectsOverlap(bub, resBox) && !rectsOverlap(bub, pmBox),
+                        "2P Bubble HUD medallion must sit cleanly above Reserve medallion with zero overlap against Reserve/P-Meter");
+            }
+        }
+
+        auto drawAndCountBubbleLabels = [](bool is2P) {
+            Nsmb2NsmbudOverlay ov;
+            ov.DisableAssetLoadForTest(true);
+            ov.SetLanguageOverrideForTest("en");
+            Nsmb2UiGuestSnapshot snap{};
+            snap.Valid = true;
+            snap.Scene = Nsmb2SceneId::Course;
+            snap.CourseStarCoinsValid = true;
+            snap.CourseIs2P = is2P;
+            snap.NetCoopActive = is2P;
+            snap.ReserveItemValid = true;
+            snap.ReserveItemP1 = 0U;
+            snap.ReserveItemP2 = 1U;
+            StarboardCtr::TitleOverlayInput in{};
+            in.Seconds = 120.0;
+            in.LowerHudPresent = true;
+            (void)ov.HandleInput(in, snap);
+            RecordingCanvas canvas(1280.0F, 720.0F);
+            ov.Draw(canvas, 120.0);
+            int bubbleLabels = 0;
+            for (const auto& t : canvas.Texts) {
+                if (t == "L+R") {
+                    ++bubbleLabels;
+                }
+            }
+            return bubbleLabels;
+        };
+        Require(drawAndCountBubbleLabels(true) == 2,
+                "2P CourseHud must render both P1 and P2 L+R Bubble HUD indicators");
+        Require(drawAndCountBubbleLabels(false) == 0,
+                "1P CourseHud must NOT render 2P Bubble HUD indicators");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3783,6 +4104,7 @@ int main() {
     TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit();
     TestWave12bSavingUiCoursePauseAndStarCoinConsistency();
     TestWave24bLockstepAndTitleHooks();
+    TestCoinRushUiModesLiftsTouchAndCourseHud();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

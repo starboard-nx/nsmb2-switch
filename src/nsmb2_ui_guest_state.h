@@ -435,6 +435,7 @@ inline constexpr uint32_t kGameDataUnlockedWorlds = 0x04C0U;
 //                 nibble = ((idx & 1) == 0) ? (byte & 7) : ((byte >> 4) & 7).
 //     world == 8: byte = [[GameDataInstance] + 0x260 + (course >> 1)],
 //                 nibble = ((course & 1) == 0) ? (byte & 7) : ((byte >> 4) & 7).
+inline constexpr uint32_t kScCourseGameModeOff = 0x005CU;        // uint8_t (0=Main, 1=CoinRush)
 inline constexpr uint32_t kScCourseStarCoinCollectors = 0x00B8U; // int8_t[3] (0x5C + 0x5C)
 // Live in-course Reserve / Stock Item IDs (verified EUR v0 disassembly:
 //   ScCourse::create 0x0042B104 copies GameInfo+0x10 into ScCourse+0x5C;
@@ -688,6 +689,7 @@ struct Nsmb2UiGuestSnapshot {
     bool CourseStarCoinsValid = false;
     bool CourseIs2P = false;
     bool CourseIsMoonCoin = false;
+    bool CourseIsCoinRush = false;
     uint8_t CourseStarCoinsMask = 0U;      // LiveMask | SavedMask
     uint8_t CourseStarCoinsLiveMask = 0U;  // Collected during this run (1P or 2P)
     uint8_t CourseStarCoinsSavedMask = 0U; // Previously saved in GameData
@@ -1242,13 +1244,19 @@ template <typename Memory>
                 snap.ReserveItemP2 = liveResP2;
             }
 
+            uint8_t courseGameMode = 0U;
+            if (memory.Read8(scCoursePtr + Nsmb2UiOffsets::kScCourseGameModeOff, &courseGameMode)) {
+                snap.CourseIsCoinRush = (courseGameMode == 1U);
+            }
+
             if (allLiveRead) {
                 snap.CourseStarCoinsValid = true;
                 snap.CourseIs2P = netCoopActive;
                 snap.CourseIsMoonCoin = isMoonCoin;
                 snap.CourseStarCoinsLiveMask = liveMask;
-                snap.CourseStarCoinsSavedMask = savedMask;
-                snap.CourseStarCoinsMask = static_cast<uint8_t>(liveMask | savedMask);
+                snap.CourseStarCoinsSavedMask = snap.CourseIsCoinRush ? 0U : savedMask;
+                snap.CourseStarCoinsMask =
+                    static_cast<uint8_t>(liveMask | snap.CourseStarCoinsSavedMask);
             }
         }
     }

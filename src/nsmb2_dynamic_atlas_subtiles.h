@@ -200,18 +200,26 @@ struct AnimStripSpec {
     uint16_t FrameCount = 0U;
     uint16_t DestCount = 1U;
     std::array<std::pair<uint16_t, uint16_t>, 2U> Dests{};
+    // Optional fallback HD pack source + HSV recolor transform used ONLY when
+    // no dedicated pack PNG exists for EntryPath (both coin_red.ctpk and
+    // coin_blue.ctpk share 100.0% bit-exact 16,384/16,384 alpha geometry with
+    // coin.ctpk across all 16 frames).
+    uint64_t FallbackPackSourceHash = 0U;
+    float FallbackHueShiftDeg = 0.0F;
+    float FallbackSatScale = 1.0F;
+    float FallbackValScale = 1.0F;
 };
 
 inline constexpr std::array<AnimStripSpec, 9U> kNsmb2AnimStripSpecs = {{
-    {"BG_tex/coin.ctpk",         32U, 512U, 24U, 24U, 16U, 1U, {{{360U,   0U}, {  0U,   0U}}}},
-    {"BG_tex/coin_blue.ctpk",    32U, 512U, 24U, 24U, 16U, 2U, {{{384U,   0U}, {  0U, 240U}}}},
-    {"BG_tex/coin_tsuuka.ctpk",  32U, 256U, 24U, 24U,  8U, 1U, {{{408U,   0U}, {  0U,   0U}}}},
-    {"BG_tex/coin_red.ctpk",     32U, 512U, 24U, 24U, 16U, 2U, {{{ 96U, 216U}, {480U, 216U}}}},
-    {"BG_tex/block_hatena.ctpk", 32U, 512U, 24U, 24U, 16U, 1U, {{{  0U,  24U}, {  0U,   0U}}}},
-    {"BG_tex/block_renga.ctpk",  32U, 128U, 24U, 24U,  4U, 1U, {{{480U,   0U}, {  0U,   0U}}}},
-    {"BG_tex/block_gold.ctpk",   32U, 128U, 24U, 24U,  4U, 1U, {{{312U,  24U}, {  0U,   0U}}}},
-    {"BG_tex/tsuta.ctpk",        32U, 128U, 24U, 24U,  4U, 1U, {{{240U,  72U}, {  0U,   0U}}}},
-    {"BG_tex/Jumpblock.ctpk",    32U, 256U, 24U, 24U,  8U, 1U, {{{848U,  96U}, {  0U,   0U}}}},
+    {"BG_tex/coin.ctpk",         32U, 512U, 24U, 24U, 16U, 1U, {{{360U,   0U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/coin_blue.ctpk",    32U, 512U, 24U, 24U, 16U, 2U, {{{384U,   0U}, {  0U, 240U}}}, kNsmb2CoinPackSourceHash, +158.6F, 1.05F, 0.90F},
+    {"BG_tex/coin_tsuuka.ctpk",  32U, 256U, 24U, 24U,  8U, 1U, {{{408U,   0U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/coin_red.ctpk",     32U, 512U, 24U, 24U, 16U, 2U, {{{ 96U, 216U}, {480U, 216U}}}, kNsmb2CoinPackSourceHash,  -52.0F, 0.85F, 1.00F},
+    {"BG_tex/block_hatena.ctpk", 32U, 512U, 24U, 24U, 16U, 1U, {{{  0U,  24U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/block_renga.ctpk",  32U, 128U, 24U, 24U,  4U, 1U, {{{480U,   0U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/block_gold.ctpk",   32U, 128U, 24U, 24U,  4U, 1U, {{{312U,  24U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/tsuta.ctpk",        32U, 128U, 24U, 24U,  4U, 1U, {{{240U,  72U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
+    {"BG_tex/Jumpblock.ctpk",    32U, 256U, 24U, 24U,  8U, 1U, {{{848U,  96U}, {  0U,   0U}}}, 0ULL, 0.0F, 1.0F, 1.0F},
 }};
 
 [[nodiscard]] inline bool ResolvePaQuadrantOrigin(std::string_view unitFilename,
@@ -775,6 +783,12 @@ inline void AppendNsmb2UnitSarcSubTileRules(
                     rule.PackSrcY = srcY;
                     rule.PackSrcW = spec.FrameW;
                     rule.PackSrcH = spec.FrameH;
+#if defined(STARBOARD_HAS_SUBTILE_FALLBACK_RECOLOR)
+                    rule.FallbackPackSourceHash = spec.FallbackPackSourceHash;
+                    rule.FallbackHueShiftDeg = spec.FallbackHueShiftDeg;
+                    rule.FallbackSatScale = spec.FallbackSatScale;
+                    rule.FallbackValScale = spec.FallbackValScale;
+#endif
                     emitRule(rule);
                 }
             }
