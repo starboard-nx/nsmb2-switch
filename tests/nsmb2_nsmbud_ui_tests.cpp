@@ -365,21 +365,28 @@ void TestProfileInvariants() {
     Require(p.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate flash-on-black");
     Require(p.LowerHudRegionCount == 5U,
-            "Course HUD (0..2) + Bottom-Flush World Map Card (3..4) defines 5 LowerHudRegions");
+            "Course HUD (0..2) + Bottom-Flush World Map Strip P_MapBaceC/nodes (3..4) defines 5 LowerHudRegions");
     Require(std::fabs(p.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
                 std::fabs(p.LowerHudRegions[3].TargetY - 240.0F) < 0.01F &&
+                std::fabs(p.LowerHudRegions[4].TargetY - 240.0F) < 0.01F &&
+                p.LowerHudRegions[3].OffscreenSlideMargin >= 96.0F &&
+                p.LowerHudRegions[4].OffscreenSlideMargin >= 96.0F &&
+                p.LowerHudRegions[4].RequireMatchedRegionMask == (1U << 3U) &&
                 std::fabs(Nsmb2NsmbudOverlay::kWorldMapLiftTargetY - 240.0F) < 0.01F,
-            "Total Coin counter and World Map strip card must sit flush at bottom edge (TargetY == 240.0F)");
+            "Total Coin counter and World Map strip regions (3..4) must sit flush at bottom edge with 96u slide margin");
     for (uint8_t ri = 0U; ri < p.LowerHudRegionCount; ++ri) {
         Require(!p.LowerHudRegions[ri].YieldToUpperUi && p.LowerHudRegions[ri].YieldGroup == 0U,
                 "LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! never strobes HUD");
     }
-    Require(p.LowerDrawProbeCount == 3U, "3 overflow-free LowerDrawProbes defined");
+    Require(p.LowerDrawProbeCount == 4U, "4 overflow-free LowerDrawProbes defined");
     Require(p.LowerDrawProbes[0].TextureWidth == 64U && p.LowerDrawProbes[0].TextureHeight == 64U,
             "StarCoin probe must filter strictly on 64x64 PoT texture");
     Require(p.LowerDrawProbes[1].TextureWidth == 64U && p.LowerDrawProbes[1].TextureHeight == 64U &&
                 p.LowerDrawProbes[1].MaxWidth <= 36.0F,
             "Probe 1 must match only single-quad 64x64 P_MarioA");
+    Require(p.LowerDrawProbes[3].TextureWidth == 8U && p.LowerDrawProbes[3].TextureHeight == 128U &&
+                p.LowerDrawProbes[3].MinWidth >= 190.0F && p.LowerDrawProbes[3].MaxWidth <= 260.0F,
+            "Probe 3 must match only single-quad 8x128 CourseSelect_00 P_MapBaceC");
 
     // Top-Right stacked NSMBUD layout: Timer on Row 1, Score right-aligned directly
     // below on Row 2, with exact matching visual digit height across ALL 4 counters!
@@ -1004,8 +1011,8 @@ void TestOverlayModesAndRendering() {
                 "Active Options must use REAL 3DS UI via AutoModal");
     }
 
-    // 3. Floating Transparent World Map HUD (CourseSelectParts lifted via LowerHudRegion 6,
-    //    ZERO opaque card background!) + Full REAL 3DS CourseSelect_00 World Map on (-)!
+    // 3. World Map HUD (CourseSelect_00 P_MapBaceC + nodes lifted via LowerHudRegions 3..4)
+    //    + (-) lockstep with mWorldMapProbeSeen (2-frame hysteresis) + Full REAL 3DS World Map on (-)!
     {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 4.0;
@@ -1013,10 +1020,38 @@ void TestOverlayModesAndRendering() {
         Nsmb2UiGuestSnapshot snap{};
         snap.Valid = true;
         snap.Scene = Nsmb2SceneId::CourseSelect;
+
+        // Lockstep check #1: when no World Map strip probe has been observed yet,
+        // (-) MUST NOT float alone and touch on the strip rect must NOT trigger Full World Map!
+        const auto noProbeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && noProbeRes.SuppressAutoModal &&
+                    !noProbeRes.SuppressLowerHud && !ov.WorldMapProbeSeen() &&
+                    !ov.ShouldShowWorldMapHudBadge(),
+                "WorldMapHud without strip probe must keep mWorldMapProbeSeen == false");
+        RecordingCanvas noProbeCanvas(1920.0F, 1080.0F);
+        ov.Draw(noProbeCanvas, 4.05);
+        Require(noProbeCanvas.Glyphs == 0 && noProbeCanvas.Regions.empty(),
+                "WorldMapHud must NOT draw an orphan (-) badge when World Map strip probe is absent");
+        {
+            const auto card1080 = Nsmb2NsmbudOverlay::ComputeWorldMapCardLayout(1920.0F, 1080.0F);
+            auto tapNoProbe = in;
+            tapNoProbe.PointerDown = true;
+            tapNoProbe.PointerX = (card1080.OuterCard.X + card1080.OuterCard.W * 0.5F) / 1920.0F;
+            tapNoProbe.PointerY = (card1080.OuterCard.Y + card1080.OuterCard.H * 0.5F) / 1080.0F;
+            const auto tapRes = ov.HandleInput(tapNoProbe, snap);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && !tapRes.SwallowPointer,
+                    "Touch on World Map strip rect must be ignored while strip probe is absent");
+        }
+
+        // Lockstep check #2: once P_MapBaceC strip probe appears (even without P_TotalCoin_00,
+        // such as during post-course Total Coin tally!), (-) appears cleanly in lockstep!
+        in.LowerMarkCount = 1U;
+        in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeWorldMapStrip, 40.5F, -2.0F, 279.5F, 88.0F};
         const auto res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && res.SuppressAutoModal &&
-                    !res.SuppressLowerHud,
-                "WorldMapHud enables LowerHudRegion 6 transparent node/path lift while suppressing AutoModal");
+                    !res.SuppressLowerHud && ov.WorldMapProbeSeen() &&
+                    ov.ShouldShowWorldMapHudBadge(),
+                "WorldMapHud with P_MapBaceC probe enables strip lift and locks (-) visible");
         Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
                 "WorldMapHud keeps LowerPictureMode == AsShown (nodes lifted directly by PICA LowerHudCompose)");
 
@@ -1025,7 +1060,30 @@ void TestOverlayModesAndRendering() {
         Require(canvas.Regions.empty() && canvas.StrokeRects == 0 && canvas.FillRects == 0,
                 "Floating WorldMapHud emits ZERO opaque ScreenRegion or card frame (nodes float transparently!)");
         Require(canvas.Glyphs == 1 && canvas.Texts.empty(),
-                "Floating WorldMapHud draws ONLY compact tucked (-) badge");
+                "Floating WorldMapHud draws ONLY compact tucked (-) badge when strip probe is seen");
+
+        // Lockstep check #3: 2-frame hold hysteresis bridges 1-2 missed frames without flicker,
+        // and clears cleanly on the 3rd consecutive missed frame!
+        {
+            auto missIn = in;
+            missIn.LowerMarkCount = 0U;
+            (void)ov.HandleInput(missIn, snap); // miss 1
+            Require(ov.WorldMapProbeSeen() && ov.ShouldShowWorldMapHudBadge(),
+                    "1 missed frame stays held by 2-frame World Map strip hysteresis");
+            (void)ov.HandleInput(missIn, snap); // miss 2
+            Require(ov.WorldMapProbeSeen() && ov.ShouldShowWorldMapHudBadge(),
+                    "2 missed frames stay held by 2-frame World Map strip hysteresis");
+            (void)ov.HandleInput(missIn, snap); // miss 3 -> drops!
+            Require(!ov.WorldMapProbeSeen() && !ov.ShouldShowWorldMapHudBadge(),
+                    "3rd consecutive missed frame clears mWorldMapProbeSeen and hides (-) in lockstep");
+            RecordingCanvas hiddenCanvas(1920.0F, 1080.0F);
+            ov.Draw(hiddenCanvas, 4.35);
+            Require(hiddenCanvas.Glyphs == 0,
+                    "After hysteresis expiry, DrawWorldMapHud hides (-) badge cleanly");
+            // Restore probe for subsequent checks.
+            (void)ov.HandleInput(in, snap);
+            Require(ov.WorldMapProbeSeen(), "Re-seeing P_MapBaceC probe immediately restores (-) badge");
+        }
 
         // Verify Bottom-Center floating World Map node bounds + tucked (-) badge clear
         // Bottom-Left (Star Coins + FPS) and Bottom-Right (TotalCoin_00) at 720p & 1080p!
@@ -1161,18 +1219,19 @@ void TestOverlayModesAndRendering() {
                 "Initial Opening pop-in scale (< 0.25) must draw nothing");
 
         // Main Course Pause (LayoutType 2 = Menu2: Continue / Return to Map)
-        // uses real 3DS CommonWindowA ScreenRegion once opaque (animAlpha >= 0.96)
-        // and clean yellow fade card while fading in/out (zero white PlaySceneInfoMeter bleed!).
+        // renders cleanly via DrawNativeCoursePause (compact card + dim scrim,
+        // AsShown lower capture, ZERO ScreenRegion bleed, ZERO cluttered info bands!).
         snap.CommonWindowScale = 0.85F;
         snap.CommonWindowAlpha = 0.50F;
         (void)ov.HandleInput(in, snap);
-        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                "Real 3DS Course Pause Menu2 must keep LowerPictureMode == Fresh");
+        Require(Nsmb2NsmbudOverlay::IsNativeCoursePauseMenu(snap) &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Native Course Pause Menu2 must enable IsNativeCoursePauseMenu and keep LowerPictureMode == AsShown");
         RecordingCanvas pauseOpenCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseOpenCanvas, 5.05);
         Require(pauseOpenCanvas.Regions.empty() && pauseOpenCanvas.FillRects > 0 &&
-                    pauseOpenCanvas.Texts.empty(),
-                "Opening real 3DS Course Pause (alpha < 0.96) must draw yellow fade card with ZERO ScreenRegion white bleed");
+                    !pauseOpenCanvas.Texts.empty(),
+                "Opening native Course Pause draws compact card + dim scrim + buttons with ZERO ScreenRegion white bleed");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
         snap.CommonWindowScale = 1.00F;
@@ -1180,22 +1239,25 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseCardCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseCardCanvas, 5.1);
-        Require(pauseCardCanvas.Regions.size() == 1U && pauseCardCanvas.Texts.empty(),
-                "Active real 3DS Course Pause Menu2 must blit native CommonWindowA ScreenRegion with zero custom text");
+        Require(pauseCardCanvas.Regions.empty() && !pauseCardCanvas.Texts.empty() &&
+                    pauseCardCanvas.Circles == 0,
+                "Active native Course Pause Menu2 renders compact buttons + dim scrim with ZERO ScreenRegion or info bands");
 
-        // Confirm sub-dialog (LayoutType 3 = Msg2Btn) uses native yellow fade while
-        // alpha < 0.96 (zero white PlaySceneInfoMeter bleed!) and cropped ScreenRegion once opaque!
+        // Confirm sub-dialog (LayoutType 3 = Msg2Btn) uses native yellow fade + dim scrim
+        // while alpha < 0.96 (zero white PlaySceneInfoMeter bleed!) and 4-rect outside-inner
+        // dim scrim + cropped ScreenRegion once opaque!
         snap.CommonWindowLayoutType = 3U;
         snap.CommonWindowState = Nsmb2PanelLifecycle::Opening;
         snap.CommonWindowScale = 0.85F;
         snap.CommonWindowAlpha = 0.50F;
         (void)ov.HandleInput(in, snap);
-        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+        Require(!Nsmb2NsmbudOverlay::IsNativeCoursePauseMenu(snap) &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
                 "Confirm sub-dialog (Msg2Btn) keeps LowerPictureMode == Fresh");
         RecordingCanvas confirmFadeCanvas(1920.0F, 1080.0F);
         ov.Draw(confirmFadeCanvas, 5.12);
         Require(confirmFadeCanvas.Regions.empty() && confirmFadeCanvas.FillRects > 0,
-                "Confirm sub-dialog fade-in (alpha < 0.96) must draw native yellow card bg with ZERO ScreenRegion bleed");
+                "Confirm sub-dialog fade-in (alpha < 0.96) must draw dim scrim + yellow card bg with ZERO ScreenRegion bleed");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
         snap.CommonWindowScale = 1.00F;
@@ -1204,11 +1266,12 @@ void TestOverlayModesAndRendering() {
         RecordingCanvas confirmOpaqueCanvas(1920.0F, 1080.0F);
         ov.Draw(confirmOpaqueCanvas, 5.15);
         Require(confirmOpaqueCanvas.Regions.size() == 1U &&
+                    confirmOpaqueCanvas.FillRects == 4 &&
                     confirmOpaqueCanvas.Regions[0].SourceLeft >= 17.0F &&
                     confirmOpaqueCanvas.Regions[0].SourceRight <= 303.0F &&
                     confirmOpaqueCanvas.Regions[0].SourceTop >= 16.5F &&
                     confirmOpaqueCanvas.Regions[0].SourceBottom <= 217.5F,
-                "Opaque confirm sub-dialog must crop strictly inside CommonWindowA P_YellowBase_00");
+                "Opaque Course confirm sub-dialog must draw 4-rect outside-inner dim scrim and crop strictly inside P_YellowBase_00");
         snap.CommonWindowLayoutType = 2U;
     }
 
@@ -1531,9 +1594,9 @@ void TestOverlayModesAndRendering() {
         (void)ov.HandleInput(in, snap);
         RecordingCanvas pauseActiveCanvas(1920.0F, 1080.0F);
         ov.Draw(pauseActiveCanvas, 7.02);
-        Require(ov.Visible() && pauseActiveCanvas.Regions.size() == 1U &&
-                    pauseActiveCanvas.Glyphs == 0 && pauseActiveCanvas.Texts.empty(),
-                "Active CoursePauseHideHud Menu2 draws real 3DS CommonWindowA ScreenRegion with zero custom text/HUD chrome");
+        Require(ov.Visible() && pauseActiveCanvas.Regions.empty() &&
+                    pauseActiveCanvas.Glyphs == 0 && !pauseActiveCanvas.Texts.empty(),
+                "Active CoursePauseHideHud Menu2 renders native compact Course Pause with zero HUD chrome");
 
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
         (void)ov.HandleInput(in, snap); // frame 0 back in CourseHud
@@ -1682,7 +1745,7 @@ void TestOverlayModesAndRendering() {
             Require(TryLiftNsmb2PauseBanner(wipeMem, a, pauseTopClosingSnap) &&
                         wipeMem.Read32(kCoursePauseNullPane + Nsmb2UiOffsets::kLytPaneTranslateYOff, &liftedBits) &&
                         liftedBits == Nsmb2UiOffsets::kCoursePauseBannerLiftYBits,
-                    "TryLiftNsmb2PauseBanner must lift Course N_Pause_00 by 76.0F (0x42980000)");
+                    "TryLiftNsmb2PauseBanner must lift Course N_Pause_00 by 60.0F (0x42700000)");
             Require(mapPauseClosing.CoursePauseTopState == Nsmb2PanelLifecycle::Closing,
                     "ReadNsmb2UiGuestSnapshot must read World Map PauseTop_00 via MapPauseMgr+0x40");
             const auto mpCloseRes = ov.HandleInput(in, mapPauseClosing);
@@ -2022,11 +2085,12 @@ void TestOverlayModesAndRendering() {
         {
             const auto t0 = std::chrono::steady_clock::now();
             const auto ring = Nsmb2NsmbudOverlay::BuildReserveRingPixels();
-            const auto bg = Nsmb2NsmbudOverlay::BuildNsmb2PauseCardBgPixels();
+            const auto bg = Nsmb2NsmbudOverlay::BuildNsmb2PauseCardBgPixels(512U, 364U);
+            const auto bgCompact = Nsmb2NsmbudOverlay::BuildNsmb2PauseCardBgPixels(512U, 252U);
             const auto frame = Nsmb2NsmbudOverlay::BuildNsmb2PauseCardFramePixels();
             const auto t1 = std::chrono::steady_clock::now();
             const double sdfMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-            std::printf("  [bench] Analytic SDF build (ring+pauseBg+pauseFrame): %.2f ms\n", sdfMs);
+            std::printf("  [bench] Analytic SDF build (ring+pauseBg+pauseBgCompact+pauseFrame): %.2f ms\n", sdfMs);
 
             Require(ring.Width == 256U && ring.Height == 256U && ring.Rgba8.size() == 256U * 256U * 4U,
                     "ReserveRing SDF must be 256x256 RGBA8");
@@ -2040,6 +2104,13 @@ void TestOverlayModesAndRendering() {
             Require(bg.Rgba8[(182U * 512U + 256U) * 4U + 3U] == 255U &&
                         bg.Rgba8[(0U * 512U + 0U) * 4U + 3U] == 0U,
                     "PauseCardBg SDF must be opaque yellow in center and transparent at outer corners");
+
+            Require(bgCompact.Width == 512U && bgCompact.Height == 252U &&
+                        bgCompact.Rgba8.size() == 512U * 252U * 4U,
+                    "PauseCardBgCompact SDF must be 512x252 RGBA8");
+            Require(bgCompact.Rgba8[(126U * 512U + 256U) * 4U + 3U] == 255U &&
+                        bgCompact.Rgba8[(0U * 512U + 0U) * 4U + 3U] == 0U,
+                    "PauseCardBgCompact SDF must be opaque yellow in center and transparent at outer corners");
 
             Require(frame.Width == 512U && frame.Height == 364U && frame.Rgba8.size() == 512U * 364U * 4U,
                     "PauseCardFrame SDF must be 512x364 RGBA8");
@@ -2058,6 +2129,8 @@ void TestOverlayModesAndRendering() {
             (void)asyncOv.HandleInput(bootIn, bootSnap);
 
             bootSnap.Scene = Nsmb2SceneId::CourseSelect;
+            bootIn.LowerMarkCount = 1U;
+            bootIn.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeWorldMapStrip, 40.5F, -2.0F, 279.5F, 88.0F};
             (void)asyncOv.HandleInput(bootIn, bootSnap);
             RecordingCanvas asyncCanvas(1920.0F, 1080.0F);
             const auto d0 = std::chrono::steady_clock::now();
@@ -2437,41 +2510,113 @@ void TestAuditStep1Fixes() {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 20.0;
 
-        // Render real 3DS Menu2 Course Pause via DrawPauseCard ScreenRegion with LowerPictureMode == Fresh!
+        // 0. Compact proportional ComputeCoursePauseLayout invariants at 720p & 1080p:
+        for (const auto& [cw, ch] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            const float s = ch / 720.0F;
+            const auto wmLay = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(cw, ch);
+            const float wmPillH = wmLay.ButtonRects[0].H;
+            const float liftedPauseBot = ch * ((120.0F - 60.0F + 17.0F) / 240.0F);
+            for (const uint8_t btnCount : {uint8_t{2U}, uint8_t{3U}}) {
+                const auto cl = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(cw, ch, btnCount);
+                const auto& card = cl.PauseCardRect;
+                Require(card.Valid() && std::fabs((card.X + card.W * 0.5F) - cw * 0.5F) < 0.5F,
+                        "Compact Course Pause card must be valid and horizontally centered");
+                Require(card.Y > liftedPauseBot + 6.0F * s && card.Y + card.H < ch - 120.0F * s,
+                        "Compact Course Pause card must sit cleanly below +60.0F lifted PAUSE banner");
+                if (btnCount == 2U) {
+                    Require(std::fabs(card.W - 460.0F * s) < 1.0F &&
+                                std::fabs(card.H - 226.0F * s) < 1.5F &&
+                                std::fabs(card.Y - 268.0F * s) < 1.0F,
+                            "2-button Course Pause card must be compact ~460x226 at y=268..494 (720p)");
+                    Require(card.Y - liftedPauseBot >= 32.0F * s && card.Y - liftedPauseBot <= 46.0F * s,
+                            "Lifted +60.0F PAUSE banner must sit ~32-44 px above 2-button Course Pause card");
+                } else {
+                    Require(std::fabs(card.W - 468.0F * s) < 1.0F &&
+                                std::fabs(card.H - 304.4F * s) < 1.5F &&
+                                std::fabs(card.Y - 240.0F * s) < 1.0F,
+                            "3-button Coin Rush Course Pause card must be compact ~468x304 at y=240..544 (720p)");
+                }
+                // Symmetric top/bottom padding and exact World Map pill height match!
+                const float topPad = cl.ButtonRects[0].Y - card.Y;
+                const float botPad = (card.Y + card.H) -
+                    (cl.ButtonRects[btnCount - 1U].Y + cl.ButtonRects[btnCount - 1U].H);
+                Require(std::fabs(topPad - botPad) < 0.25F,
+                        "Compact Course Pause top and bottom padding must be symmetric");
+                for (uint8_t i = 0U; i < btnCount; ++i) {
+                    const auto& b = cl.ButtonRects[i];
+                    Require(std::fabs(b.H - wmPillH) < 0.25F,
+                            "Course Pause pill height must match World Map Pause pill height (0.109H)");
+                    // Selection cursor bracket clearance from dark inner card border (>= 20 px at 720p)!
+                    const float bumpedW = b.W * 1.016F;
+                    const float maxExpand = (1.5F + 2.2F) * s;
+                    const float darkBorderPx = card.W * (3.6F / 500.0F);
+                    const float bracketClearance = (card.W - bumpedW) * 0.5F - maxExpand - darkBorderPx;
+                    Require(bracketClearance >= 20.0F * s,
+                            "Course Pause cursor brackets must stay >= 20 px clear of dark card border");
+                    if (i > 0U) {
+                        const float gap = b.Y - (cl.ButtonRects[i - 1U].Y + cl.ButtonRects[i - 1U].H);
+                        Require(std::fabs(gap - 12.0F * s) < 0.25F,
+                                "Course Pause inter-pill gap must be clean 12 px at 720p");
+                    }
+                }
+            }
+        }
+
+        // Render native compact Menu2 Course Pause (AsShown capture, dim scrim, disabled Return to Map)!
         const auto uncRes = ov.HandleInput(in, unclearedSnap);
         Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && uncRes.HideHud &&
                     uncRes.SuppressAutoModal && uncRes.SuppressLowerHud &&
-                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                "Bug C2: real 3DS Course Pause Menu2 requests Fresh lower capture and hides HUD");
+                    Nsmb2NsmbudOverlay::IsNativeCoursePauseMenu(unclearedSnap) &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown &&
+                    ov.PauseModalScrimAlpha() >= 0.99F,
+                "Bug C2: native Course Pause Menu2 keeps AsShown lower capture, hides HUD, and arms ~50% dim scrim");
         RecordingCanvas uncCanvas(1920.0F, 1080.0F);
         ov.Draw(uncCanvas, 20.0);
-        Require(uncCanvas.Regions.size() == 1U && uncCanvas.Texts.empty(),
-                "Bug C2: real 3DS Menu2 Course Pause blits CommonWindowA ScreenRegion with zero custom text/info bands");
+        Require(uncCanvas.Regions.empty() && uncCanvas.Circles == 0 &&
+                    hasText(uncCanvas, "Continue") && hasText(uncCanvas, "Return to Map") &&
+                    !hasText(uncCanvas, "World 1-1"),
+                "Bug C2: native Menu2 Course Pause draws Continue/Return to Map + dim scrim with ZERO ScreenRegion or info bands");
 
-        // 1:1 touch mapping inside PauseCard inner rect routes directly into 3DS CommonWindowA coordinates.
-        const auto lay1080 = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(1920.0F, 1080.0F);
-        const auto inner1080 = Nsmb2NsmbudOverlay::ComputePauseCardInnerRect(lay1080.PauseCardRect);
+        // Touch on enabled Continue (slot 0) forwards exact Menu2 GuestTouch(160, 91);
+        // touch on disabled Return to Map (slot 1) swallows pointer with NO GuestTouch!
+        const auto lay1080 = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(1920.0F, 1080.0F, 2U);
         in.PointerDown = true;
-        in.PointerX = (inner1080.X + inner1080.W * 0.5F) / 1920.0F;
-        in.PointerY = (inner1080.Y + inner1080.H * 0.5F) / 1080.0F;
-        const auto midTouch = ov.HandleInput(in, unclearedSnap);
-        Require(midTouch.SwallowPointer && midTouch.GuestTouch &&
-                    midTouch.GuestTouchX == 160U && midTouch.GuestTouchY == 117U,
-                "Bug C2: center touch on 3DS Pause card maps 1:1 to CommonWindowA center (160, 117)");
+        in.PointerX = (lay1080.ButtonRects[0].X + lay1080.ButtonRects[0].W * 0.5F) / 1920.0F;
+        in.PointerY = (lay1080.ButtonRects[0].Y + lay1080.ButtonRects[0].H * 0.5F) / 1080.0F;
+        const auto contTouch = ov.HandleInput(in, unclearedSnap);
+        Require(contTouch.SwallowPointer && contTouch.GuestTouch &&
+                    contTouch.GuestTouchX == 160U && contTouch.GuestTouchY == 91U,
+                "Bug C2: touch on compact Course Pause Continue maps to guest Menu2 touch (160, 91)");
+        in.PointerX = (lay1080.ButtonRects[1].X + lay1080.ButtonRects[1].W * 0.5F) / 1920.0F;
+        in.PointerY = (lay1080.ButtonRects[1].Y + lay1080.ButtonRects[1].H * 0.5F) / 1080.0F;
+        const auto disTouch = ov.HandleInput(in, unclearedSnap);
+        Require(disTouch.SwallowPointer && !disTouch.GuestTouch,
+                "Bug C2: touch on disabled Return to Map swallows pointer without forwarding GuestTouch");
         in.PointerDown = false;
 
         // 2. Full Opening -> Active -> Closing alpha sweep (0.0 -> 0.5 -> 1.0 -> 0.5 -> 0.0):
-        //    ScreenRegion blits ONLY once animAlpha >= 0.96 (zero PlaySceneInfoMeter bleed while fading!).
+        //    Native Course Pause NEVER blits ScreenRegion (zero PlaySceneInfoMeter bleed at every alpha!),
+        //    and cleared Return to Map forwards guest Menu2 touch (160, 137)!
         auto clearedSnap = unclearedSnap;
         clearedSnap.CommonWindowMenuBtnEnabledMask = 0x03U;
-        const std::array<std::tuple<Nsmb2PanelLifecycle, float, float, bool, bool>, 5> sweep = {{
-            {Nsmb2PanelLifecycle::Opening, 0.80F, 0.00F, false, false},
-            {Nsmb2PanelLifecycle::Opening, 0.90F, 0.50F, false, true},
-            {Nsmb2PanelLifecycle::Active,  1.00F, 1.00F, true,  false},
-            {Nsmb2PanelLifecycle::Closing, 0.95F, 0.50F, false, true},
-            {Nsmb2PanelLifecycle::Closing, 0.90F, 0.00F, false, false},
+        clearedSnap.PauseTopBgVisible = true;
+        in.PointerDown = true;
+        in.PointerX = (lay1080.ButtonRects[1].X + lay1080.ButtonRects[1].W * 0.5F) / 1920.0F;
+        in.PointerY = (lay1080.ButtonRects[1].Y + lay1080.ButtonRects[1].H * 0.5F) / 1080.0F;
+        const auto retTouch = ov.HandleInput(in, clearedSnap);
+        Require(retTouch.SwallowPointer && retTouch.GuestTouch &&
+                    retTouch.GuestTouchX == 160U && retTouch.GuestTouchY == 137U,
+                "Bug C2: touch on enabled Return to Map maps to guest Menu2 touch (160, 137)");
+        in.PointerDown = false;
+
+        const std::array<std::tuple<Nsmb2PanelLifecycle, float, float, bool>, 5> sweep = {{
+            {Nsmb2PanelLifecycle::Opening, 0.80F, 0.00F, false},
+            {Nsmb2PanelLifecycle::Opening, 0.90F, 0.50F, true},
+            {Nsmb2PanelLifecycle::Active,  1.00F, 1.00F, true},
+            {Nsmb2PanelLifecycle::Closing, 0.95F, 0.50F, true},
+            {Nsmb2PanelLifecycle::Closing, 0.90F, 0.00F, false},
         }};
-        for (const auto& [st, sc, al, expectRegion, expectFadeBg] : sweep) {
+        for (const auto& [st, sc, al, expectDraw] : sweep) {
             clearedSnap.CommonWindowState = st;
             clearedSnap.CommonWindowScale = sc;
             clearedSnap.CommonWindowAlpha = al;
@@ -2479,15 +2624,13 @@ void TestAuditStep1Fixes() {
             (void)ov.HandleInput(in, clearedSnap);
             RecordingCanvas c(1920.0F, 1080.0F);
             ov.Draw(c, in.Seconds);
-            Require((!c.Regions.empty()) == expectRegion,
-                    "Bug C2: real 3DS Course Pause blits ScreenRegion strictly when animAlpha >= 0.96");
-            Require((c.FillRects > 0) == expectFadeBg,
-                    "Bug C2: real 3DS Course Pause draws clean yellow fade card when 0.02 < animAlpha < 0.96");
-            Require(c.Texts.empty(),
-                    "Bug C2: real 3DS Course Pause never draws custom button or info-band text");
+            Require(c.Regions.empty(),
+                    "Bug C2: native Course Pause NEVER blits ScreenRegion (zero PlaySceneInfoMeter bleed)");
+            Require((!c.Texts.empty()) == expectDraw && (c.FillRects > 0) == expectDraw,
+                    "Bug C2: native Course Pause draws compact card + dim scrim strictly when animAlpha > 0.02");
         }
 
-        // 3. Coin Rush Course Pause (LayoutType == 1, Menu3) also uses real 3DS ScreenRegion cleanly!
+        // 3. Coin Rush Course Pause (LayoutType == 1, Menu3) renders compact 3-button native card!
         auto crSnap = clearedSnap;
         crSnap.CommonWindowLayoutType = 1U;
         crSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
@@ -2496,14 +2639,27 @@ void TestAuditStep1Fixes() {
         crSnap.CommonWindowCursor = 2;
         crSnap.CommonWindowMenuBtnEnabledMask = 0x07U;
         (void)ov.HandleInput(in, crSnap);
-        Require(ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                "Bug C2: Coin Rush Menu3 Course Pause uses Fresh lower capture");
+        Require(Nsmb2NsmbudOverlay::IsNativeCoursePauseMenu(crSnap) &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown &&
+                    ov.CoursePauseCursor() == 2U,
+                "Bug C2: Coin Rush Menu3 Course Pause uses native AsShown path and syncs guest cursor");
         RecordingCanvas crCanvas(1920.0F, 1080.0F);
         ov.Draw(crCanvas, 20.5);
-        Require(crCanvas.Regions.size() == 1U && crCanvas.Texts.empty(),
-                "Bug C2: Coin Rush Menu3 renders real 3DS CommonWindowA ScreenRegion with zero custom text");
+        Require(crCanvas.Regions.empty() && hasText(crCanvas, "Continue") &&
+                    hasText(crCanvas, "Retry From Start") && hasText(crCanvas, "Quit"),
+                "Bug C2: Coin Rush Menu3 renders compact 3-button native Pause card");
+        const auto crLay = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(1920.0F, 1080.0F, 3U);
+        in.PointerDown = true;
+        in.PointerX = (crLay.ButtonRects[2].X + crLay.ButtonRects[2].W * 0.5F) / 1920.0F;
+        in.PointerY = (crLay.ButtonRects[2].Y + crLay.ButtonRects[2].H * 0.5F) / 1080.0F;
+        const auto crQuitTouch = ov.HandleInput(in, crSnap);
+        Require(crQuitTouch.SwallowPointer && crQuitTouch.GuestTouch &&
+                    crQuitTouch.GuestTouchX == 160U && crQuitTouch.GuestTouchY == 162U,
+                "Bug C2: Coin Rush Menu3 Quit touch maps to exact guest touch (160, 162)");
+        in.PointerDown = false;
 
-        // 4. Confirm sub-dialog (LayoutType == 3, Msg2Btn): zero ScreenRegion bleed on fade-in/out!
+        // 4. Confirm sub-dialog (LayoutType == 3, Msg2Btn): zero ScreenRegion bleed on fade-in/out,
+        //    and steady 4-rect outside-inner dim scrim once opaque!
         auto cfgSnap = clearedSnap;
         cfgSnap.CommonWindowLayoutType = 3U;
         cfgSnap.CommonWindowState = Nsmb2PanelLifecycle::Closing;
@@ -2514,6 +2670,14 @@ void TestAuditStep1Fixes() {
         ov.Draw(cfgCloseCan, 20.6);
         Require(cfgCloseCan.Regions.empty() && cfgCloseCan.FillRects > 0,
                 "Bug C2: confirm sub-dialog Closing (alpha=0.50 < 0.96) must NOT blit ScreenRegion (zero white bleed!)");
+        cfgSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        cfgSnap.CommonWindowScale = 1.0F;
+        cfgSnap.CommonWindowAlpha = 1.0F;
+        (void)ov.HandleInput(in, cfgSnap);
+        RecordingCanvas cfgActiveCan(1920.0F, 1080.0F);
+        ov.Draw(cfgActiveCan, 20.62);
+        Require(cfgActiveCan.Regions.size() == 1U && cfgActiveCan.FillRects == 4,
+                "Bug C2: Course confirm sub-dialog draws 4-rect outside-inner dim scrim + cropped ScreenRegion");
 
         // 5. World Map Pause f43 polish: Opening alpha == 0.0 hides HUD immediately while waiting
         //    for CommonWindowAlpha > 0.02F to fade in, and keeps LowerPictureMode == AsShown!
@@ -2730,8 +2894,10 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
         constexpr uint32_t kTexBtnLeft = 17U;
         constexpr uint32_t kTexBtnCenter = 18U;
         constexpr uint32_t kTexCursor = 19U;
+        constexpr uint32_t kTexCardBgCompact = 20U;
         ov.SetTestTexturesForTest(kTexSlot, kTexCoin, kTexMoon, kTexRing,
-                                  kTexCardBg, kTexCardFrame, kTexBtnLeft, kTexBtnCenter, kTexCursor);
+                                  kTexCardBg, kTexCardFrame, kTexBtnLeft, kTexBtnCenter,
+                                  kTexCursor, kTexCardBgCompact);
 
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 50.0;
@@ -2798,20 +2964,49 @@ void TestReserveBrightnessBatchingAndCpuAudit() {
                     cWmPause.Images == 17,
                 "Batched 4-button WorldMapPause must emit exactly 6 DrawCmd batches (scrim + card + buttons + text + cursor) with exact Z-order");
 
-        // 2d. Real 3DS Course Pause Menu3 (Coin Rush): 1 ScreenRegion + 1 PauseCardFrame image!
+        // 2d. Native Course Pause Menu2 (Normal) uses mTexPauseCardBgCompact (512x252)
+        //     and Menu3 (Coin Rush) uses mTexPauseCardBg (512x364), both in 6 DrawCmd batches!
+        ov.SetLanguageOverrideForTest("en");
+        Nsmb2UiGuestSnapshot normPause{};
+        normPause.Valid = true;
+        normPause.Scene = Nsmb2SceneId::Course;
+        normPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        normPause.PauseTopBgVisible = true;
+        normPause.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        normPause.CommonWindowLayoutType = 2U;
+        (void)ov.HandleInput(in, normPause);
+        RecordingCanvas cNormPause(1920.0F, 1080.0F);
+        ov.Draw(cNormPause, 50.35);
+        Require(cNormPause.Regions.empty() && cNormPause.DrawCmdBatches == 6U &&
+                    cNormPause.DrawCmdTextures[0] == 0U &&
+                    cNormPause.DrawCmdTextures[1] == kTexCardBgCompact &&
+                    cNormPause.DrawCmdTextures[2] == kTexBtnLeft &&
+                    cNormPause.DrawCmdTextures[3] == kTexBtnCenter &&
+                    cNormPause.DrawCmdTextures[4] == 0U &&
+                    cNormPause.DrawCmdTextures[5] == kTexCursor &&
+                    cNormPause.Images == 11,
+                "Batched 2-button native Course Pause must bind compact card bg (512x252) in 6 DrawCmd batches");
+
         ov.SetLanguageOverrideForTest("ja");
         Nsmb2UiGuestSnapshot crPause{};
         crPause.Valid = true;
         crPause.Scene = Nsmb2SceneId::Course;
         crPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        crPause.PauseTopBgVisible = true;
         crPause.CommonWindowState = Nsmb2PanelLifecycle::Active;
         crPause.CommonWindowLayoutType = 1U;
         (void)ov.HandleInput(in, crPause);
         RecordingCanvas cCrPause(1920.0F, 1080.0F);
         ov.Draw(cCrPause, 50.4);
-        Require(cCrPause.Regions.size() == 1U && cCrPause.DrawCmdBatches == 1U &&
-                    cCrPause.DrawCmdTextures[0] == kTexCardFrame && cCrPause.Texts.empty(),
-                "Real 3DS Coin Rush Course Pause must emit 1 ScreenRegion + 1 PauseCardFrame DrawCmd with zero custom text");
+        Require(cCrPause.Regions.empty() && cCrPause.DrawCmdBatches == 6U &&
+                    cCrPause.DrawCmdTextures[0] == 0U &&
+                    cCrPause.DrawCmdTextures[1] == kTexCardBg &&
+                    cCrPause.DrawCmdTextures[2] == kTexBtnLeft &&
+                    cCrPause.DrawCmdTextures[3] == kTexBtnCenter &&
+                    cCrPause.DrawCmdTextures[4] == 0U &&
+                    cCrPause.DrawCmdTextures[5] == kTexCursor &&
+                    cCrPause.Images == 14,
+                "Batched 3-button native Coin Rush Course Pause must bind 512x364 card bg in 6 DrawCmd batches");
 
         // 2e. WorldMapFullView dynamic pill sizing across long localized strings (Russian/German)
         //     and Frame-0 invisible alpha<=0.02 touch guard on WorldMapPause.
@@ -3235,26 +3430,18 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                 "Saving... dialog must remain in unified CoursePauseHideHud with consistent box & dim scrim");
     }
 
-    // 2. Course Pause Info Bands (World-Stage name, Star Coins, Best Coins, live Progress Bar, Controls):
+    // 2. Compact Native Course Pause & Course Metadata Reader (clean, uncluttered, cohesive with World Map Pause):
     {
-        // 2a. Exact geometry at both 720p and 1080p: zero overlap with lifted PAUSE (+76.0F) or PauseCardRect!
+        // 2a. Exact geometry at both 720p and 1080p: balanced clearance below +60.0F lifted PAUSE banner!
         for (const auto& [cw, ch] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
-            const auto pause = Nsmb2NsmbudOverlay::ComputePauseMenuLayout(cw, ch);
-            const auto info = Nsmb2NsmbudOverlay::ComputeCoursePauseInfoLayout(cw, ch, true);
-            const float liftedPauseVisualBottom = ch * ((120.0F - 76.0F + 14.5F) / 240.0F);
-            Require(info.HeaderBand.Valid() && info.FooterBand.Valid() && info.ProgressTrack.Valid(),
-                    "Course Pause header, footer, and progress track rects must all be valid");
-            Require(info.HeaderBand.Y >= liftedPauseVisualBottom &&
-                        info.HeaderBand.Y + info.HeaderBand.H <= pause.PauseCardRect.Y - 4.0F,
-                    "Course Pause header band must sit cleanly between lifted PAUSE banner and Pause card");
-            Require(info.FooterBand.Y >= pause.PauseCardRect.Y + pause.PauseCardRect.H + 4.0F &&
-                        info.FooterBand.Y + info.FooterBand.H <= ch - 10.0F,
-                    "Course Pause footer band must sit cleanly below Pause card inside screen bounds");
-            Require(info.ProgressTrack.X > info.FooterBand.X &&
-                        info.ProgressTrack.X + info.ProgressTrack.W < info.FooterBand.X + info.FooterBand.W &&
-                        info.ProgressTrack.Y > info.FooterBand.Y &&
-                        info.ProgressTrack.Y + info.ProgressTrack.H < info.FooterBand.Y + info.FooterBand.H,
-                    "Course progress bar must sit strictly inside Course Pause footer band");
+            const auto pause2 = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(cw, ch, 2U);
+            const auto pause3 = Nsmb2NsmbudOverlay::ComputeCoursePauseLayout(cw, ch, 3U);
+            const float liftedPauseVisualBottom = ch * ((120.0F - 60.0F + 14.5F) / 240.0F);
+            Require(pause2.PauseCardRect.Valid() && pause3.PauseCardRect.Valid(),
+                    "Compact 2-button and 3-button Course Pause rects must be valid");
+            Require(pause2.PauseCardRect.Y > liftedPauseVisualBottom + 32.0F * (ch / 720.0F) &&
+                        pause3.PauseCardRect.Y > liftedPauseVisualBottom + 12.0F * (ch / 720.0F),
+                    "Compact Course Pause cards must sit cleanly below +60.0F lifted PAUSE banner");
         }
 
         // 2b. FormatCourseLabel across normal, Tower(13), Castle(15), Ghost(11), A(7), C(9),
@@ -3332,8 +3519,10 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                     std::fabs(snap.CourseP2Progress - 0.55F) < 0.01F,
                 "Course Pause snapshot must populate world/stage, best coins, and live 1P+2P radar progress");
 
-        // Render Course Pause and verify real 3DS CommonWindowA ScreenRegion with ZERO custom text/Reserve/info bands!
+        // Render Course Pause and verify clean compact native Course Pause (Continue / Return to Map
+        // + steady dim scrim, ZERO ScreenRegion bleed, ZERO cluttered info bands / Reserve / Circles)!
         Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
         ov.SetLanguageOverrideForTest("en");
         ov.SetCoopActiveForDisplay(true);
         StarboardCtr::TitleOverlayInput in{};
@@ -3341,12 +3530,22 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
         in.Seconds = 40.0;
         (void)ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && ov.Visible() &&
-                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                "Real 3DS Course Pause must activate CoursePauseHideHud with Fresh lower capture");
+                    Nsmb2NsmbudOverlay::IsNativeCoursePauseMenu(snap) &&
+                    ov.LowerPictureMode() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Compact native Course Pause must activate CoursePauseHideHud with AsShown lower capture");
         RecordingCanvas cPause(1280.0F, 720.0F);
         ov.Draw(cPause, 40.1);
-        Require(cPause.Regions.size() == 1U && cPause.Texts.empty() && cPause.Circles == 0,
-                "Real 3DS Course Pause must render native CommonWindowA ScreenRegion with zero custom Reserve/info-band chrome");
+        bool sawContinue = false;
+        bool sawReturn = false;
+        bool sawClutter = false;
+        for (const auto& t : cPause.Texts) {
+            if (t == "Continue") sawContinue = true;
+            if (t == "Return to Map") sawReturn = true;
+            if (t == "World 1-1" || t == "Reserve" || t == "Bubble") sawClutter = true;
+        }
+        Require(cPause.Regions.empty() && sawContinue && sawReturn && !sawClutter &&
+                    cPause.Circles == 0 && cPause.FillRects >= 1,
+                "Compact native Course Pause must render Continue / Return to Map + dim scrim with ZERO info bands or ScreenRegion");
     }
 
     // 3. 1P vs 2P Top-Left Star Coin HUD Transparency Consistency:
@@ -3498,6 +3697,79 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
     }
 }
 
+void TestWave24bLockstepAndTitleHooks() {
+    using namespace StarboardTitle;
+    // 1. RegisterTitleHooks must disable runtime VS bool specialization for NSMB2
+    //    (eliminating 441-1431ms live UAM shader compile hitches) and mark World Map
+    //    strip Regions 3 & 4 with IgnoreLowerDimOverlay == true.
+    StarboardTitle::RegisterTitleHooks();
+    const auto& hooks = StarboardCtr::GetTitleHooks();
+    Require(!hooks.EnableRuntimeVertexBoolSpec,
+            "Wave 24B: NSMB2 RegisterTitleHooks must set EnableRuntimeVertexBoolSpec = false");
+    const auto profile = StarboardTitle::SelectProfile(std::nullopt);
+    Require(profile.LowerHudRegionCount >= 5U &&
+                !profile.LowerHudRegions[0].IgnoreLowerDimOverlay &&
+                !profile.LowerHudRegions[1].IgnoreLowerDimOverlay &&
+                !profile.LowerHudRegions[2].IgnoreLowerDimOverlay &&
+                profile.LowerHudRegions[3].IgnoreLowerDimOverlay &&
+                profile.LowerHudRegions[4].IgnoreLowerDimOverlay,
+            "Wave 24B: World Map strip Regions 3 & 4 must set IgnoreLowerDimOverlay = true (Regions 0..2 false)");
+
+    // 2. Exact 0-frame LowerHudMatchedMask + LowerHudComposedActive lockstep for World Map (-).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 70.0;
+        in.LowerHudPresent = false;
+        in.LowerMarkCount = 0U;
+
+        // Region 3 matched + composed active -> visible immediately on Frame 0 (even with 0 LowerMarks).
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        in.LowerHudComposedActive = true;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud &&
+                    ov.WorldMapProbeSeen() && ov.ShouldShowWorldMapHudBadge(),
+                "Wave 24B: Region 3 matched + composed active must show (-) immediately on Frame 0");
+
+        // Strip region matched while compose is INACTIVE (even if stale kProbeWorldMapStrip
+        // is still in LowerMarks!) -> drops immediately on Frame 0 with ZERO 2-frame ghost hold!
+        in.LowerMarkCount = 1U;
+        in.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeWorldMapStrip, 40.5F, -2.0F, 279.5F, 88.0F};
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        in.LowerHudComposedActive = false;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud &&
+                    !ov.WorldMapProbeSeen() && !ov.ShouldShowWorldMapHudBadge(),
+                "Wave 24B: strip matched with LowerHudComposedActive=false must drop (-) immediately on Frame 0");
+
+        // Region 4 matched + composed active -> visible immediately on Frame 0.
+        in.LowerMarkCount = 0U;
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 4U);
+        in.LowerHudComposedActive = true;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.WorldMapProbeSeen() && ov.ShouldShowWorldMapHudBadge(),
+                "Wave 24B: Region 4 matched + composed active must show (-) immediately on Frame 0");
+
+        // Unrelated Region 0 matched (not strip mask 3/4) with 0 LowerMarks -> must NOT show (-).
+        Nsmb2NsmbudOverlay ov2;
+        ov2.DisableAssetLoadForTest(true);
+        ov2.SetLanguageOverrideForTest("en");
+        in.LowerMarkCount = 0U;
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 0U);
+        in.LowerHudComposedActive = true;
+        (void)ov2.HandleInput(in, snap);
+        Require(!ov2.WorldMapProbeSeen() && !ov2.ShouldShowWorldMapHudBadge(),
+                "Wave 24B: non-strip LowerHudMatchedMask bit must NOT trigger World Map (-) badge");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3510,6 +3782,7 @@ int main() {
     TestReserveBrightnessBatchingAndCpuAudit();
     TestRuntimeWorldMapPauseP2ControlAndSwitchToSoloExit();
     TestWave12bSavingUiCoursePauseAndStarCoinConsistency();
+    TestWave24bLockstepAndTitleHooks();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

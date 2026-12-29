@@ -112,8 +112,12 @@ constexpr float kFilterTol = 2.5F;
         if (r.MinRight > 0.0F && d.Right < r.MinRight) {
             continue;
         }
-        if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
-            d.Top >= r.SrcTop - kFilterTol && d.Bottom <= r.SrcBottom + kFilterTol &&
+        const float padL = (r.OffscreenSlideMargin > 0.0F && d.Left < 0.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padT = (r.OffscreenSlideMargin > 0.0F && d.Top < 0.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padR = (r.OffscreenSlideMargin > 0.0F && d.Right > 320.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padB = (r.OffscreenSlideMargin > 0.0F && d.Bottom > 240.0F) ? r.OffscreenSlideMargin : 0.0F;
+        if (d.Left >= r.SrcLeft - kFilterTol - padL && d.Right <= r.SrcRight + kFilterTol + padR &&
+            d.Top >= r.SrcTop - kFilterTol - padT && d.Bottom <= r.SrcBottom + kFilterTol + padB &&
             w >= r.MinDrawWidth && w <= r.MaxDrawWidth &&
             h >= r.MinDrawHeight && h <= r.MaxDrawHeight) {
             return static_cast<int>(i);
@@ -148,8 +152,12 @@ constexpr float kFilterTol = 2.5F;
         if (r.MinRight > 0.0F && d.Right < r.MinRight) {
             continue;
         }
-        if (d.Left >= r.SrcLeft - kFilterTol && d.Right <= r.SrcRight + kFilterTol &&
-            d.Top >= r.SrcTop - kFilterTol && d.Bottom <= r.SrcBottom + kFilterTol &&
+        const float padL = (r.OffscreenSlideMargin > 0.0F && d.Left < 0.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padT = (r.OffscreenSlideMargin > 0.0F && d.Top < 0.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padR = (r.OffscreenSlideMargin > 0.0F && d.Right > 320.0F) ? r.OffscreenSlideMargin : 0.0F;
+        const float padB = (r.OffscreenSlideMargin > 0.0F && d.Bottom > 240.0F) ? r.OffscreenSlideMargin : 0.0F;
+        if (d.Left >= r.SrcLeft - kFilterTol - padL && d.Right <= r.SrcRight + kFilterTol + padR &&
+            d.Top >= r.SrcTop - kFilterTol - padT && d.Bottom <= r.SrcBottom + kFilterTol + padB &&
             w >= r.MinDrawWidth && w <= r.MaxDrawWidth &&
             h >= r.MinDrawHeight && h <= r.MaxDrawHeight) {
             return static_cast<int>(i);
@@ -531,18 +539,25 @@ void TestProfileAndLayoutBounds() {
                 profile.LowerHudRegions[1].RequiredTextureWidth == 256U &&
                 profile.LowerHudRegions[1].RequiredTextureHeight == 512U,
             "Score LowerHudRegions 0 & 1 must be right-aligned below Timer and immune to World Map 34.1px labels");
-    Require(profile.LowerHudRegions[3].RequireMatchedRegionMask == (1U << 4U) &&
+    Require(profile.LowerHudRegions[3].RequireMatchedRegionMask == 0U &&
                 !profile.LowerHudRegions[3].CountsForHudPresence &&
-                profile.LowerHudRegions[3].MaxDrawHeight >= 90.0F &&
-                profile.LowerHudRegions[3].MaxDrawHeight <= 100.0F &&
-                profile.LowerHudRegions[3].Scale >= 0.40F &&
-                profile.LowerHudRegions[3].Scale <= 0.46F &&
+                profile.LowerHudRegions[3].MinDrawWidth >= 190.0F &&
+                profile.LowerHudRegions[3].MaxDrawWidth <= 260.0F &&
+                profile.LowerHudRegions[3].RequiredTextureWidth == 8U &&
+                profile.LowerHudRegions[3].RequiredTextureHeight == 128U &&
+                profile.LowerHudRegions[3].OffscreenSlideMargin >= 96.0F &&
                 std::fabs(profile.LowerHudRegions[3].TargetY - 240.0F) < 0.01F &&
                 profile.LowerHudRegions[3].OutlinePixels == 0.0F &&
+                profile.LowerHudRegions[4].RequireMatchedRegionMask == (1U << 3U) &&
                 !profile.LowerHudRegions[4].CountsForHudPresence &&
-                profile.LowerHudRegions[4].ClipToSourceRegion &&
-                profile.LowerHudRegions[4].HasClipRect(),
-            "World Map LowerHudRegions 3 & 4 must lift compact P_MapBaceL/C/R card + nodes flush at bottom (y=240) while excluding 240px P_BasePattern_00");
+                profile.LowerHudRegions[4].MaxDrawHeight >= 90.0F &&
+                profile.LowerHudRegions[4].MaxDrawHeight <= 100.0F &&
+                profile.LowerHudRegions[4].Scale >= 0.40F &&
+                profile.LowerHudRegions[4].Scale <= 0.46F &&
+                profile.LowerHudRegions[4].OffscreenSlideMargin >= 96.0F &&
+                std::fabs(profile.LowerHudRegions[4].TargetY - 240.0F) < 0.01F &&
+                profile.LowerHudRegions[4].OutlinePixels == 0.0F,
+            "World Map LowerHudRegions 3 (P_MapBaceC self-gate) & 4 (endcaps/nodes) must lift flush at bottom with 96u slide margin");
     Require(profile.LowerHudRequiresUpper3dScene,
             "LowerHudRequiresUpper3dScene must be true to eliminate solid-black pipe-warp flash");
     for (uint8_t i = 0U; i < profile.LowerHudRegionCount; ++i) {
@@ -550,8 +565,8 @@ void TestProfileAndLayoutBounds() {
                     profile.LowerHudRegions[i].YieldGroup == 0U,
                 "Course LowerHudRegions must disable YieldToUpperUi so COURSE CLEAR! sparkles never strobe HUD");
     }
-    Require(profile.LowerDrawProbeCount == 3U,
-            "profile should register 3 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin)");
+    Require(profile.LowerDrawProbeCount == 4U,
+            "profile should register 4 overflow-free LowerDrawProbes (StarCoin + MarioIcon + WorldMapCoin + WorldMapStrip)");
     Require(profile.LowerAutoModeRuleCount == 6U,
             "profile should register 6 verified LowerScreenAutoModeRules");
     Require(profile.LowerAutoModeRules[0].EnterStreak >= 20U,
@@ -706,28 +721,30 @@ void TestProfileAndLayoutBounds() {
                 MatchLowerRegion(profile, {254.6F, 120.4F, 318.6F, 184.4F, 32U, 64U}, false, 0U) == -1,
             "CourseSelect_00 64x64 P_IconShadow must not match HUD presence");
     // World Map strip card (CourseSelect_00) verification:
-    //   - P_TotalCoin_00 matches invisible gate Region 4 (CountsForHudPresence == false)
-    //   - Rounded map-strip background card P_MapBaceL/C/R (32x90 / 239x90 / 32x90) AND
-    //     course nodes (16x16) / road lines (8x8) lift cleanly via Region 3 once bit 4 matches
+    //   - P_MapBaceC (239x90, 8x128) matches self-gating Region 3 directly (even when
+    //     P_TotalCoin_00 animates away during post-course coin tally, and during top-edge slide-in!)
+    //   - P_MapBaceL/R endcaps (32x90 / batched 302.5x90) AND CourseSelectParts nodes/roads
+    //     lift cleanly via Region 4 once Region 3 bit (1 << 3) matches
     //   - Outer lower-screen P_BasePattern_00 (320x240), World Select medallions (y=80..144),
     //     and W1..W8 labels (34.1x26.6) are 100% excluded!
-    Require(MatchLowerRegion(profile, {186.6F, 210.0F, 213.8F, 237.2F, 32U, 32U}, false, 0U) == 4,
-            "CourseSelect_00 P_TotalCoin_00 must match invisible gate LowerHudRegion 4");
-    Require(MatchLowerRegion(profile, {9.0F, -2.0F, 41.0F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {279.5F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {27.4F, 37.0F, 43.4F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {152.0F, 37.0F, 168.0F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3 &&
-                MatchLowerRegion(profile, {276.6F, 37.0F, 292.6F, 53.0F, 16U, 16U}, false, (1U << 4U)) == 3,
-            "CourseSelect P_MapBaceL/C/R card and CourseSelectParts nodes/roads must lift via LowerHudRegion 3");
+    Require(MatchLowerRegion(profile, {40.5F, -2.0F, 279.5F, 88.0F, 8U, 128U}, false, 0U) == 3 &&
+                MatchLowerRegion(profile, {40.5F, -60.0F, 279.5F, 30.0F, 8U, 128U}, false, 0U) == 3,
+            "CourseSelect_00 P_MapBaceC must match self-gating LowerHudRegion 3 both steady and sliding in");
+    Require(MatchLowerRegion(profile, {9.0F, -2.0F, 41.0F, 88.0F, 32U, 128U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {9.0F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {9.0F, -60.0F, 311.5F, 30.0F, 32U, 128U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {279.5F, -2.0F, 311.5F, 88.0F, 32U, 128U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {48.1F, 37.0F, 64.2F, 53.0F, 16U, 16U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {27.4F, 37.0F, 43.4F, 53.0F, 16U, 16U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {152.0F, 37.0F, 168.0F, 53.0F, 16U, 16U}, false, (1U << 3U)) == 4 &&
+                MatchLowerRegion(profile, {276.6F, 37.0F, 292.6F, 53.0F, 16U, 16U}, false, (1U << 3U)) == 4,
+            "CourseSelect P_MapBaceL/R endcaps and CourseSelectParts nodes/roads must lift via LowerHudRegion 4");
     Require(MatchLowerRegion(profile, {35.4F, 44.0F, 56.1F, 46.0F, 8U, 8U}, false, 0U) == -1 &&
-                MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U}, false, (1U << 4U)) == -1 &&
-                MatchLowerRegion(profile, {50.0F, 80.4F, 114.0F, 144.4F, 64U, 64U}, false, (1U << 4U)) == -1 &&
-                MatchLowerRegion(profile, {66.0F, 174.0F, 100.1F, 200.6F, 256U, 512U}, false, (1U << 4U)) == -1 &&
-                MatchLowerRegion(profile, {161.0F, 174.0F, 195.1F, 200.6F, 256U, 512U}, false, (1U << 4U)) == -1,
+                MatchLowerRegion(profile, {0.0F, 0.0F, 320.0F, 240.0F, 8U, 8U}, false, (1U << 3U)) == -1 &&
+                MatchLowerRegion(profile, {50.0F, 80.4F, 114.0F, 144.4F, 64U, 64U}, false, (1U << 3U)) == -1 &&
+                MatchLowerRegion(profile, {66.0F, 174.0F, 100.1F, 200.6F, 256U, 512U}, false, (1U << 3U)) == -1 &&
+                MatchLowerRegion(profile, {161.0F, 174.0F, 195.1F, 200.6F, 256U, 512U}, false, (1U << 3U)) == -1,
             "Outer P_BasePattern_00 (320x240), World Select medallions, and World labels must NEVER match LowerHudRegions");
 
     // Verify LowerScreenAutoModeRule classification across all major scenes.
@@ -2085,6 +2102,8 @@ void TestDynamicAtlasCoinSubTileRules() {
     const auto& hooks = StarboardCtr::GetTitleHooks();
     Require(hooks.GpuScaleForceWorldTextures,
             "NSMB2 must keep GpuScaleForceWorldTextures enabled for xBRZ + sub-tile compositing");
+    Require(hooks.GpuScaleForceLargeUnreplaced2d,
+            "NSMB2 must enable GpuScaleForceLargeUnreplaced2d for 4x EASU upscaling of 1.0x backdrops");
     Require(hooks.BuildVirtualRomFsFiles != nullptr,
             "NSMB2 must register BuildVirtualRomFsFiles for boot-time RomFS sub-tile discovery");
 

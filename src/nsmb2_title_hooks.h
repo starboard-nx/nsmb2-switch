@@ -598,9 +598,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     //     1P bottom-left / 2P mirrored bottom-left + bottom-right Reserve medallion,
     //     compact D-Pad Up cross badge, and slim borderless auto-hide P-Meter.
     //   World Map (CourseSelect_00):
-    //     Rounded map-strip card (P_MapBaceL/C/R) + course nodes & paths (Region 3,
-    //     flush at bottom TargetY=240, gated on invisible P_TotalCoin_00 Region 4),
-    //     strictly excluding P_BasePattern_00!
+    //     Rounded map-strip center card P_MapBaceC (Region 3, self-gating bit 3) +
+    //     endcaps/nodes/paths (Region 4, gated on Region 3), flush at bottom
+    //     TargetY=240 with OffscreenSlideMargin=96, strictly excluding P_BasePattern_00!
     // =========================================================================
     p.LowerHudMinLowerDraws = 4U;
     p.LowerHudRequiresUpper3dScene = true;
@@ -695,18 +695,50 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         p.AddLowerHudRegion(r);
     }
 
-    // Region 3: World Map overview strip card (P_MapBaceL+R batched [9..311.5, -2..88]
-    // 302.5x90 + P_MapBaceC [40.5..279.5, -2..88] 239x90 rounded white card) +
-    // CourseSelectParts course nodes & connecting paths ([27.4..292.6, 13.7..76.3]).
-    // SrcBounds [6..314, -4..91] and MaxDrawWidth=310 / MaxDrawHeight=96 include
-    // both P_MapBaceC and batched P_MapBaceL+R cleanly while strictly excluding
-    // P_BasePattern_00 (320x240 outer lower-screen backdrop) and World Select
-    // medallions (y=80.4..144.4). Gated on Region 4, docked compact & flush at
-    // bottom edge (TargetY=240.0, Scale=0.42F -> ~15.4% screen height, clear of
-    // Mario and World Map course nodes).
+    // Region 3: World Map overview strip center card (CourseSelect_00 P_MapBaceC
+    // [40.5..279.5, -2..88], 239x90, 8x128 PoT tr_MapBaceC_00.bclim).
+    // Self-gates Region 4 (sets matched bit 3 on EVERY frame the map strip draws,
+    // including during the post-course Total Coin tally when P_TotalCoin_00 animates
+    // and during top-edge slide-in via OffscreenSlideMargin=96). Its 190..260 x
+    // 72..96 top-center 8x128 bounds are 100% unique to CourseSelect_00!
     // Note: 1P & 2P Star/Moon Coins are rendered uniformly by Nsmb2NsmbudOverlay
     // so previously-saved coins render translucent and this-run coins render solid
     // opaque gold consistently in BOTH 1P and 2P!
+    {
+        CtrTitleProfile::LowerHudRegion r{};
+        r.SrcLeft = 36.0F;
+        r.SrcTop = -4.0F;
+        r.SrcRight = 284.0F;
+        r.SrcBottom = 91.0F;
+        r.MinDrawWidth = 190.0F;
+        r.MaxDrawWidth = 260.0F;
+        r.MinDrawHeight = 72.0F;
+        r.MaxDrawHeight = 96.0F;
+        r.RequiredTextureWidth = 8U;
+        r.RequiredTextureHeight = 128U;
+        r.AnchorX = 160.0F;
+        r.AnchorY = 88.0F;
+        r.TargetX = 200.0F;
+        r.TargetY = 240.0F;
+        r.Scale = 0.42F;
+        r.WideSide = 0.0F;
+        r.OffscreenSlideMargin = 96.0F;
+        r.OutlinePixels = 0.0F;
+        r.YieldToUpperUi = false;
+        r.YieldGroup = 0U;
+        r.CountsForHudPresence = false;
+        r.RequireHudPresence = false;
+        r.IgnoreLowerDimOverlay = true;
+        p.AddLowerHudRegion(r);
+    }
+
+    // Region 4: World Map overview strip endcaps (P_MapBaceL/R [9..311.5, -2..88],
+    // 32x90 or batched 302.5x90) + CourseSelectParts course nodes & connecting paths
+    // ([27.4..292.6, 13.7..76.3]). SrcBounds [6..314, -4..91] and MaxDrawWidth=310 /
+    // MaxDrawHeight=96 include P_MapBaceL/R and all nodes/roads cleanly while strictly
+    // excluding P_BasePattern_00 (320x240) and World Select medallions (y=80.4..144.4).
+    // Gated on Region 3 (P_MapBaceC bit 3) so in-course lower draws never match while
+    // post-course World Map arrival keeps the strip rock-solid from Frame 0!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 6.0F;
@@ -723,46 +755,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.TargetY = 240.0F;
         r.Scale = 0.42F;
         r.WideSide = 0.0F;
+        r.OffscreenSlideMargin = 96.0F;
         r.OutlinePixels = 0.0F;
         r.YieldToUpperUi = false;
         r.YieldGroup = 0U;
         r.CountsForHudPresence = false;
         r.RequireHudPresence = false;
-        r.RequireMatchedRegionMask = (1U << 4U);
-        p.AddLowerHudRegion(r);
-    }
-
-    // Region 4: Invisible CourseSelect_00 layout gate (P_TotalCoin_00 27.2x27.2
-    // 32x32 quad at [186.6..213.8, 210..237.2], drawn before CourseSelectParts).
-    // Sets matched bit 4 on Frame 0 while clipping to [0..1, 0..1] offscreen at
-    // TargetY=300 (zero visible pixels, CountsForHudPresence=false).
-    {
-        CtrTitleProfile::LowerHudRegion r{};
-        r.SrcLeft = 184.0F;
-        r.SrcTop = 208.0F;
-        r.SrcRight = 216.0F;
-        r.SrcBottom = 239.0F;
-        r.MinDrawWidth = 22.0F;
-        r.MaxDrawWidth = 32.0F;
-        r.MinDrawHeight = 22.0F;
-        r.MaxDrawHeight = 32.0F;
-        r.RequiredTextureWidth = 32U;
-        r.RequiredTextureHeight = 32U;
-        r.AnchorX = 200.0F;
-        r.AnchorY = 224.0F;
-        r.TargetX = 200.0F;
-        r.TargetY = 300.0F;
-        r.Scale = 0.01F;
-        r.WideSide = 0.0F;
-        r.ClipToSourceRegion = true;
-        r.ClipLeft = 0.0F;
-        r.ClipTop = 0.0F;
-        r.ClipRight = 1.0F;
-        r.ClipBottom = 1.0F;
-        r.YieldToUpperUi = false;
-        r.YieldGroup = 0U;
-        r.CountsForHudPresence = false;
-        r.RequireHudPresence = false;
+        r.RequireMatchedRegionMask = (1U << 3U);
+        r.IgnoreLowerDimOverlay = true;
         p.AddLowerHudRegion(r);
     }
 
@@ -771,6 +771,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     //   Probe 0: Collected StarCoin_00 sprites ONLY (64x64 PoT, 40x40..50x50)
     //   Probe 1: P_MarioA_00_00 life icon ONLY (64x64 PoT, 1 quad: 1P vs 2P)
     //   Probe 2: CourseSelect_00 World Map Total Coin icon (32x32, 1 quad)
+    //   Probe 3: CourseSelect_00 World Map strip P_MapBaceC (8x128, 1 quad)
     // =========================================================================
     {
         CtrTitleProfile::LowerDrawProbe starCoinProbe{};
@@ -801,6 +802,16 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         worldMapCoinProbe.MinHeight = 22.0F;
         worldMapCoinProbe.MaxHeight = 32.0F;
         p.AddLowerDrawProbe(worldMapCoinProbe);
+    }
+    {
+        CtrTitleProfile::LowerDrawProbe worldMapStripProbe{};
+        worldMapStripProbe.TextureWidth = 8U;
+        worldMapStripProbe.TextureHeight = 128U;
+        worldMapStripProbe.MinWidth = 190.0F;
+        worldMapStripProbe.MaxWidth = 260.0F;
+        worldMapStripProbe.MinHeight = 72.0F;
+        worldMapStripProbe.MaxHeight = 96.0F;
+        p.AddLowerDrawProbe(worldMapStripProbe);
     }
 
     // =========================================================================
@@ -1236,6 +1247,11 @@ inline void RegisterTitleHooks() noexcept {
     h.DefaultPostAoOff = true;
     h.UpscaleUnmipmappedWorldTextures = true;
     h.GpuScaleForceWorldTextures = true;
+    h.GpuScaleForceLargeUnreplaced2d = true;
+    // Precompiled shader pack already covers NSMB2's generic vertex shaders;
+    // disabling runtime VS boolean specialization (0x40) eliminates all live
+    // UAM compiles and allocator-lock hitches during play.
+    h.EnableRuntimeVertexBoolSpec = false;
     // Enable Tegra X1 GM20B hardware 2x MSAA (docked & handheld) on primary
     // top-screen 3D render targets for guaranteed locked 60.0 FPS everywhere on
     // real Switch hardware (4x/8x MSAA remain 1-click selectable in Settings ->

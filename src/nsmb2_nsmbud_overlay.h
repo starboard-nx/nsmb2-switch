@@ -103,6 +103,19 @@ class Nsmb2NsmbudOverlay {
     static constexpr uint8_t kProbeStarCoin = 0U;
     static constexpr uint8_t kProbeMarioIcon = 1U;
     static constexpr uint8_t kProbeWorldMapCoin = 2U;
+    static constexpr uint8_t kProbeWorldMapStrip = 3U;
+
+    // LowerHudRegion bitmask for CourseSelect_00 World Map strip (Region 3
+    // P_MapBaceC + Region 4 endcaps/nodes), wired directly to
+    // TitleOverlayInput::LowerHudMatchedMask & LowerHudComposedActive for exact
+    // 0-frame lockstep with the lifted strip.
+    static constexpr uint8_t kWorldMapStripRegionMask = (1U << 3U) | (1U << 4U);
+
+    [[nodiscard]] static constexpr bool IsWorldMapStripComposed(
+        const StarboardCtr::TitleOverlayInput& input) noexcept {
+        return (input.LowerHudMatchedMask & kWorldMapStripRegionMask) != 0U &&
+               input.LowerHudComposedActive;
+    }
 
     // Verified CourseSelect_00 P_MaruBase / B_OnOff centers (320x240) indexed by
     // internal World ID (0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star).
@@ -207,7 +220,8 @@ class Nsmb2NsmbudOverlay {
 
     // Fast analytic SDF pixel-buffer builders (thread-safe, unit-testable on host).
     [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildReserveRingPixels() noexcept;
-    [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildNsmb2PauseCardBgPixels() noexcept;
+    [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildNsmb2PauseCardBgPixels(
+        uint32_t w = 512U, uint32_t h = 364U) noexcept;
     [[nodiscard]] static StarboardCtr::TitleOverlayPixels BuildNsmb2PauseCardFramePixels() noexcept;
 
     ~Nsmb2NsmbudOverlay() noexcept { JoinPreloadThread(); }
@@ -401,13 +415,65 @@ class Nsmb2NsmbudOverlay {
         return {pillX, cy - pillH * 0.5F, pillW, pillH};
     }
 
-    // Disabled: Course Pause (Menu2/Menu3) renders NSMB2's real native 3DS
-    // CommonWindowA UI via DrawPauseCard ScreenRegion inside the rounded card
-    // frame (zero custom Course Pause chrome, zero redundant info bands or
-    // tiny text, and zero PlaySceneInfoMeter fade bleed via animAlpha gating).
+    // Compact, proportionally sized layout for native Course Pause menus:
+    //   - 2 buttons (Normal: Continue / Return to Map):
+    //       cardW ~ 460 px, cardH ~ 226 px at 720p, y ~ 268..494
+    //   - 3 buttons (Coin Rush: Continue / Retry From Start / Quit):
+    //       cardW ~ 468 px, cardH ~ 304 px at 720p, y ~ 240..544
+    // Uses the exact same pill height as World Map Pause (0.109F * H ~ 78.5 px
+    // at 720p), wider horizontal inset (kBtnWidthFrac = 0.855F so golden cursor
+    // brackets clear the dark card border by 24-28 px), symmetric top/bottom
+    // padding, and clean 12 px inter-pill spacing.
+    [[nodiscard]] static constexpr Nsmb2PauseMenuLayout ComputeCoursePauseLayout(
+        float canvasWidth, float canvasHeight, uint8_t buttonCount) noexcept {
+        Nsmb2PauseMenuLayout out{};
+        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F ||
+            (buttonCount != 2U && buttonCount != 3U)) {
+            return out;
+        }
+        const float s = canvasHeight / 720.0F;
+        const bool isThreeBtn = (buttonCount == 3U);
+        constexpr float kBtnWidthFrac = 0.855F;
+        const float pillH = canvasHeight * 0.109F;
+        const float padY = (isThreeBtn ? 22.5F : 28.5F) * s;
+        const float gapY = 12.0F * s;
+        float cardW = (isThreeBtn ? 468.0F : 460.0F) * s;
+        float cardH = 2.0F * padY + static_cast<float>(buttonCount) * pillH +
+                      static_cast<float>(buttonCount - 1U) * gapY;
+        const float maxW = canvasWidth - 2.0F * canvasHeight * 0.04F;
+        float fitScale = 1.0F;
+        if (cardW > maxW && maxW > 1.0F) {
+            fitScale = maxW / cardW;
+            cardW = maxW;
+            cardH *= fitScale;
+        }
+        const float cardX = (canvasWidth - cardW) * 0.5F;
+        const float cardY = (isThreeBtn ? 240.0F : 268.0F) * s;
+        out.PauseCardRect = {cardX, cardY, cardW, cardH};
+
+        const float scaledPillH = pillH * fitScale;
+        const float scaledPadY = padY * fitScale;
+        const float scaledGapY = gapY * fitScale;
+        const float pillW = cardW * kBtnWidthFrac;
+        const float pillX = cardX + (cardW - pillW) * 0.5F;
+        for (uint8_t i = 0U; i < buttonCount; ++i) {
+            const float py = cardY + scaledPadY + static_cast<float>(i) * (scaledPillH + scaledGapY);
+            out.ButtonRects[i] = {pillX, py, pillW, scaledPillH};
+        }
+        return out;
+    }
+
+    // Native Course Pause menus (Menu2 Normal / Menu3 Coin Rush) render cleanly
+    // with compact proportional framing, NSMB2 .bclim pill & cursor art, steady
+    // ~50% dim scrim, and zero ScreenRegion PlaySceneInfoMeter bleed. Confirm /
+    // wait sub-dialogs (Msg2Btn / WaitSpinner) continue using DrawPauseCard!
     [[nodiscard]] static constexpr bool IsNativeCoursePauseMenu(
-        const Nsmb2UiGuestSnapshot& /*snap*/) noexcept {
-        return false;
+        const Nsmb2UiGuestSnapshot& snap) noexcept {
+        return snap.Valid &&
+               snap.Scene == Nsmb2SceneId::Course &&
+               IsPanelVisible(snap.CommonWindowState) &&
+               (snap.CommonWindowLayoutType == 1U || snap.CommonWindowLayoutType == 2U) &&
+               !snap.CommonWindowWaitSpinner;
     }
 
     // Clean header & footer info bands framing the Course Pause card without
@@ -724,18 +790,25 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] uint8_t FullWorldMapCursor() const noexcept { return mWorldMapCursor; }
     [[nodiscard]] uint8_t WorldMapPauseCursor() const noexcept { return mWorldMapPauseCursor; }
     [[nodiscard]] uint8_t CoursePauseCursor() const noexcept { return mCoursePauseCursor; }
+    [[nodiscard]] bool WorldMapProbeSeen() const noexcept { return mWorldMapProbeSeen; }
+    [[nodiscard]] bool ShouldShowWorldMapHudBadge() const noexcept {
+        return mWorldMapProbeSeen && !mSnap.TopWipeActive && !mSnap.BottomWipeActive;
+    }
+    [[nodiscard]] float PauseModalScrimAlpha() const noexcept { return mPauseModalScrimAlpha; }
     void SetLanguageOverrideForTest(std::string_view lang) noexcept { mLangOverride = lang; }
     void DisableAssetLoadForTest(bool disable) noexcept { mSkipAssetLoadForTest = disable; }
     void SetTestTexturesForTest(uint32_t starCoinSlot, uint32_t starCoinGold,
                                 uint32_t moonCoinGold, uint32_t reserveRing,
                                 uint32_t pauseCardBg, uint32_t pauseCardFrame,
                                 uint32_t pauseBtnLeft, uint32_t pauseBtnCenter,
-                                uint32_t selectCursorCorner) noexcept {
+                                uint32_t selectCursorCorner,
+                                uint32_t pauseCardBgCompact = 0U) noexcept {
         mTexStarCoinSlot = starCoinSlot;
         mTexStarCoinGold = starCoinGold;
         mTexMoonCoinGold = moonCoinGold;
         mTexReserveRing = reserveRing;
         mTexPauseCardBg = pauseCardBg;
+        mTexPauseCardBgCompact = pauseCardBgCompact;
         mTexPauseCardFrame = pauseCardFrame;
         mTexPauseBtnLeft = pauseBtnLeft;
         mTexPauseBtnCenter = pauseBtnCenter;
@@ -750,6 +823,7 @@ class Nsmb2NsmbudOverlay {
         std::optional<StarboardCtr::TitleOverlayPixels> BubbleIcon;
         std::optional<StarboardCtr::TitleOverlayPixels> ReserveRing;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseCardBg;
+        std::optional<StarboardCtr::TitleOverlayPixels> PauseCardBgCompact;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseCardFrame;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnLeft;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseBtnCenter;
@@ -778,7 +852,8 @@ class Nsmb2NsmbudOverlay {
     void DrawWorldMapFullView(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCardBackground(StarboardCtr::TitleOverlayCanvas& canvas,
                                  const StarboardCtr::TitleOverlayRect& card,
-                                 float s, float animAlpha) const noexcept;
+                                 float s, float animAlpha,
+                                 bool compact = false) const noexcept;
     struct PausePillButtonSpec {
         StarboardCtr::TitleOverlayRect Pill{};
         std::string_view Label{};
@@ -791,17 +866,37 @@ class Nsmb2NsmbudOverlay {
                               const PausePillButtonSpec* buttons, size_t count,
                               float cardH, float s, float animAlpha,
                               std::string_view lang, float cursorPulse) const noexcept;
-    void DrawCoursePauseInfoBands(StarboardCtr::TitleOverlayCanvas& canvas,
-                                  float animAlpha, float s,
-                                  std::string_view lang) const noexcept;
-    void DrawWorldMapModalScrim(StarboardCtr::TitleOverlayCanvas& canvas,
-                                float scrimAlpha) const noexcept;
+    void DrawPauseModalScrim(StarboardCtr::TitleOverlayCanvas& canvas,
+                             float scrimAlpha) const noexcept;
     void DrawNativeCoursePause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawPauseCard(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawWorldMapPause(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
     void DrawTitleFade(StarboardCtr::TitleOverlayCanvas& canvas) noexcept;
     void RoutePauseCardTouch(const StarboardCtr::TitleOverlayInput& input,
                              StarboardCtr::TitleOverlayInputResult& res) noexcept;
+
+    // Tracks World Map strip presence with exact 0-frame lockstep when
+    // LowerHudMatchedMask / LowerHudComposedActive reports compose state, and
+    // 2-frame hold hysteresis for probe-only frames so brief 1-2 frame
+    // lower-pass skips never blink the (-) badge.
+    void UpdateWorldMapStripPresence(bool stripSeenThisFrame,
+                                     bool allowHold) noexcept {
+        if (!allowHold) {
+            mWorldMapProbeSeen = false;
+            mWorldMapProbeMissFrames = 0U;
+            return;
+        }
+        if (stripSeenThisFrame) {
+            mWorldMapProbeSeen = true;
+            mWorldMapProbeMissFrames = 0U;
+        } else if (mWorldMapProbeSeen) {
+            if (mWorldMapProbeMissFrames < 2U) {
+                ++mWorldMapProbeMissFrames;
+            } else {
+                mWorldMapProbeSeen = false;
+            }
+        }
+    }
 
     [[nodiscard]] bool IsWorldUnlocked(uint8_t worldId) const noexcept {
         if (worldId >= 9U) {
@@ -842,7 +937,9 @@ class Nsmb2NsmbudOverlay {
     std::array<bool, 3> mSavedCollected = {false, false, false};
     std::array<bool, 3> mProbeStarCoinSeen = {false, false, false};
     float mTitleFadeAlpha = 0.0F;
-    float mWorldMapScrimAlpha = 0.0F;
+    float mPauseModalScrimAlpha = 0.0F;
+    bool mWorldMapProbeSeen = false;
+    uint8_t mWorldMapProbeMissFrames = 0U;
     bool mTitleLowerScreenShown = false;
     bool mStartUpClosingActive = false;
     double mStartUpClosingStartedAt = 0.0;
@@ -881,6 +978,7 @@ class Nsmb2NsmbudOverlay {
     uint32_t mTexBubbleIcon = 0U;
     uint32_t mTexReserveRing = 0U;
     uint32_t mTexPauseCardBg = 0U;
+    uint32_t mTexPauseCardBgCompact = 0U;
     uint32_t mTexPauseCardFrame = 0U;
     uint32_t mTexPauseBtnLeft = 0U;
     uint32_t mTexPauseBtnCenter = 0U;

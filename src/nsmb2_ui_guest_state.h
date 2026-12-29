@@ -550,7 +550,7 @@ inline constexpr uint32_t kLytPaneScaleYOff = 0x44U;
 inline constexpr uint32_t kLytPaneAlphaOff = 0xB4U;
 inline constexpr uint32_t kLytPaneGlbAlphaOff = 0xB5U;
 inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42880000U;    // +68.0F (centered with 0.50H card)
-inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42980000U; // +76.0F (leaves room for Course Info header)
+inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42700000U; // +60.0F (balanced ~32-44 px above compact Course Pause card)
 
 // GameInfo reserve-item slots (9 = empty / none).
 inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;

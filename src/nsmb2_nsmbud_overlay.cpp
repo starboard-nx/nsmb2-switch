@@ -247,24 +247,29 @@ StarboardCtr::TitleOverlayPixels Nsmb2NsmbudOverlay::BuildReserveRingPixels() no
     return out;
 }
 
-// Fast analytic-SDF full NSMB2 CommonWindowA Pause card background (512x364):
-// soft outer drop shadow, single muted dark gray-brown rounded border directly
-// meeting the sunny-yellow 45-degree striped interior, subtle inner bevel shade,
-// and 4 bold dark metallic corner screws.
-StarboardCtr::TitleOverlayPixels Nsmb2NsmbudOverlay::BuildNsmb2PauseCardBgPixels() noexcept {
-    constexpr uint32_t kW = 512U;
-    constexpr uint32_t kH = 364U;
+// Fast analytic-SDF full NSMB2 CommonWindowA Pause card background (512x364 for
+// 4-button World Map Pause / 3-button Coin Rush, or 512x252 compact for 2-button
+// Course Pause): soft outer drop shadow, single muted dark gray-brown rounded
+// border directly meeting the sunny-yellow 45-degree striped interior, subtle
+// inner bevel shade, and 4 circular dark metallic corner screws.
+StarboardCtr::TitleOverlayPixels Nsmb2NsmbudOverlay::BuildNsmb2PauseCardBgPixels(
+    uint32_t w, uint32_t h) noexcept {
+    if (w < 64U || h < 64U) {
+        return {};
+    }
+    const uint32_t kW = w;
+    const uint32_t kH = h;
     constexpr float kPadX = 6.0F;
     constexpr float kPadTop = 4.0F;
     constexpr float kPadBot = 8.0F;
     constexpr float kLeft = kPadX;
-    constexpr float kRight = static_cast<float>(kW) - kPadX;
+    const float kRight = static_cast<float>(kW) - kPadX;
     constexpr float kTop = kPadTop;
-    constexpr float kBottom = static_cast<float>(kH) - kPadBot;
-    constexpr float kHalfW = (kRight - kLeft) * 0.5F;
-    constexpr float kHalfH = (kBottom - kTop) * 0.5F;
-    constexpr float kCx = (kLeft + kRight) * 0.5F;
-    constexpr float kCy = (kTop + kBottom) * 0.5F;
+    const float kBottom = static_cast<float>(kH) - kPadBot;
+    const float kHalfW = (kRight - kLeft) * 0.5F;
+    const float kHalfH = (kBottom - kTop) * 0.5F;
+    const float kCx = (kLeft + kRight) * 0.5F;
+    const float kCy = (kTop + kBottom) * 0.5F;
     constexpr float kCornerR = 13.0F;
     constexpr float kOuterRim = 3.6F;
     constexpr float kAa = 0.85F;
@@ -674,7 +679,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     // Inspect lower-screen draw probes (<= 4 quads total!).
     bool mario1PSeen = false;
     bool mario2PSeen = false;
-    bool worldMapProbeSeen = false;
+    bool worldMapCoinSeen = false;
+    bool worldMapStripSeen = false;
     std::array<bool, 3> collected1P = {false, false, false};
     std::array<bool, 3> collected2P = {false, false, false};
 
@@ -709,10 +715,21 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         } else if (m.Probe == kProbeWorldMapCoin) {
             if (m.Left >= 182.0F && m.Right <= 218.0F &&
                 m.Top >= 206.0F && m.Bottom <= 240.0F) {
-                worldMapProbeSeen = true;
+                worldMapCoinSeen = true;
+            }
+        } else if (m.Probe == kProbeWorldMapStrip) {
+            if (m.Left >= 34.0F && m.Right <= 286.0F &&
+                m.Top >= -100.0F && m.Bottom <= 94.0F) {
+                worldMapStripSeen = true;
             }
         }
     }
+    const bool stripMaskMatched =
+        (input.LowerHudMatchedMask & kWorldMapStripRegionMask) != 0U;
+    const bool stripComposed = IsWorldMapStripComposed(input);
+    const bool stripUncomposed = stripMaskMatched && !input.LowerHudComposedActive;
+    const bool worldMapProbeSeen =
+        stripComposed || (!stripUncomposed && (worldMapStripSeen || worldMapCoinSeen));
 
     const bool is2P = (snap.Valid && snap.CourseStarCoinsValid)
         ? snap.CourseIs2P
@@ -866,27 +883,36 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         mCourseHudSeenLowerHud = false;
     }
 
-    // Maintain rock-steady ~50% World Map modal dim scrim across ALL World Map
-    // Pause / Save / Saving / Progress-Saved phases (native PauseTop_00 N_Bg_00
-    // is only 25% dim -> complement with 0.66x scrim [alpha ~84 -> 0.75*(1-84/255)=0.50];
-    // when N_Bg_00 is absent -> 1.0x scrim [alpha 128 -> 0.50], giving 1:1 matched
-    // dimming with zero brightness jump and zero undimmed Save screens!).
-    const bool worldMapModalActive =
-        snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
+    const bool allowWorldMapHold =
+        onWorldMap && !stripUncomposed &&
+        !(snap.Valid && (snap.TopWipeActive || snap.BottomWipeActive)) &&
+        input.UpperFadeAlpha < 0.05F;
+    UpdateWorldMapStripPresence(worldMapProbeSeen, allowWorldMapHold);
+
+    // Maintain rock-steady ~50% Pause modal dim scrim across BOTH World Map
+    // (Pause / Save / Saving / Progress-Saved) AND Course (Pause / confirm
+    // sub-dialogs). Native PauseTop_00 N_Bg_00 is only 25% dim -> complement
+    // with 0.66x scrim [alpha ~84 -> 0.75*(1-84/255)=0.50]; when N_Bg_00 is
+    // absent -> 1.0x scrim [alpha 128 -> 0.50], giving 1:1 matched dimming
+    // with zero brightness jump across bright courses and sub-dialogs!
+    const bool modalScrimActive =
+        snap.Valid &&
+        (snap.Scene == Nsmb2SceneId::CourseSelect ||
+         snap.Scene == Nsmb2SceneId::Course) &&
         (mMode == Nsmb2OverlayMode::WorldMapPause ||
          mMode == Nsmb2OverlayMode::CoursePauseHideHud);
-    if (worldMapModalActive) {
+    if (modalScrimActive) {
         const float targetScrim = snap.PauseTopBgVisible ? 0.66F : 1.0F;
-        if (mWorldMapScrimAlpha <= 0.01F && mMode == Nsmb2OverlayMode::CoursePauseHideHud) {
-            mWorldMapScrimAlpha = targetScrim;
+        if (mPauseModalScrimAlpha <= 0.01F && mMode == Nsmb2OverlayMode::CoursePauseHideHud) {
+            mPauseModalScrimAlpha = targetScrim;
         } else {
-            mWorldMapScrimAlpha += (targetScrim - mWorldMapScrimAlpha) * 0.45F;
-            if (std::fabs(targetScrim - mWorldMapScrimAlpha) < 0.02F) {
-                mWorldMapScrimAlpha = targetScrim;
+            mPauseModalScrimAlpha += (targetScrim - mPauseModalScrimAlpha) * 0.45F;
+            if (std::fabs(targetScrim - mPauseModalScrimAlpha) < 0.02F) {
+                mPauseModalScrimAlpha = targetScrim;
             }
         }
     } else {
-        mWorldMapScrimAlpha = 0.0F;
+        mPauseModalScrimAlpha = 0.0F;
     }
 
     // Prevent LowerHudRegion lifting on Title/FileSelect/Option/Shop/CoinRush/
@@ -943,7 +969,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     case Nsmb2OverlayMode::WorldMapHud:
         res.SuppressAutoModal = true;
-        if (!input.SettingsMenuOpen && input.PointerDown) {
+        if (ShouldShowWorldMapHudBadge() && !input.SettingsMenuOpen && input.PointerDown) {
             const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
@@ -1173,18 +1199,18 @@ void Nsmb2NsmbudOverlay::RoutePauseCardTouch(
         (mSnap.CommonWindowAnimValid && mSnap.CommonWindowAlpha <= 0.02F)) {
         return;
     }
-    const auto layout = ComputePauseMenuLayout(mLastCanvasW, mLastCanvasH);
     const float px = input.PointerX * mLastCanvasW;
     const float py = input.PointerY * mLastCanvasH;
     if (IsNativeCoursePauseMenu(mSnap)) {
         const uint8_t btnCount = (mSnap.CommonWindowLayoutType == 1U) ? 3U : 2U;
+        const auto courseLayout = ComputeCoursePauseLayout(mLastCanvasW, mLastCanvasH, btnCount);
         // Exact 3DS CommonWindowA N_BtnAll_02..04 touch Y centers (120 - y_bclan):
         //   Menu2: y=+29 -> 91, y=-17 -> 137
         //   Menu3: y=+50 -> 70, y=+4 -> 116, y=-42 -> 162
         constexpr std::array<uint16_t, 2> kMenu2TouchY = {91U, 137U};
         constexpr std::array<uint16_t, 3> kMenu3TouchY = {70U, 116U, 162U};
         for (uint8_t i = 0U; i < btnCount; ++i) {
-            const Rect btn = ComputeCoursePauseButtonRect(layout.PauseCardRect, btnCount, i);
+            const Rect& btn = courseLayout.ButtonRects[i];
             if (btn.Valid() && px >= btn.X && px <= btn.X + btn.W &&
                 py >= btn.Y && py <= btn.Y + btn.H) {
                 res.SwallowPointer = true;
@@ -1198,15 +1224,16 @@ void Nsmb2NsmbudOverlay::RoutePauseCardTouch(
                 return;
             }
         }
-        if (layout.PauseCardRect.Valid() &&
-            px >= layout.PauseCardRect.X &&
-            px <= layout.PauseCardRect.X + layout.PauseCardRect.W &&
-            py >= layout.PauseCardRect.Y &&
-            py <= layout.PauseCardRect.Y + layout.PauseCardRect.H) {
+        if (courseLayout.PauseCardRect.Valid() &&
+            px >= courseLayout.PauseCardRect.X &&
+            px <= courseLayout.PauseCardRect.X + courseLayout.PauseCardRect.W &&
+            py >= courseLayout.PauseCardRect.Y &&
+            py <= courseLayout.PauseCardRect.Y + courseLayout.PauseCardRect.H) {
             res.SwallowPointer = true;
         }
         return;
     }
+    const auto layout = ComputePauseMenuLayout(mLastCanvasW, mLastCanvasH);
     const Rect inner = ComputePauseCardInnerRect(layout.PauseCardRect);
     if (!inner.Valid()) {
         return;
@@ -1252,7 +1279,8 @@ Nsmb2NsmbudOverlay::PreloadedAssetBundle
 Nsmb2NsmbudOverlay::BuildPreloadedAssetBundle() noexcept {
     PreloadedAssetBundle bundle{};
     bundle.ReserveRing = BuildReserveRingPixels();
-    bundle.PauseCardBg = BuildNsmb2PauseCardBgPixels();
+    bundle.PauseCardBg = BuildNsmb2PauseCardBgPixels(512U, 364U);
+    bundle.PauseCardBgCompact = BuildNsmb2PauseCardBgPixels(512U, 252U);
     bundle.PauseCardFrame = BuildNsmb2PauseCardFramePixels();
 
     DarcArchiveCache cache{};
@@ -1347,6 +1375,7 @@ void Nsmb2NsmbudOverlay::UploadPreloadedBundle(PreloadedAssetBundle& bundle) noe
     upload(mTexBubbleIcon, bundle.BubbleIcon);
     upload(mTexReserveRing, bundle.ReserveRing);
     upload(mTexPauseCardBg, bundle.PauseCardBg);
+    upload(mTexPauseCardBgCompact, bundle.PauseCardBgCompact);
     upload(mTexPauseCardFrame, bundle.PauseCardFrame);
     upload(mTexPauseBtnLeft, bundle.PauseBtnLeft);
     upload(mTexPauseBtnCenter, bundle.PauseBtnCenter);
@@ -1733,10 +1762,12 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
-    // CourseSelect_00 world nodes, connecting paths, Mario/Luigi, Castles, and
-    // Towers are lifted directly with true alpha transparency by PICA
-    // LowerHudRegion 6 (zero opaque card background or gray frame!). Draw only
-    // the compact (-) Switch badge cleanly tucked beside the floating strip.
+    // CourseSelect_00 P_MapBace card & nodes/paths are lifted directly by PICA
+    // LowerHudRegions 3 & 4. Gate (-) strictly on strip probe presence & open
+    // wipes so (-) never floats alone when the World Map strip is hidden!
+    if (!ShouldShowWorldMapHudBadge()) {
+        return;
+    }
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
@@ -1755,7 +1786,8 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const float t = EaseOutQuad(static_cast<float>((seconds - mModeEnteredAt) / 0.06));
+    const float dt = std::max(0.020F, static_cast<float>(seconds - mModeEnteredAt));
+    const float t = EaseOutQuad(dt / 0.06F);
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);
@@ -1822,12 +1854,15 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
 }
 
 void Nsmb2NsmbudOverlay::DrawPauseCardBackground(
-    Canvas& canvas, const Rect& card, float s, float animAlpha) const noexcept {
-    if (mTexPauseCardBg != 0U) {
+    Canvas& canvas, const Rect& card, float s, float animAlpha, bool compact) const noexcept {
+    const bool useCompact = compact && (mTexPauseCardBgCompact != 0U);
+    const uint32_t tex = useCompact ? mTexPauseCardBgCompact : mTexPauseCardBg;
+    if (tex != 0U) {
+        const float texInnerH = useCompact ? 240.0F : 352.0F;
         const float padX = card.W * (6.0F / 500.0F);
-        const float padTop = card.H * (4.0F / 352.0F);
-        const float padBot = card.H * (8.0F / 352.0F);
-        canvas.Image(mTexPauseCardBg,
+        const float padTop = card.H * (4.0F / texInnerH);
+        const float padBot = card.H * (8.0F / texInnerH);
+        canvas.Image(tex,
                      {card.X - padX, card.Y - padTop, card.W + 2.0F * padX, card.H + padTop + padBot},
                      0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
     } else {
@@ -2006,7 +2041,7 @@ std::string Nsmb2NsmbudOverlay::FormatCourseLabel(
     return out;
 }
 
-void Nsmb2NsmbudOverlay::DrawWorldMapModalScrim(
+void Nsmb2NsmbudOverlay::DrawPauseModalScrim(
     Canvas& canvas, float scrimAlpha) const noexcept {
     if (scrimAlpha <= 0.01F) {
         return;
@@ -2015,262 +2050,18 @@ void Nsmb2NsmbudOverlay::DrawWorldMapModalScrim(
     canvas.FillRect({0.0F, 0.0F, canvas.Width(), canvas.Height()}, Rgba(6, 10, 22, a), 0.0F);
 }
 
-void Nsmb2NsmbudOverlay::DrawCoursePauseInfoBands(
-    Canvas& canvas, float animAlpha, float s, std::string_view lang) const noexcept {
-    if (!mSnap.Valid || mSnap.Scene != Nsmb2SceneId::Course || mSnap.IsToadHouse ||
-        animAlpha <= 0.02F) {
-        return;
-    }
-    const float w = canvas.Width();
-    const float h = canvas.Height();
-    const bool showProgress = mSnap.CourseProgressValid && mSnap.CourseProgressVisible;
-    const auto info = ComputeCoursePauseInfoLayout(w, h, showProgress);
-    const auto tr = [&](std::string_view key) noexcept -> std::string_view {
-        const char* t = TranslateNsmb2UiText(key, lang);
-        return (t != nullptr && t[0] != '\0') ? std::string_view(t) : key;
-    };
-
-    const uint32_t pillBg = ScaleAlpha(Rgba(16, 22, 36, 214), animAlpha);
-    const uint32_t pillBorder = ScaleAlpha(Rgba(246, 198, 48, 220), animAlpha);
-    const uint32_t pillShadow = ScaleAlpha(Rgba(6, 8, 14, 120), animAlpha);
-    const float borderW = std::max(1.5F, 2.0F * s);
-
-    // 1. Header Info Pill (World-Stage name + 3 Star/Moon Coins + Best Coin Record)
-    if (info.HeaderBand.Valid() && mSnap.CourseInfoValid) {
-        const Rect& hdr = info.HeaderBand;
-        const float rad = hdr.H * 0.48F;
-        canvas.FillRect({hdr.X, hdr.Y + 2.5F * s, hdr.W, hdr.H}, pillShadow, rad);
-        canvas.FillRect(hdr, pillBg, rad);
-        canvas.StrokeRect(hdr, pillBorder, rad, borderW);
-
-        const float cy = hdr.Y + hdr.H * 0.5F;
-        const float padX = 20.0F * s;
-
-        // Left: World-Stage name (e.g. "World 1-1", "World 1-Tower", "World 1-Castle")
-        const std::string stageLabel = FormatCourseLabel(mSnap.CourseWorld, mSnap.CourseStage, lang);
-        float titleSz = 19.5F * s;
-        const float maxTitleW = hdr.W * 0.37F;
-        auto titleTs = canvas.MeasureText(Font::Title, titleSz, stageLabel);
-        if (titleTs.W > maxTitleW && titleTs.W > 1.0F) {
-            titleSz *= (maxTitleW / titleTs.W);
-            titleTs = canvas.MeasureText(Font::Title, titleSz, stageLabel);
-        }
-        const float titleX = hdr.X + padX;
-        const float titleY = MeasureCenteredTextOrigin(
-            canvas, Font::Title, titleSz, stageLabel, 0.0F, cy).Y;
-        canvas.Text(Font::Title, titleSz, titleX, titleY + 1.5F * s,
-                    ScaleAlpha(Rgba(0, 0, 0, 145), animAlpha), stageLabel);
-        canvas.Text(Font::Title, titleSz, titleX, titleY,
-                    ScaleAlpha(Rgba(255, 248, 214, 255), animAlpha), stageLabel);
-
-        // Center: 3 Star/Moon Coin slots (consistent uncollected / translucent-saved / opaque-live!)
-        const float coinDiam = 26.0F * s;
-        const float coinPitch = 30.0F * s;
-        const float coinsCenterX = hdr.X + hdr.W * 0.50F;
-        const uint32_t coinTex =
-            (mIsMoonCoinCourse && mTexMoonCoinGold != 0U) ? mTexMoonCoinGold : mTexStarCoinGold;
-        for (size_t i = 0U; i < 3U; ++i) {
-            const float ccx = coinsCenterX + (static_cast<float>(i) - 1.0F) * coinPitch;
-            const float r = coinDiam * 0.5F;
-            const Rect cr{ccx - r, cy - r, coinDiam, coinDiam};
-            const bool live = mLiveCollected[i];
-            const bool saved = mSavedCollected[i];
-            if (!live) {
-                canvas.FillCircle(ccx, cy, r * 0.86F, ScaleAlpha(Rgba(10, 14, 24, 128), animAlpha));
-                if (mTexStarCoinSlot != 0U) {
-                    canvas.Image(mTexStarCoinSlot, cr, 0.0F, 0.0F, 1.0F, 1.0F,
-                                 ScaleAlpha(saved ? Rgba(248, 244, 226, 92) : Rgba(248, 244, 226, 175), animAlpha));
-                } else {
-                    canvas.StrokeCircle(ccx, cy, r * 0.82F,
-                                        ScaleAlpha(Rgba(248, 244, 226, 175), animAlpha), std::max(1.2F, 1.6F * s));
-                }
-            }
-            if (live || saved) {
-                const uint32_t tint = ScaleAlpha(live ? kColWhite : Rgba(255, 246, 200, 142), animAlpha);
-                if (coinTex != 0U) {
-                    canvas.Image(coinTex, cr, 0.0F, 0.0F, 1.0F, 1.0F, tint);
-                } else {
-                    canvas.FillCircle(ccx, cy, r * 0.82F,
-                                      ScaleAlpha(live ? kColCoinGold : Rgba(250, 200, 32, 148), animAlpha));
-                }
-            }
-        }
-
-        // Right: Best Coin Record badge
-        char bestBuf[48]{};
-        const std::string_view bestLbl = tr("Best");
-        if (mSnap.CourseBestCoins > 0U) {
-            std::snprintf(bestBuf, sizeof(bestBuf), "%.*s %u",
-                          static_cast<int>(bestLbl.size()), bestLbl.data(),
-                          static_cast<unsigned>(mSnap.CourseBestCoins));
-        } else {
-            std::snprintf(bestBuf, sizeof(bestBuf), "%.*s --",
-                          static_cast<int>(bestLbl.size()), bestLbl.data());
-        }
-        const std::string_view bestStr(bestBuf);
-        float bestSz = 16.5F * s;
-        const float maxBestW = hdr.W * 0.30F;
-        auto bestTs = canvas.MeasureText(Font::Title, bestSz, bestStr);
-        if (bestTs.W > maxBestW && bestTs.W > 1.0F) {
-            bestSz *= (maxBestW / bestTs.W);
-            bestTs = canvas.MeasureText(Font::Title, bestSz, bestStr);
-        }
-        const float bestTextX = hdr.X + hdr.W - padX - bestTs.W;
-        const float bestTextY = MeasureCenteredTextOrigin(
-            canvas, Font::Title, bestSz, bestStr, 0.0F, cy).Y;
-        // Mini gold coin emblem just left of Best text
-        const float coinR = 7.5F * s;
-        const float coinCx = bestTextX - coinR - 6.0F * s;
-        canvas.FillCircle(coinCx, cy + 1.0F * s, coinR, ScaleAlpha(Rgba(12, 10, 6, 130), animAlpha));
-        canvas.FillCircle(coinCx, cy, coinR, ScaleAlpha(Rgba(252, 208, 42, 255), animAlpha));
-        canvas.StrokeCircle(coinCx, cy, coinR, ScaleAlpha(Rgba(158, 96, 12, 240), animAlpha), std::max(1.0F, 1.4F * s));
-        canvas.FillRect({coinCx - 1.5F * s, cy - 3.8F * s, 3.0F * s, 7.6F * s},
-                        ScaleAlpha(Rgba(186, 120, 14, 210), animAlpha), 1.0F * s);
-        canvas.Text(Font::Title, bestSz, bestTextX, bestTextY + 1.5F * s,
-                    ScaleAlpha(Rgba(0, 0, 0, 140), animAlpha), bestStr);
-        canvas.Text(Font::Title, bestSz, bestTextX, bestTextY,
-                    ScaleAlpha(Rgba(255, 224, 92, 255), animAlpha), bestStr);
-    }
-
-    // 2. Footer Pill (Live Course Progress Bar + Compact Switch Controls Hint)
-    if (info.FooterBand.Valid()) {
-        const Rect& ftr = info.FooterBand;
-        const float rad = showProgress ? (18.0F * s) : (ftr.H * 0.48F);
-        canvas.FillRect({ftr.X, ftr.Y + 2.5F * s, ftr.W, ftr.H}, pillShadow, rad);
-        canvas.FillRect(ftr, pillBg, rad);
-        canvas.StrokeRect(ftr, pillBorder, rad, borderW);
-
-        if (showProgress && info.ProgressTrack.Valid()) {
-            const Rect& trk = info.ProgressTrack;
-            const float trkCy = trk.Y + trk.H * 0.5F;
-            const float trkRad = trk.H * 0.5F;
-
-            // Recessed track base
-            canvas.FillRect(trk, ScaleAlpha(Rgba(44, 54, 76, 220), animAlpha), trkRad);
-            canvas.StrokeRect(trk, ScaleAlpha(Rgba(255, 255, 255, 70), animAlpha), trkRad, std::max(1.0F, 1.2F * s));
-
-            // Filled progress up to furthest active player
-            const float leadProg = mSnap.CourseP2ProgressValid
-                ? std::max(mSnap.CourseP1Progress, mSnap.CourseP2Progress)
-                : mSnap.CourseP1Progress;
-            const float fillW = std::clamp(leadProg, 0.0F, 1.0F) * trk.W;
-            if (fillW > 2.0F * s) {
-                canvas.FillRect({trk.X, trk.Y, fillW, trk.H},
-                                ScaleAlpha(Rgba(252, 206, 54, 245), animAlpha), trkRad);
-            }
-
-            // Start cap dot (left) & Goal Flagpole emblem (right)
-            const float startX = trk.X;
-            const float goalX = trk.X + trk.W;
-            canvas.FillCircle(startX, trkCy, 5.5F * s, ScaleAlpha(Rgba(240, 244, 252, 240), animAlpha));
-            canvas.StrokeCircle(startX, trkCy, 5.5F * s, ScaleAlpha(Rgba(36, 44, 64, 240), animAlpha), std::max(1.0F, 1.5F * s));
-
-            // Goal flagpole at right end
-            const float poleTop = trkCy - 12.0F * s;
-            const float poleBot = trkCy + 8.0F * s;
-            canvas.FillRect({goalX - 1.3F * s, poleTop, 2.6F * s, poleBot - poleTop},
-                            ScaleAlpha(Rgba(244, 246, 252, 245), animAlpha), 1.0F * s);
-            canvas.FillCircle(goalX, poleTop, 3.0F * s, ScaleAlpha(Rgba(255, 218, 58, 255), animAlpha));
-            canvas.FillTriangle(goalX + 1.2F * s, poleTop + 1.0F * s,
-                                goalX + 13.0F * s, poleTop + 5.0F * s,
-                                goalX + 1.2F * s, poleTop + 9.5F * s,
-                                ScaleAlpha(Rgba(242, 62, 48, 245), animAlpha));
-
-            // Checkpoint Flag marker along track (when stage has a midpoint flag)
-            if (mSnap.CourseHasMidFlag) {
-                const float flagX = trk.X + std::clamp(mSnap.CourseMidFlagProgress, 0.05F, 0.95F) * trk.W;
-                const float fTop = trkCy - 11.0F * s;
-                const float fBot = trkCy + 7.0F * s;
-                canvas.FillRect({flagX - 1.1F * s, fTop, 2.2F * s, fBot - fTop},
-                                ScaleAlpha(Rgba(235, 240, 248, 235), animAlpha), 0.8F * s);
-                const uint32_t flagCol = mSnap.CourseMidFlagReached
-                    ? Rgba(244, 62, 52, 255)
-                    : Rgba(180, 192, 214, 225);
-                canvas.FillTriangle(flagX + 1.0F * s, fTop + 0.5F * s,
-                                    flagX + 10.5F * s, fTop + 4.0F * s,
-                                    flagX + 1.0F * s, fTop + 8.0F * s,
-                                    ScaleAlpha(flagCol, animAlpha));
-            }
-
-            // Live Mario (M) and Luigi (L) progress markers
-            const auto drawPlayerDot = [&](float prog, float dyOff, uint32_t fill, std::string_view ch) {
-                const float px = trk.X + std::clamp(prog, 0.0F, 1.0F) * trk.W;
-                const float py = trkCy + dyOff;
-                const float dotR = 8.5F * s;
-                canvas.FillCircle(px, py + 1.0F * s, dotR, ScaleAlpha(Rgba(8, 10, 16, 150), animAlpha));
-                canvas.FillCircle(px, py, dotR, ScaleAlpha(fill, animAlpha));
-                canvas.StrokeCircle(px, py, dotR, ScaleAlpha(Rgba(255, 250, 235, 245), animAlpha), std::max(1.2F, 1.6F * s));
-                const float lfSz = 11.5F * s;
-                canvas.TextCentered(Font::Title, lfSz, px, py,
-                                    ScaleAlpha(kColWhite, animAlpha), ch);
-            };
-            const bool closePlayers = mSnap.CourseP2ProgressValid &&
-                                      std::fabs(mSnap.CourseP1Progress - mSnap.CourseP2Progress) < 0.045F;
-            if (mSnap.CourseP2ProgressValid) {
-                drawPlayerDot(mSnap.CourseP2Progress, closePlayers ? 3.5F * s : 0.0F,
-                              Rgba(38, 178, 68, 255), "L");
-            }
-            drawPlayerDot(mSnap.CourseP1Progress, closePlayers ? -3.5F * s : 0.0F,
-                          Rgba(226, 40, 34, 255), "M");
-        }
-
-        // Compact Switch controls hint row (bottom half when progress bar shown, centered otherwise)
-        const float hintCy = showProgress ? (ftr.Y + ftr.H - 21.0F * s) : (ftr.Y + ftr.H * 0.5F);
-        const float fSz = 14.5F * s;
-        const float gSz = 16.5F * s;
-        const std::string_view reserveStr = tr("Reserve");
-        const std::string_view bubbleStr = tr("Bubble");
-        const auto tsReserve = canvas.MeasureText(Font::Text, fSz, reserveStr);
-        const float dpadDiam = 18.0F * s;
-        const float reserveBlockW = dpadDiam + 7.0F * s + tsReserve.W;
-
-        const bool showCoopBubble = mIs2PCourse || mSnap.CourseIs2P || mSnap.NetCoopActive;
-        float totalHintW = reserveBlockW;
-        float bubbleBlockW = 0.0F;
-        const float sepW = 28.0F * s;
-        if (showCoopBubble) {
-            const auto tsBubble = canvas.MeasureText(Font::Text, fSz, bubbleStr);
-            bubbleBlockW = gSz * 1.15F + 10.0F * s + gSz * 1.15F + 7.0F * s + tsBubble.W;
-            totalHintW += sepW + bubbleBlockW;
-        }
-        float hx = ftr.X + (ftr.W - totalHintW) * 0.5F;
-        DrawSwitchDpadUpBadge(canvas, hx + dpadDiam * 0.5F, hintCy, dpadDiam * 0.5F, s, animAlpha);
-        hx += dpadDiam + 7.0F * s;
-        const float reserveY = MeasureCenteredTextOrigin(
-            canvas, Font::Text, fSz, reserveStr, 0.0F, hintCy).Y;
-        canvas.Text(Font::Text, fSz, hx, reserveY,
-                    ScaleAlpha(Rgba(242, 246, 255, 245), animAlpha), reserveStr);
-        hx += tsReserve.W;
-
-        if (showCoopBubble) {
-            // Subtle dot separator
-            canvas.FillCircle(hx + sepW * 0.5F, hintCy, 2.2F * s,
-                              ScaleAlpha(Rgba(246, 198, 48, 180), animAlpha));
-            hx += sepW;
-            canvas.ButtonGlyph(B::L, hx + gSz * 0.55F, hintCy, gSz, animAlpha);
-            hx += gSz * 1.15F;
-            canvas.TextCentered(Font::Text, fSz, hx + 5.0F * s, hintCy,
-                                ScaleAlpha(Rgba(210, 218, 232, 210), animAlpha), "+");
-            hx += 10.0F * s;
-            canvas.ButtonGlyph(B::R, hx + gSz * 0.55F, hintCy, gSz, animAlpha);
-            hx += gSz * 1.15F + 7.0F * s;
-            const float bubbleY = MeasureCenteredTextOrigin(
-                canvas, Font::Text, fSz, bubbleStr, 0.0F, hintCy).Y;
-            canvas.Text(Font::Text, fSz, hx, bubbleY,
-                        ScaleAlpha(Rgba(242, 246, 255, 245), animAlpha), bubbleStr);
-        }
-    }
-}
-
 void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) noexcept {
-    // 100% native Course Pause card matching DrawWorldMapPause's silky alpha
-    // fade-in/out (zero ScreenRegion -> zero white PlaySceneInfoMeter bleed!):
-    //   - Menu2 (LayoutType 2, Normal):    Continue / Return to Map
-    //   - Menu3 (LayoutType 1, Coin Rush): Continue / Retry From Start / Quit
+    // 100% native compact Course Pause card cohesive with DrawWorldMapPause
+    // (zero ScreenRegion -> zero white PlaySceneInfoMeter bleed, zero cluttered
+    // info bands, steady ~50% dim scrim over bright courses!):
+    //   - Menu2 (LayoutType 2, Normal):    Continue / Return to Map (512x252 compact card)
+    //   - Menu3 (LayoutType 1, Coin Rush): Continue / Retry From Start / Quit (512x364 card)
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
-    const auto layout = ComputePauseMenuLayout(w, h);
+    const bool isCoinRushMenu = (mSnap.CommonWindowLayoutType == 1U);
+    const uint8_t btnCount = isCoinRushMenu ? 3U : 2U;
+    const auto layout = ComputeCoursePauseLayout(w, h, btnCount);
     const Rect& baseCard = layout.PauseCardRect;
     if (!baseCard.Valid()) {
         return;
@@ -2306,13 +2097,19 @@ void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) n
     };
 
     const Rect card = scaleRect(baseCard);
-    DrawPauseCardBackground(canvas, card, s, animAlpha);
+
+    // 0. Steady ~50% dim scrim over bright courses (modulated smoothly with animAlpha).
+    if (mSnap.Valid && mSnap.Scene == Nsmb2SceneId::Course && mPauseModalScrimAlpha > 0.01F) {
+        DrawPauseModalScrim(canvas, mPauseModalScrimAlpha * animAlpha);
+    }
+
+    // 1. Authentic NSMB2 CommonWindowA yellow-striped card background
+    //    (512x252 compact for 2-button Normal, 512x364 for 3-button Coin Rush).
+    DrawPauseCardBackground(canvas, card, s, animAlpha, btnCount == 2U);
 
     const std::string lang = mLangOverride.empty()
         ? StarboardCtr::TitleActiveLanguageCode()
         : std::string(mLangOverride);
-    const bool isCoinRushMenu = (mSnap.CommonWindowLayoutType == 1U);
-    const uint8_t btnCount = isCoinRushMenu ? 3U : 2U;
     const std::array<std::string_view, 3> enKeys = isCoinRushMenu
         ? std::array<std::string_view, 3>{{"Continue", "Retry From Start", "Quit"}}
         : std::array<std::string_view, 3>{{"Continue", "Return to Map", ""}};
@@ -2324,7 +2121,7 @@ void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) n
             (mSnap.CommonWindowMenuBtnEnabledMask & static_cast<uint8_t>(1U << i)) == 0U;
         const bool selected = !disabled && (i == mCoursePauseCursor);
         const float bump = 1.0F + (selected ? 0.016F : 0.0F);
-        const Rect baseBtn = scaleRect(ComputeCoursePauseButtonRect(baseCard, btnCount, i));
+        const Rect baseBtn = scaleRect(layout.ButtonRects[i]);
         const char* localizedPtr = TranslateNsmb2UiText(enKeys[i], lang);
         specs[i] = {
             {
@@ -2339,28 +2136,30 @@ void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) n
             0.0F,
         };
     }
-    DrawPausePillButtons(canvas, specs.data(), btnCount, card.H, s, animAlpha, lang, cursorPulse);
-    DrawCoursePauseInfoBands(canvas, animAlpha, s, lang);
+    // Use 4-button reference height (0.50H * animScale) so text drop-shadow
+    // thickness matches DrawWorldMapPause identically.
+    const float refCardH = h * 0.50F * animScale;
+    DrawPausePillButtons(canvas, specs.data(), btnCount, refCardH, s, animAlpha, lang, cursorPulse);
 }
 
 void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept {
-    // Keep bright World Map evenly dimmed behind ALL World Map Save / Confirm /
-    // Saving / Progress-Saved phases (including brief transition gaps where
-    // CommonWindowA closes between "Save your progress?" and "Saving...").
-    const bool drawWmScrim =
-        mSnap.Valid && mSnap.Scene == Nsmb2SceneId::CourseSelect && mWorldMapScrimAlpha > 0.01F;
+    // Keep bright World Map and Course scenes evenly dimmed behind ALL Pause /
+    // Save / Confirm / Saving / Progress-Saved phases (including brief World Map
+    // transition gaps where CommonWindowA closes between "Save your progress?"
+    // and "Saving...").
+    const bool drawModalScrim =
+        mSnap.Valid &&
+        (mSnap.Scene == Nsmb2SceneId::CourseSelect || mSnap.Scene == Nsmb2SceneId::Course) &&
+        mPauseModalScrimAlpha > 0.01F;
     // Render main Course Pause menus (Menu2/Menu3) 100% natively so Opening and
     // Closing fade smoothly with ZERO white PlaySceneInfoMeter bleed!
     if (!IsPanelVisible(mSnap.CommonWindowState)) {
-        if (drawWmScrim) {
-            DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
+        if (drawModalScrim && mSnap.Scene == Nsmb2SceneId::CourseSelect) {
+            DrawPauseModalScrim(canvas, mPauseModalScrimAlpha);
         }
         return;
     }
     if (IsNativeCoursePauseMenu(mSnap)) {
-        if (drawWmScrim) {
-            DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
-        }
         DrawNativeCoursePause(canvas, seconds);
         return;
     }
@@ -2370,8 +2169,8 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
     const auto layout = ComputePauseMenuLayout(w, h);
     const Rect& baseCard = layout.PauseCardRect;
     if (!baseCard.Valid()) {
-        if (drawWmScrim) {
-            DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
+        if (drawModalScrim) {
+            DrawPauseModalScrim(canvas, mPauseModalScrimAlpha);
         }
         return;
     }
@@ -2381,8 +2180,8 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
     float animAlpha = 1.0F;
     if (mSnap.CommonWindowAnimValid) {
         if (mSnap.CommonWindowScale < 0.25F || mSnap.CommonWindowAlpha <= 0.02F) {
-            if (drawWmScrim) {
-                DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
+            if (drawModalScrim) {
+                DrawPauseModalScrim(canvas, mPauseModalScrimAlpha);
             }
             return;
         }
@@ -2407,8 +2206,8 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
     // blit ScreenRegion + rounded frame ONLY once P_YellowBase_00 is opaque
     // (animAlpha >= 0.96F) so white PlaySceneInfoMeter can NEVER bleed through!
     if (mSnap.CommonWindowAnimValid && animAlpha < 0.96F) {
-        if (drawWmScrim) {
-            DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
+        if (drawModalScrim) {
+            DrawPauseModalScrim(canvas, mPauseModalScrimAlpha);
         }
         DrawPauseCardBackground(canvas, card, s, animAlpha);
         return;
@@ -2416,18 +2215,18 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
 
     const Rect inner = ComputePauseCardInnerRect(card);
     if (!inner.Valid()) {
-        if (drawWmScrim) {
-            DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha);
+        if (drawModalScrim) {
+            DrawPauseModalScrim(canvas, mPauseModalScrimAlpha);
         }
         return;
     }
 
-    // 0. Draw World Map dim scrim strictly OUTSIDE `inner` because ScreenRegion
+    // 0. Draw modal dim scrim strictly OUTSIDE `inner` because ScreenRegion
     //    blits underneath the ImGui overlay pass -- keeping the Save/Confirm/
     //    Saving dialog panel, white buttons, and spinner 100% crisp and bright!
-    if (drawWmScrim) {
+    if (drawModalScrim) {
         const uint8_t a =
-            static_cast<uint8_t>(std::clamp(mWorldMapScrimAlpha * 128.0F + 0.5F, 0.0F, 136.0F));
+            static_cast<uint8_t>(std::clamp(mPauseModalScrimAlpha * 128.0F + 0.5F, 0.0F, 136.0F));
         const uint32_t scrim = Rgba(6, 10, 22, a);
         canvas.FillRect({0.0F, 0.0F, w, inner.Y}, scrim, 0.0F);
         canvas.FillRect({0.0F, inner.Y + inner.H, w, h - (inner.Y + inner.H)}, scrim, 0.0F);
@@ -2533,8 +2332,8 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
     const Rect card = scaleRect(baseCard);
 
     // 0. Steady World Map dim scrim when PauseTop_00's native N_Bg_00 is not visible.
-    if (mSnap.Valid && mSnap.Scene == Nsmb2SceneId::CourseSelect && mWorldMapScrimAlpha > 0.01F) {
-        DrawWorldMapModalScrim(canvas, mWorldMapScrimAlpha * animAlpha);
+    if (mSnap.Valid && mSnap.Scene == Nsmb2SceneId::CourseSelect && mPauseModalScrimAlpha > 0.01F) {
+        DrawPauseModalScrim(canvas, mPauseModalScrimAlpha * animAlpha);
     }
 
     // 1. Authentic NSMB2 CommonWindowA yellow-striped card background (512x364).
@@ -2602,6 +2401,7 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     freeTex(mTexBubbleIcon);
     freeTex(mTexReserveRing);
     freeTex(mTexPauseCardBg);
+    freeTex(mTexPauseCardBgCompact);
     freeTex(mTexPauseCardFrame);
     freeTex(mTexPauseBtnLeft);
     freeTex(mTexPauseBtnCenter);
@@ -2633,7 +2433,9 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     mModeFrames = 0U;
     mIsMoonCoinCourse = false;
     mTitleFadeAlpha = 0.0F;
-    mWorldMapScrimAlpha = 0.0F;
+    mPauseModalScrimAlpha = 0.0F;
+    mWorldMapProbeSeen = false;
+    mWorldMapProbeMissFrames = 0U;
     mTitleLowerScreenShown = false;
     mStartUpClosingActive = false;
     mStartUpClosingStartedAt = 0.0;
