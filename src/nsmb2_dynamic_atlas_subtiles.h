@@ -143,14 +143,15 @@ struct RectU16 {
 
 // Non-overlapping 8px-aligned static bands inside Pa0 (512x512, origin 0,0)
 // that strictly avoid every animated 24x24 cell:
-//   - Row 0 (y=0..24):   coin(360,0), coin_blue(384,0), coin_tsuuka(408,0), block_renga(480,0)
-//   - Row 1 (y=24..48):  block_hatena(0,24), block_gold(312,24)
-//   - Row 3 (y=72..96):  tsuta vines(240,72)
+//   - Row 0 (y=0..24):    coin(360,0), coin_blue(384,0), coin_tsuuka(408,0), block_renga(480,0)
+//   - Row 1 (y=24..48):   block_hatena(0,24), block_gold(312,24)
+//   - Row 3 (y=72..96):   tsuta vines(240,72)
 //   - Row 9 (y=216..240): coin_red(96,216), coin_red2(480,216)
 //   - Row 10 (y=240..264): coin_blue2(0,240)
-// Because none of these 12 bands overlap any animated tile, Pa0 static terrain
+//   - Row 12 (y=288..312): animated stage cell at (384,288)
+// Because none of these 15 bands overlap any animated tile, Pa0 static terrain
 // matches immediately on FullRefresh AND incurs zero re-hashing on animated frames!
-inline constexpr std::array<RectU16, 12U> kPa0StaticBands = {{
+inline constexpr std::array<RectU16, 15U> kPa0StaticBands = {{
     {  0U,   0U, 360U,  24U},
     {432U,   0U,  48U,  24U},
     { 24U,  24U, 288U,  24U},
@@ -162,7 +163,30 @@ inline constexpr std::array<RectU16, 12U> kPa0StaticBands = {{
     {  0U, 216U,  96U,  24U},
     {120U, 216U, 360U,  24U},
     { 24U, 240U, 488U,  24U},
-    {  0U, 264U, 512U, 248U},
+    {  0U, 264U, 512U,  24U},
+    {  0U, 288U, 384U,  24U},
+    {408U, 288U, 104U,  24U},
+    {  0U, 312U, 512U, 200U},
+}};
+
+// Non-overlapping 8px-aligned static bands inside animated Pa1 (512x512, origin
+// 512,0; e.g. M_Toride/M_Nohara) that strictly avoid animated cells:
+//   - Row 2 (y=48..72):  (360,48) 144x24 -> atlas (872,48)
+//   - Row 3 (y=72..96):  (96,72)  144x24 -> atlas (608,72)
+//   - Row 4 (y=96..120): Jumpblock (336,96) 24x24 -> atlas (848,96)
+inline constexpr std::array<RectU16, 12U> kPa1AnimStaticBands = {{
+    {  0U,   0U, 512U,  48U},
+    {  0U,  48U, 360U,  24U},
+    {  0U,  72U,  96U,  24U},
+    {240U,  72U, 272U,  24U},
+    {  0U,  96U, 336U,  24U},
+    {360U,  96U, 152U,  24U},
+    {  0U, 120U, 512U,  72U},
+    {  0U, 192U, 512U,  64U},
+    {  0U, 256U, 512U,  64U},
+    {  0U, 320U, 512U,  64U},
+    {  0U, 384U, 512U,  64U},
+    {  0U, 448U, 512U,  64U},
 }};
 
 // Verified animated 24x24 tile strip placements inside NSMB2's 1024x1024 ETC1A4
@@ -632,9 +656,9 @@ inline void AppendNsmb2UnitSarcSubTileRules(
                 continue;
             }
             if (quadIdx == 0U) {
-                // Pa0 (J_*): emit 12 non-overlapping static bands avoiding all
+                // Pa0 (J_*): emit 15 non-overlapping static bands avoiding all
                 // animated 24x24 cells so Pa0 matches immediately even after
-                // frame-0 coin/block/vine updates and adds 0 per-frame hash cost.
+                // frame-0 coin/block/vine/castle updates and adds 0 per-frame hash cost.
                 for (const auto& band : subtile_detail::kPa0StaticBands) {
                     const uint64_t rawHash = Fast::Deko3d::HashSubTileRawBlocks(
                         img.RawBlocks, 512U, 512U, kNsmb2PaAtlasFormat,
@@ -659,30 +683,31 @@ inline void AppendNsmb2UnitSarcSubTileRules(
                     emitRule(rule);
                 }
             } else if (quadIdx == 1U && hasPa1Anim) {
-                // Pa1 (M_* with animated tiles like M_Toride/M_Nohara): split into
-                // 8 clean 512x64 horizontal strips so non-animated rows always hit
-                // HD pack sheets even after conveyor/flower animations start.
-                for (uint16_t sy = 0U; sy < 512U; sy = static_cast<uint16_t>(sy + 64U)) {
+                // Pa1 (M_* with animated tiles like M_Toride/M_Nohara): emit 12
+                // non-overlapping static bands avoiding animated conveyor/jump
+                // cells so static castle/terrain rows match immediately with
+                // zero per-frame hash/blit collision.
+                for (const auto& band : subtile_detail::kPa1AnimStaticBands) {
                     const uint64_t rawHash = Fast::Deko3d::HashSubTileRawBlocks(
                         img.RawBlocks, 512U, 512U, kNsmb2PaAtlasFormat,
-                        0U, sy, 512U, 64U);
+                        band.X, band.Y, band.W, band.H);
                     Fast::Deko3d::DynamicAtlasSubTileReplacement rule{};
                     rule.AtlasWidth = kNsmb2PaAtlasWidth;
                     rule.AtlasHeight = kNsmb2PaAtlasHeight;
                     rule.AtlasFormat = kNsmb2PaAtlasFormat;
-                    rule.CellX = qx;
-                    rule.CellY = static_cast<uint16_t>(qy + sy);
-                    rule.CellW = 512U;
-                    rule.CellH = 64U;
+                    rule.CellX = static_cast<uint16_t>(qx + band.X);
+                    rule.CellY = static_cast<uint16_t>(qy + band.Y);
+                    rule.CellW = band.W;
+                    rule.CellH = band.H;
                     rule.RawTileHash = rawHash;
                     rule.PackSourceWidth = 512U;
                     rule.PackSourceHeight = 512U;
                     rule.PackSourceFormat = kNsmb2PaAtlasFormat;
                     rule.PackSourceHash = packHash;
-                    rule.PackSrcX = 0U;
-                    rule.PackSrcY = sy;
-                    rule.PackSrcW = 512U;
-                    rule.PackSrcH = 64U;
+                    rule.PackSrcX = band.X;
+                    rule.PackSrcY = band.Y;
+                    rule.PackSrcW = band.W;
+                    rule.PackSrcH = band.H;
                     emitRule(rule);
                 }
             } else {

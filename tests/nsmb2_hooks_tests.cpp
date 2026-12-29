@@ -2396,22 +2396,55 @@ void TestDynamicAtlasCoinSubTileRules() {
             if (r.CellX == 240U && r.CellY == 72U && r.CellW == 24U && r.CellH == 24U) sawVine = true;
             if (r.CellX == 0U && r.CellY == 24U && r.CellW == 24U && r.CellH == 24U) sawHatena = true;
         }
-        Require(sawPa0 && pa0Count == 12U && sawPa1 && pa1Count == 8U &&
+        Require(sawPa0 && pa0Count == 15U && sawPa1 && pa1Count == 12U &&
                     sawPa2 && sawPa3 && sawCoin && sawVine && sawHatena,
-                "Stage atlas discovery must emit Pa0 (12 static bands), Pa1 (8 M_Toride strips), Pa2 (512x512), Pa3 (512x512), coin, vines (tsuta), and block_hatena");
+                "Stage atlas discovery must emit Pa0 (15 static bands), Pa1 (12 M_Toride bands), Pa2 (512x512), Pa3 (512x512), coin, vines (tsuta), and block_hatena");
 
-        // Verify live 1024x1024 atlas matching on Pa2 (0,512) and Pa3 (512,512)!
+        // Verify live 1024x1024 atlas matching on Pa0, Pa1, Pa2, and Pa3 even after
+        // castle animated cells mutate at Pa0(384,288) and Pa1(872,48)/(608,72)!
         Fast::Deko3d::DynamicAtlasSubTileIndex stageIndex;
         stageIndex.Build(stageRules);
         std::vector<uint8_t> liveAtlas(1024U * 1024U, 0U);
-        // Copy 64x64 8x8 ETC1A4 tiles of pa2Raw into quadrant (0, 512) = tile (0, 64)
-        // and pa3Raw into quadrant (512, 512) = tile (64, 64).
+        // Copy 64x64 8x8 ETC1A4 tiles of Pa0/Pa1/Pa2/Pa3 into quadrants (0,0)/(512,0)/(0,512)/(512,512).
         for (uint32_t ty = 0U; ty < 64U; ++ty) {
+            std::memcpy(liveAtlas.data() + (static_cast<size_t>(ty) * 128U + 0U) * 64U,
+                        pa0Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
+            std::memcpy(liveAtlas.data() + (static_cast<size_t>(ty) * 128U + 64U) * 64U,
+                        pa1Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
             std::memcpy(liveAtlas.data() + (static_cast<size_t>(64U + ty) * 128U + 0U) * 64U,
                         pa2Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
             std::memcpy(liveAtlas.data() + (static_cast<size_t>(64U + ty) * 128U + 64U) * 64U,
                         pa3Raw.data() + (static_cast<size_t>(ty) * 64U) * 64U, 64U * 64U);
         }
+        // Mutate castle animated cells in Pa0(384,288 24x24) and Pa1(872,48 144x24, 608,72 144x24).
+        const auto mutateRect = [&](uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
+            for (uint32_t ty = ry / 8U; ty < (ry + rh) / 8U; ++ty) {
+                for (uint32_t tx = rx / 8U; tx < (rx + rw) / 8U; ++tx) {
+                    const size_t off = (static_cast<size_t>(ty) * 128U + tx) * 64U;
+                    liveAtlas[off] ^= 0xFFU;
+                }
+            }
+        };
+        mutateRect(384U, 288U, 24U, 24U);
+        mutateRect(872U, 48U, 144U, 24U);
+        mutateRect(608U, 72U, 144U, 24U);
+
+        const std::array<Fast::Deko3d::DirtyAtlasRect, 1U> topDirty{{{0U, 0U, 1024U, 512U}}};
+        std::vector<const Fast::Deko3d::DynamicAtlasSubTileReplacement*> topMatches;
+        stageIndex.MatchTouchedCells(1024U, 1024U, 13U, liveAtlas, topDirty, topMatches);
+        Require(topMatches.size() == 27U,
+                "All 15 Pa0 static bands + 12 Pa1 static bands must still match after castle animated cells mutate");
+
+        const std::array<Fast::Deko3d::DirtyAtlasRect, 3U> animDirty{{
+            {384U, 288U, 24U, 24U},
+            {872U, 48U, 144U, 24U},
+            {608U, 72U, 144U, 24U},
+        }};
+        std::vector<const Fast::Deko3d::DynamicAtlasSubTileReplacement*> animCollisions;
+        stageIndex.MatchTouchedCells(1024U, 1024U, 13U, liveAtlas, animDirty, animCollisions);
+        Require(animCollisions.empty(),
+                "Castle animated dirty rects must have zero overlap/collision with Pa0/Pa1 static bands");
+
         const std::array<Fast::Deko3d::DirtyAtlasRect, 1U> fullDirty{{{0U, 512U, 1024U, 512U}}};
         std::vector<const Fast::Deko3d::DynamicAtlasSubTileReplacement*> quadMatches;
         stageIndex.MatchTouchedCells(1024U, 1024U, 13U, liveAtlas, fullDirty, quadMatches);
