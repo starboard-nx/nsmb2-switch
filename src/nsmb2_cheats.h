@@ -77,8 +77,12 @@ namespace nsmb2_cheats {
 
 // Synthetic PC sentinel range reserved for NSMB2 Gameplay Cheats (disjoint from
 // Nsmb2RuntimeHooks 0xFFFF0210..0xFFFF0218 and Nsmb2CoopHooks 0xFFFF0240..0xFFFF029C).
-inline constexpr uint32_t kCheatPowerupStepPc         = 0xFFFF02B0U;
-inline constexpr uint32_t kCheatFallbackTickPreHookPc = 0xFFFF02B4U;
+inline constexpr uint32_t kCheatPowerupStepPc             = 0xFFFF02B0U;
+inline constexpr uint32_t kCheatFallbackTickPreHookPc     = 0xFFFF02B4U;
+inline constexpr uint32_t kCheatModelSetPowerupHookPc     = 0xFFFF02B8U;
+inline constexpr uint32_t kCheatModelStartMegaBlinkHookPc = 0xFFFF02BCU;
+inline constexpr uint32_t kCheatModelStopMegaBlinkHookPc  = 0xFFFF02C0U;
+inline constexpr uint32_t kCheatModelGetWorldScaleHookPc  = 0xFFFF02C4U;
 
 // Verified guest struct offsets (bit-for-bit identical across all 10 worldwide builds).
 struct Offsets {
@@ -147,6 +151,14 @@ struct Offsets {
     static constexpr uint32_t kPlayerVtableStartStarman = 0x3FCU; // (this, bool silent, int frames)
     static constexpr uint32_t kPlayerVtableStopStarman  = 0x404U; // (this)
     static constexpr uint32_t kModelMgrVtableStopMega   = 0x080U; // (mModelMgr)
+    static constexpr uint32_t kModelMgrMegaArchive      = 0x0B4U; // ResArchive* (Player/Mario_Big)
+    static constexpr uint32_t kModelMgrBodySlot4        = 0x0C8U; // Model* mBodyModels[4] (Mega)
+    static constexpr uint32_t kModelMgrHeadSlot4        = 0x0DCU; // Model* mHeadModels[4] (Mega)
+    static constexpr uint32_t kModelMgrMegaBlinking     = 0x2E5U; // uint8_t
+    static constexpr uint32_t kModelVtableSetPowerupOff     = 0x05CU;
+    static constexpr uint32_t kModelVtableStartMegaBlinkOff = 0x07CU;
+    static constexpr uint32_t kModelVtableStopMegaBlinkOff  = 0x080U;
+    static constexpr uint32_t kModelVtableGetWorldScaleOff  = 0x094U;
 
     // Power-up timing constants (verified EUR disassembly)
     static constexpr int32_t  kMegaDefaultFrames    = 840;  // 14s (EUR 0x0057ED5C)
@@ -186,6 +198,14 @@ struct CheatAddresses {
     uint32_t FallbackWipeCalcOrigPc = 0U;
     uint32_t FallbackWipeCalcSlot0  = 0U;
     uint32_t FallbackWipeCalcSlot1  = 0U;
+
+    // dPlayerModel_c vtable & original PCs for Mega Mushroom fallback on courses
+    // that do not preload Player/Mario_Big / Player/Luigi_Big (e.g. World 1-1).
+    uint32_t ModelVtableAddr           = 0U;
+    uint32_t ModelSetPowerupOrigPc     = 0U; // +0x5C
+    uint32_t ModelStartMegaBlinkOrigPc = 0U; // +0x7C
+    uint32_t ModelStopMegaBlinkOrigPc  = 0U; // +0x80
+    uint32_t ModelGetWorldScaleOrigPc  = 0U; // +0x94
 };
 
 struct CheatRegionEntry {
@@ -202,6 +222,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E6130U, 0x005E9158U, 0x005E6048U, 0x005EEF50U, 0x005EC250U,
         0x00267C80U, 0x00268AACU, 0x00267EC0U, 0x002643E8U, 0x0044D64CU,
         0x00255498U, 0x005C9C90U, 0x005A86E0U,
+        0x005A0E44U, 0x002420DCU, 0x00243A54U, 0x00243230U, 0x0049C71CU,
     }},
     // USA Standard (CTR-P-ABEE, 000400000007AE00)
     {Nsmb2BuildRegion::NorthAmerica, {
@@ -210,6 +231,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E6130U, 0x005E9158U, 0x005E6048U, 0x005EEF50U, 0x005EC250U,
         0x00267C50U, 0x00268A7CU, 0x00267E90U, 0x002643B8U, 0x0044D61CU,
         0x00255468U, 0x005C9C90U, 0x005A86E0U,
+        0x005A0E44U, 0x002420ACU, 0x00243A24U, 0x00243200U, 0x0049C6ECU,
     }},
     // JPN Standard (CTR-P-ABEJ, 000400000007AD00)
     {Nsmb2BuildRegion::Japan, {
@@ -218,6 +240,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E6130U, 0x005E9158U, 0x005E6048U, 0x005EEF50U, 0x005EC250U,
         0x00267C40U, 0x00268A6CU, 0x00267E80U, 0x002643A8U, 0x0044D58CU,
         0x00255458U, 0x005C9C90U, 0x005A86E0U,
+        0x005A0E44U, 0x0024209CU, 0x00243A14U, 0x002431F0U, 0x0049C65CU,
     }},
     // KOR Standard (CTR-P-ABEK, 00040000000B8900)
     {Nsmb2BuildRegion::Korea, {
@@ -226,6 +249,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E6130U, 0x005E9198U, 0x005E6048U, 0x005EEF88U, 0x005EC290U,
         0x00267E18U, 0x00268C44U, 0x00268058U, 0x00264580U, 0x0044DD3CU,
         0x00255630U, 0x005C9E10U, 0x005A8860U,
+        0x005A0FC4U, 0x00242274U, 0x00243BECU, 0x002433C8U, 0x0049CE04U,
     }},
     // TWN/CHN Standard (CTR-P-ABEW, 00040000000B8A00)
     {Nsmb2BuildRegion::Taiwan, {
@@ -234,6 +258,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E6130U, 0x005E9198U, 0x005E6048U, 0x005EEF88U, 0x005EC290U,
         0x00267E48U, 0x00268C74U, 0x00268088U, 0x002645B0U, 0x0044DD74U,
         0x00255660U, 0x005C9E10U, 0x005A8860U,
+        0x005A0FC4U, 0x002422A4U, 0x00243C1CU, 0x002433F8U, 0x0049CF5CU,
     }},
     // EUR Special Edition (CTR-P-BMAP, 0004000000137F00)
     {Nsmb2BuildRegion::EuropeSpecial, {
@@ -242,6 +267,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E7158U, 0x005EA1C8U, 0x005E7048U, 0x005F0030U, 0x005ED2C0U,
         0x00267B98U, 0x002689C4U, 0x00267DD8U, 0x00264300U, 0x0044DB3CU,
         0x002553B0U, 0x005CAF90U, 0x005A99E0U,
+        0x005A2144U, 0x00241FF4U, 0x0024396CU, 0x00243148U, 0x0049CC00U,
     }},
     // USA Gold Edition (CTR-P-BMAE, 0004000000137E00)
     {Nsmb2BuildRegion::NorthAmericaGold, {
@@ -250,6 +276,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E7158U, 0x005EA1C8U, 0x005E7048U, 0x005F0030U, 0x005ED2C0U,
         0x00267B68U, 0x00268994U, 0x00267DA8U, 0x002642D0U, 0x0044DB04U,
         0x00255380U, 0x005CAF90U, 0x005A99E0U,
+        0x005A2144U, 0x00241FC4U, 0x0024393CU, 0x00243118U, 0x0049CBC8U,
     }},
     // JPN Gold Edition (CTR-P-BMAJ, 0004000000137D00)
     {Nsmb2BuildRegion::JapanGold, {
@@ -258,6 +285,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E7158U, 0x005EA1C8U, 0x005E7048U, 0x005F0030U, 0x005ED2C0U,
         0x00267B58U, 0x00268984U, 0x00267D98U, 0x002642C0U, 0x0044DA74U,
         0x00255370U, 0x005CAF90U, 0x005A99E0U,
+        0x005A2144U, 0x00241FB4U, 0x0024392CU, 0x00243108U, 0x0049CB38U,
     }},
     // KOR Gold Edition (CTR-P-BMAK, 0004000000143300)
     {Nsmb2BuildRegion::KoreaGold, {
@@ -266,6 +294,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E7158U, 0x005EA1C8U, 0x005E7048U, 0x005F0030U, 0x005ED2C0U,
         0x00267CA8U, 0x00268AD4U, 0x00267EE8U, 0x00264410U, 0x0044E0B4U,
         0x002554C0U, 0x005CAF90U, 0x005A99E0U,
+        0x005A2144U, 0x00242104U, 0x00243A7CU, 0x00243258U, 0x0049D170U,
     }},
     // TWN/CHN Gold Edition (CTR-P-BMAW, 0004000000143400)
     {Nsmb2BuildRegion::TaiwanGold, {
@@ -274,6 +303,7 @@ inline constexpr std::array<CheatRegionEntry, 10U> kNsmb2CheatAddressTables{{
         0x005E7158U, 0x005EA1C8U, 0x005E7048U, 0x005F0030U, 0x005ED2C0U,
         0x00267CD8U, 0x00268B04U, 0x00267F18U, 0x00264440U, 0x0044E0E4U,
         0x002554F0U, 0x005CAF90U, 0x005A99E0U,
+        0x005A2144U, 0x00242134U, 0x00243AACU, 0x00243288U, 0x0049D2C0U,
     }},
 }};
 
@@ -311,9 +341,11 @@ static_assert([]() constexpr {
                 return false;
             }
         }
-        const std::array<uint32_t, 6U> textPcs{{
+        const std::array<uint32_t, 10U> textPcs{{
             a->RequestPowerupChangePc, a->SetPowerupImmPc, a->EquipGoldBlockPc,
             a->RemoveGoldBlockPc, a->PlayerMgrStopMegaBgmPc, a->FallbackWipeCalcOrigPc,
+            a->ModelSetPowerupOrigPc, a->ModelStartMegaBlinkOrigPc,
+            a->ModelStopMegaBlinkOrigPc, a->ModelGetWorldScaleOrigPc,
         }};
         for (const uint32_t pc : textPcs) {
             if (!build.Segments.IsTextAddress(pc, 4U)) {
@@ -321,7 +353,8 @@ static_assert([]() constexpr {
             }
         }
         if (!build.Segments.IsRodataAddress(a->FallbackWipeCalcSlot0, 4U) ||
-            !build.Segments.IsRodataAddress(a->FallbackWipeCalcSlot1, 4U)) {
+            !build.Segments.IsRodataAddress(a->FallbackWipeCalcSlot1, 4U) ||
+            !build.Segments.IsRodataAddress(a->ModelVtableAddr, 0x98U)) {
             return false;
         }
         if (a->SceneMgrStateAddr != ui->SceneMgrStateAddr ||
@@ -601,6 +634,55 @@ template <typename Memory>
         }
     }
 
+    // 13. dPlayerModel_c Mega-fallback vtable & handlers (EUR 0x005A0E44)
+    //     PlayerModelMgr::setPowerup (+0x5C) and dPlayerModel_c::getWorldScale (+0x94).
+    constexpr std::array<uint32_t, 4U> kModelSetPowW{{
+        0xE92D4070U, 0xE1A04000U, 0xE1A05001U, 0xE5C0101CU,
+    }};
+    constexpr std::array<uint32_t, 4U> kModelSetPowM{{
+        0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU,
+    }};
+    constexpr std::array<uint32_t, 5U> kModelWScaleW{{
+        0xE5D0001CU, 0xE3500003U, 0x0D9F0A05U, 0x0A000003U, 0xE3500005U,
+    }};
+    constexpr std::array<uint32_t, 5U> kModelWScaleM{{
+        0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU,
+    }};
+    out.ModelSetPowerupOrigPc =
+        detail::ScanPattern(mem, textStart, textEnd, kModelSetPowW, kModelSetPowM);
+    out.ModelGetWorldScaleOrigPc =
+        detail::ScanPattern(mem, textStart, textEnd, kModelWScaleW, kModelWScaleM);
+    if (out.ModelSetPowerupOrigPc != 0U && out.ModelGetWorldScaleOrigPc != 0U &&
+        rodataEnd > rodataStart + 0x98U) {
+        using Off = Offsets;
+        for (uint32_t addr = rodataStart; addr + 0x98U <= rodataEnd; addr += 4U) {
+            uint32_t slot5c = 0U;
+            if (!mem.Read32(addr + Off::kModelVtableSetPowerupOff, &slot5c)) {
+                addr = (addr & ~0x0FFFU) + 0x0FFCU;
+                continue;
+            }
+            if (slot5c != out.ModelSetPowerupOrigPc) {
+                continue;
+            }
+            uint32_t slot94 = 0U;
+            if (!mem.Read32(addr + Off::kModelVtableGetWorldScaleOff, &slot94) ||
+                slot94 != out.ModelGetWorldScaleOrigPc) {
+                continue;
+            }
+            uint32_t slot7c = 0U;
+            uint32_t slot80 = 0U;
+            if (mem.Read32(addr + Off::kModelVtableStartMegaBlinkOff, &slot7c) &&
+                mem.Read32(addr + Off::kModelVtableStopMegaBlinkOff, &slot80) &&
+                slot7c >= textStart && slot7c < textEnd &&
+                slot80 >= textStart && slot80 < textEnd) {
+                out.ModelVtableAddr = addr;
+                out.ModelStartMegaBlinkOrigPc = slot7c;
+                out.ModelStopMegaBlinkOrigPc = slot80;
+                break;
+            }
+        }
+    }
+
     out.Valid = (out.SceneMgrStateAddr != 0U &&
                  out.StageTimerInstance != 0U &&
                  out.PlaySceneTop1PInstance != 0U &&
@@ -621,6 +703,7 @@ class Nsmb2Cheats {
         bool AddrsResolved = false;
         bool PatternScanFallback = false;
         bool FallbackHookPatched = false;
+        bool MegaFallbackHooksPatched = false;
         uint64_t TimerFreezeWrites = 0U;
         uint64_t TimerHideWrites = 0U;
         uint64_t TimerRestoreWrites = 0U;
@@ -628,6 +711,7 @@ class Nsmb2Cheats {
         uint64_t PowerupMegaRefreshes = 0U;
         uint64_t PowerupStarRefreshes = 0U;
         uint64_t PowerupGoldBlockRefreshes = 0U;
+        uint64_t MegaModelFallbacks = 0U;
         uint64_t WorldMapPowerupSyncs = 0U;
         uint64_t ChainFaults = 0U;
     };
@@ -677,7 +761,11 @@ class Nsmb2Cheats {
 
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
         return pc == nsmb2_cheats::kCheatPowerupStepPc ||
-               pc == nsmb2_cheats::kCheatFallbackTickPreHookPc;
+               pc == nsmb2_cheats::kCheatFallbackTickPreHookPc ||
+               pc == nsmb2_cheats::kCheatModelSetPowerupHookPc ||
+               pc == nsmb2_cheats::kCheatModelStartMegaBlinkHookPc ||
+               pc == nsmb2_cheats::kCheatModelStopMegaBlinkHookPc ||
+               pc == nsmb2_cheats::kCheatModelGetWorldScaleHookPc;
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {
@@ -687,6 +775,7 @@ class Nsmb2Cheats {
                mRemoveGoldBlockRequested.load(std::memory_order_acquire) ||
                mPendingStopStarmanMask != 0U ||
                mPendingRemoveGoldBlockMask != 0U ||
+               mMegaFallbackCount != 0U ||
                mStats.FallbackHookPatched;
     }
 
@@ -698,6 +787,8 @@ class Nsmb2Cheats {
         mStats.AddrsResolved = false;
         mStats.PatternScanFallback = false;
         mStats.FallbackHookPatched = false;
+        mStats.MegaFallbackHooksPatched = false;
+        ClearMegaFallbackModelMgrs();
     }
 
     void NoteStateRestored() noexcept {
@@ -715,7 +806,7 @@ class Nsmb2Cheats {
 
     // Per-frame update called from Nsmb2CheatsUpdate on the guest thread.
     template <typename Memory>
-    void Update(const Memory& mem, const Nsmb2BuildInfo* build,
+    void Update(Memory& mem, const Nsmb2BuildInfo* build,
                 const Nsmb2UiGuestSnapshot& snap, bool coopWipePatched) noexcept {
         if (!ShouldUpdate()) {
             return;
@@ -779,6 +870,7 @@ class Nsmb2Cheats {
             mGoldBlockAppliedMask = 0U;
             mPendingStopStarmanMask = 0U;
             mPendingRemoveGoldBlockMask = 0U;
+            ClearMegaFallbackModelMgrs();
             mTimerRestorePending.store(false, std::memory_order_release);
             if (curScene == Nsmb2SceneId::CourseSelect) {
                 SyncWorldMapSafePowerup(mem, netCoopActive);
@@ -786,6 +878,8 @@ class Nsmb2Cheats {
         } else {
             UpdatePauseTimer(mem);
             UpdateHideTimer(mem, isToadHouse);
+            SyncMegaModelFallbackHooks(mem);
+            ReconcileMegaFallbackPlayers(mem);
         }
 
         SyncFallbackHook(mem, coopWipePatched);
@@ -974,12 +1068,25 @@ class Nsmb2Cheats {
                 uint32_t modelVt = 0U;
                 uint32_t stopBlinkPc = 0U;
                 if (mem.Read32(playerPtr + Off::kPlayerModelMgr, &modelMgrPtr) &&
-                    nsmb2_cheats::detail::IsValidGuestPtr(modelMgrPtr) &&
-                    mem.Read32(modelMgrPtr, &modelVt) &&
-                    nsmb2_cheats::detail::IsValidGuestPtr(modelVt) &&
-                    mem.Read32(modelVt + Off::kModelMgrVtableStopMega, &stopBlinkPc) &&
-                    nsmb2_cheats::detail::IsValidGuestPtr(stopBlinkPc)) {
-                    EnqueueCall(stopBlinkPc, modelMgrPtr, 0U, 0U, 1U);
+                    nsmb2_cheats::detail::IsValidGuestPtr(modelMgrPtr)) {
+                    uint32_t body4 = 0U;
+                    const bool hasMegaModel =
+                        mem.Read32(modelMgrPtr + Off::kModelMgrBodySlot4, &body4) &&
+                        body4 != 0U;
+                    if (hasMegaModel &&
+                        mem.Read32(modelMgrPtr, &modelVt) &&
+                        nsmb2_cheats::detail::IsValidGuestPtr(modelVt) &&
+                        mem.Read32(modelVt + Off::kModelMgrVtableStopMega, &stopBlinkPc)) {
+                        const uint32_t callPc =
+                            (stopBlinkPc == nsmb2_cheats::kCheatModelStopMegaBlinkHookPc)
+                                ? mAddrs.ModelStopMegaBlinkOrigPc
+                                : stopBlinkPc;
+                        if (nsmb2_cheats::detail::IsValidGuestPtr(callPc)) {
+                            EnqueueCall(callPc, modelMgrPtr, 0U, 0U, 1U);
+                        }
+                    } else {
+                        (void)mem.Write8(modelMgrPtr + Off::kModelMgrMegaBlinking, 0U);
+                    }
                 }
                 (void)mem.Write32(playerPtr + Off::kPlayerMegaTimer, 0U);
                 if (mAddrs.RequestPowerupChangePc != 0U) {
@@ -989,6 +1096,9 @@ class Nsmb2Cheats {
 
             if (isSuitOption) {
                 const uint8_t targetSuit = static_cast<uint8_t>(desiredOpt - 1U); // 0..7
+                if (targetSuit == 5U) {
+                    SyncMegaModelFallbackHooks(mem);
+                }
                 if (curPowerup == 5U && targetSuit != 5U) {
                     queueLeaveMega(targetSuit);
                 } else if (targetSuit == 5U && hasGoldBlock) {
@@ -1094,6 +1204,14 @@ class Nsmb2Cheats {
                 return false;
             }
             target = TryRunPowerupHook(state.r, mem, mAddrs.FallbackWipeCalcOrigPc, isPaused);
+        } else if (pc == nsmb2_cheats::kCheatModelSetPowerupHookPc) {
+            target = OnModelSetPowerupPre(state.r, mem);
+        } else if (pc == nsmb2_cheats::kCheatModelStartMegaBlinkHookPc) {
+            target = OnModelStartMegaBlinkPre(state.r, mem);
+        } else if (pc == nsmb2_cheats::kCheatModelStopMegaBlinkHookPc) {
+            target = OnModelStopMegaBlinkPre(state.r, mem);
+        } else if (pc == nsmb2_cheats::kCheatModelGetWorldScaleHookPc) {
+            target = OnModelGetWorldScalePre(state.r, mem);
         }
         if (target == 0U) {
             return false;
@@ -1388,7 +1506,7 @@ class Nsmb2Cheats {
     }
 
     template <typename Memory>
-    void SyncFallbackHook(const Memory& mem, bool coopWipePatched) noexcept {
+    void SyncFallbackHook(Memory& mem, bool coopWipePatched) noexcept {
         const bool wantFallback =
             !coopWipePatched &&
             mAddrs.FallbackWipeCalcOrigPc != 0U &&
@@ -1399,34 +1517,249 @@ class Nsmb2Cheats {
 
         if (wantFallback) {
             if (!mStats.FallbackHookPatched) {
-                auto memCopy = mem;
                 const starboard::coop::SlotPatchSpec s0{
                     mAddrs.FallbackWipeCalcSlot0, mAddrs.FallbackWipeCalcOrigPc,
                     nsmb2_cheats::kCheatFallbackTickPreHookPc};
-                const auto r0 = starboard::coop::ApplySlotPatch(memCopy, s0);
+                const auto r0 = starboard::coop::ApplySlotPatch(mem, s0);
                 bool ok = (r0 == starboard::coop::SlotState::Patched);
                 if (ok && mAddrs.FallbackWipeCalcSlot1 != 0U) {
                     const starboard::coop::SlotPatchSpec s1{
                         mAddrs.FallbackWipeCalcSlot1, mAddrs.FallbackWipeCalcOrigPc,
                         nsmb2_cheats::kCheatFallbackTickPreHookPc};
-                    (void)starboard::coop::ApplySlotPatch(memCopy, s1);
+                    (void)starboard::coop::ApplySlotPatch(mem, s1);
                 }
                 mStats.FallbackHookPatched = ok;
             }
         } else if (mStats.FallbackHookPatched && !mPowerupChain.Active()) {
-            auto memCopy = mem;
             const starboard::coop::SlotPatchSpec s0{
                 mAddrs.FallbackWipeCalcSlot0, mAddrs.FallbackWipeCalcOrigPc,
                 nsmb2_cheats::kCheatFallbackTickPreHookPc};
-            const auto r0 = starboard::coop::RevertSlotPatch(memCopy, s0);
+            const auto r0 = starboard::coop::RevertSlotPatch(mem, s0);
             if (mAddrs.FallbackWipeCalcSlot1 != 0U) {
                 const starboard::coop::SlotPatchSpec s1{
                     mAddrs.FallbackWipeCalcSlot1, mAddrs.FallbackWipeCalcOrigPc,
                     nsmb2_cheats::kCheatFallbackTickPreHookPc};
-                (void)starboard::coop::RevertSlotPatch(memCopy, s1);
+                (void)starboard::coop::RevertSlotPatch(mem, s1);
             }
             mStats.FallbackHookPatched = (r0 == starboard::coop::SlotState::Patched);
         }
+    }
+
+    // Mega Mushroom fallback vtable hooks (for courses without Player/Mario_Big):
+    //   1. dPlayerModel_c::setPowerup (+0x5C): if powerup==5 and BodyModels[4] is NULL,
+    //      redirect to Super (1) so normal Mario/Luigi meshes render with zero NULL deref
+    //      and zero destructor double-free, while tracking modelMgr for 3.5x scaling.
+    //   2. dPlayerModel_c::startMegaBlink (+0x7C) & stopMegaBlink (+0x80): skip when
+    //      BodyModels[4] is NULL so blinking/exit never dereferences a missing Mega mesh.
+    //   3. dPlayerModel_c::getWorldScale (+0x94): when modelMgr is in fallback mode,
+    //      redirect r0 so `ldrb r0, [r0, #0x1C]` reads byte 0x05 from `cmp r0, #5`
+    //      at ModelGetWorldScaleOrigPc+0x10 and natively returns 3.5f in s0!
+    void ClearMegaFallbackModelMgrs() noexcept {
+        mMegaFallbackModelMgrs = {};
+        mMegaFallbackCount = 0U;
+    }
+
+    void AddMegaFallbackModelMgr(uint32_t modelMgr) noexcept {
+        if (!nsmb2_cheats::detail::IsValidGuestPtr(modelMgr)) {
+            return;
+        }
+        for (size_t i = 0U; i < mMegaFallbackCount; ++i) {
+            if (mMegaFallbackModelMgrs[i] == modelMgr) {
+                return;
+            }
+        }
+        if (mMegaFallbackCount < mMegaFallbackModelMgrs.size()) {
+            mMegaFallbackModelMgrs[mMegaFallbackCount++] = modelMgr;
+        } else {
+            mMegaFallbackModelMgrs[0] = mMegaFallbackModelMgrs[1];
+            mMegaFallbackModelMgrs[1] = modelMgr;
+        }
+    }
+
+    void RemoveMegaFallbackModelMgr(uint32_t modelMgr) noexcept {
+        for (size_t i = 0U; i < mMegaFallbackCount; ++i) {
+            if (mMegaFallbackModelMgrs[i] == modelMgr) {
+                for (size_t j = i + 1U; j < mMegaFallbackCount; ++j) {
+                    mMegaFallbackModelMgrs[j - 1U] = mMegaFallbackModelMgrs[j];
+                }
+                --mMegaFallbackCount;
+                mMegaFallbackModelMgrs[mMegaFallbackCount] = 0U;
+                return;
+            }
+        }
+    }
+
+    [[nodiscard]] bool HasMegaFallbackModelMgr(uint32_t modelMgr) const noexcept {
+        for (size_t i = 0U; i < mMegaFallbackCount; ++i) {
+            if (mMegaFallbackModelMgrs[i] == modelMgr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename Memory>
+    void SyncMegaModelFallbackHooks(Memory& mem) noexcept {
+        const bool wantPatched =
+            mAddrs.ModelVtableAddr != 0U &&
+            mAddrs.ModelSetPowerupOrigPc != 0U &&
+            mAddrs.ModelStartMegaBlinkOrigPc != 0U &&
+            mAddrs.ModelStopMegaBlinkOrigPc != 0U &&
+            mAddrs.ModelGetWorldScaleOrigPc != 0U &&
+            (SelectPowerup() == static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom) ||
+             mMegaFallbackCount != 0U ||
+             mStats.MegaFallbackHooksPatched);
+        if (!wantPatched || mStats.MegaFallbackHooksPatched) {
+            return;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        const std::array<starboard::coop::SlotPatchSpec, 4U> specs{{
+            {mAddrs.ModelVtableAddr + Off::kModelVtableSetPowerupOff,
+             mAddrs.ModelSetPowerupOrigPc, nsmb2_cheats::kCheatModelSetPowerupHookPc},
+            {mAddrs.ModelVtableAddr + Off::kModelVtableStartMegaBlinkOff,
+             mAddrs.ModelStartMegaBlinkOrigPc, nsmb2_cheats::kCheatModelStartMegaBlinkHookPc},
+            {mAddrs.ModelVtableAddr + Off::kModelVtableStopMegaBlinkOff,
+             mAddrs.ModelStopMegaBlinkOrigPc, nsmb2_cheats::kCheatModelStopMegaBlinkHookPc},
+            {mAddrs.ModelVtableAddr + Off::kModelVtableGetWorldScaleOff,
+             mAddrs.ModelGetWorldScaleOrigPc, nsmb2_cheats::kCheatModelGetWorldScaleHookPc},
+        }};
+        bool allOk = true;
+        for (const auto& spec : specs) {
+            const auto st = starboard::coop::ApplySlotPatch(mem, spec);
+            if (st != starboard::coop::SlotState::Patched) {
+                allOk = false;
+            }
+        }
+        mStats.MegaFallbackHooksPatched = allOk;
+    }
+
+    template <typename Memory>
+    void ReconcileMegaFallbackPlayers(const Memory& mem) noexcept {
+        if (!mStats.MegaFallbackHooksPatched || mAddrs.PlayerMgrInstance == 0U) {
+            return;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        uint32_t playerMgrPtr = 0U;
+        if (!mem.Read32(mAddrs.PlayerMgrInstance, &playerMgrPtr) ||
+            !nsmb2_cheats::detail::IsValidGuestPtr(playerMgrPtr)) {
+            return;
+        }
+        for (uint32_t idx = 0U; idx < 2U; ++idx) {
+            uint32_t playerPtr = 0U;
+            if (!mem.Read32(playerMgrPtr + Off::kPlayerMgrPlayers + idx * 4U, &playerPtr) ||
+                !nsmb2_cheats::detail::IsValidGuestPtr(playerPtr)) {
+                continue;
+            }
+            uint32_t modelMgrPtr = 0U;
+            uint8_t curPowerup = 0U;
+            if (!mem.Read32(playerPtr + Off::kPlayerModelMgr, &modelMgrPtr) ||
+                !nsmb2_cheats::detail::IsValidGuestPtr(modelMgrPtr) ||
+                !mem.Read8(playerPtr + Off::kPlayerPowerup, &curPowerup)) {
+                continue;
+            }
+            if (curPowerup == 5U) {
+                uint32_t megaArch = 0U;
+                uint32_t body4 = 0U;
+                uint32_t head4 = 0U;
+                const bool missingMega =
+                    !mem.Read32(modelMgrPtr + Off::kModelMgrMegaArchive, &megaArch) ||
+                    megaArch == 0U ||
+                    !mem.Read32(modelMgrPtr + Off::kModelMgrBodySlot4, &body4) ||
+                    body4 == 0U ||
+                    !mem.Read32(modelMgrPtr + Off::kModelMgrHeadSlot4, &head4) ||
+                    head4 == 0U;
+                if (missingMega) {
+                    AddMegaFallbackModelMgr(modelMgrPtr);
+                } else {
+                    RemoveMegaFallbackModelMgr(modelMgrPtr);
+                }
+            } else {
+                RemoveMegaFallbackModelMgr(modelMgrPtr);
+            }
+        }
+    }
+
+    template <typename Memory>
+    [[nodiscard]] uint32_t OnModelSetPowerupPre(uint32_t* r, const Memory& mem) noexcept {
+        if (mAddrs.ModelSetPowerupOrigPc == 0U) {
+            return 0U;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        const uint32_t modelMgr = r[0];
+        const uint32_t powerup = r[1];
+        if (powerup == 5U && nsmb2_cheats::detail::IsValidGuestPtr(modelMgr)) {
+            uint32_t megaArch = 0U;
+            uint32_t body4 = 0U;
+            uint32_t head4 = 0U;
+            const bool missingMega =
+                !mem.Read32(modelMgr + Off::kModelMgrMegaArchive, &megaArch) ||
+                megaArch == 0U ||
+                !mem.Read32(modelMgr + Off::kModelMgrBodySlot4, &body4) ||
+                body4 == 0U ||
+                !mem.Read32(modelMgr + Off::kModelMgrHeadSlot4, &head4) ||
+                head4 == 0U;
+            if (missingMega) {
+                AddMegaFallbackModelMgr(modelMgr);
+                r[1] = 1U; // Super Mario/Luigi normal model (always loaded!)
+                ++mStats.MegaModelFallbacks;
+            } else {
+                RemoveMegaFallbackModelMgr(modelMgr);
+            }
+        } else {
+            RemoveMegaFallbackModelMgr(modelMgr);
+        }
+        return mAddrs.ModelSetPowerupOrigPc;
+    }
+
+    template <typename Memory>
+    [[nodiscard]] uint32_t OnModelStartMegaBlinkPre(uint32_t* r, const Memory& mem) noexcept {
+        if (mAddrs.ModelStartMegaBlinkOrigPc == 0U) {
+            return 0U;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        uint32_t body4 = 0U;
+        if (!nsmb2_cheats::detail::IsValidGuestPtr(r[0]) ||
+            !mem.Read32(r[0] + Off::kModelMgrBodySlot4, &body4) ||
+            body4 == 0U) {
+            return r[14]; // Skip missing Mega model blink safely.
+        }
+        return mAddrs.ModelStartMegaBlinkOrigPc;
+    }
+
+    template <typename Memory>
+    [[nodiscard]] uint32_t OnModelStopMegaBlinkPre(uint32_t* r, Memory& mem) noexcept {
+        if (mAddrs.ModelStopMegaBlinkOrigPc == 0U) {
+            return 0U;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        uint32_t body4 = 0U;
+        if (!nsmb2_cheats::detail::IsValidGuestPtr(r[0]) ||
+            !mem.Read32(r[0] + Off::kModelMgrBodySlot4, &body4) ||
+            body4 == 0U) {
+            if (nsmb2_cheats::detail::IsValidGuestPtr(r[0])) {
+                (void)mem.Write8(r[0] + Off::kModelMgrMegaBlinking, 0U);
+            }
+            return r[14]; // Skip missing Mega model stop-blink safely.
+        }
+        return mAddrs.ModelStopMegaBlinkOrigPc;
+    }
+
+    template <typename Memory>
+    [[nodiscard]] uint32_t OnModelGetWorldScalePre(uint32_t* r, const Memory& mem) noexcept {
+        if (mAddrs.ModelGetWorldScaleOrigPc == 0U) {
+            return 0U;
+        }
+        if (HasMegaFallbackModelMgr(r[0]) && mAddrs.ModelGetWorldScaleOrigPc >= 0x0CU) {
+            // At ModelGetWorldScaleOrigPc + 0x10 lies `cmp r0, #5` (0xE3500005), whose
+            // little-endian byte 0 is literally 0x05. Passing r0 = origPc - 0x0C makes
+            // `ldrb r0, [r0, #0x1C]` read that 0x05 and natively load 3.5f into s0!
+            uint8_t immByte = 0U;
+            if (mem.Read8(mAddrs.ModelGetWorldScaleOrigPc + 0x10U, &immByte) &&
+                immByte == 0x05U) {
+                r[0] = mAddrs.ModelGetWorldScaleOrigPc - 0x0CU;
+            }
+        }
+        return mAddrs.ModelGetWorldScaleOrigPc;
     }
 
     std::atomic<bool> mPauseTimerEnabled{false};
@@ -1451,6 +1784,8 @@ class Nsmb2Cheats {
     uint8_t mGoldBlockAppliedMask = 0U;
     uint8_t mPendingStopStarmanMask = 0U;
     uint8_t mPendingRemoveGoldBlockMask = 0U;
+    std::array<uint32_t, 2U> mMegaFallbackModelMgrs{};
+    size_t mMegaFallbackCount = 0U;
 
     starboard::coop::GuestCallChain mPowerupChain{};
     std::array<PendingGuestCall, kMaxQueuedCalls> mCallQueue{};

@@ -4374,6 +4374,8 @@ void TestGameplayCheatsAllModesAndCoop() {
         Require(megaP1 == 840U && megaP2 == 840U,
                 "Mega Mushroom timer must refresh to 840 above the 200-frame blink threshold for both P1 and P2");
 
+        mem.Write32(kP1ModelMgr + Off::kModelMgrBodySlot4, 0x15001000U);
+        mem.Write32(kP2ModelMgr + Off::kModelMgrBodySlot4, 0x15002000U);
         cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::FireFlower));
         calls = runHookFrame(cheats, kWipeTopObj, false);
         Require(calls.size() == 5U &&
@@ -4518,6 +4520,13 @@ void TestGameplayCheatsAllModesAndCoop() {
                                  0xE2850004U, 0x30800104U, 0xE5900000U, 0xE3500000U,
                                  0x0A000002U, 0xE5901000U, 0xE5911014U, 0xE12FFF31U});
         patMem.Write32(0x0056A100U, 0x00100D00U);
+        // dPlayerModel_c Mega-fallback methods + vtable
+        writeWords(0x00100E00U, {0xE92D4070U, 0xE1A04000U, 0xE1A05001U, 0xE5C0101CU});
+        writeWords(0x00100E40U, {0xE5D0001CU, 0xE3500003U, 0x0D9F0A05U, 0x0A000003U, 0xE3500005U});
+        patMem.Write32(0x0056A200U + 0x5CU, 0x00100E00U);
+        patMem.Write32(0x0056A200U + 0x7CU, 0x00100E80U);
+        patMem.Write32(0x0056A200U + 0x80U, 0x00100EC0U);
+        patMem.Write32(0x0056A200U + 0x94U, 0x00100E40U);
         for (uint32_t a = 0x00100000U; a < kTextEnd; a += 4U) {
             uint32_t tmp = 0U;
             if (!patMem.Read32(a, &tmp)) patMem.Write32(a, 0U);
@@ -4544,8 +4553,103 @@ void TestGameplayCheatsAllModesAndCoop() {
                     scanned.RemoveGoldBlockPc == 0x00100B00U &&
                     scanned.PlayerMgrStopMegaBgmPc == 0x00100C00U &&
                     scanned.FallbackWipeCalcOrigPc == 0x00100D00U &&
-                    scanned.FallbackWipeCalcSlot0 == 0x0056A100U,
-                "ARM32 pattern-scan fallback must uniquely resolve every singleton, function, and fallback vtable slot on patched/fan-translated ROMs");
+                    scanned.FallbackWipeCalcSlot0 == 0x0056A100U &&
+                    scanned.ModelVtableAddr == 0x0056A200U &&
+                    scanned.ModelSetPowerupOrigPc == 0x00100E00U &&
+                    scanned.ModelStartMegaBlinkOrigPc == 0x00100E80U &&
+                    scanned.ModelStopMegaBlinkOrigPc == 0x00100EC0U &&
+                    scanned.ModelGetWorldScaleOrigPc == 0x00100E40U,
+                "ARM32 pattern-scan fallback must uniquely resolve every singleton, function, and vtable slot on patched/fan-translated ROMs");
+
+        // 2e. Verify Mega Mushroom fallback hooks when Player/Mario_Big is NOT loaded (e.g. World 1-1)!
+        Nsmb2Cheats megaCheats;
+        megaCheats.SetAddressesForTest(scanned);
+        megaCheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom));
+        // Seed scene = Course and PlayerMgr/ModelMgr with NULL Mega archive / BodyModels[4].
+        patMem.Write16(0x005EE928U + nsmb2_cheats::Offsets::kSceneMgrCurrentId, 16U);
+        constexpr uint32_t kPMgr = 0x14080000U;
+        constexpr uint32_t kP1Obj = 0x14081000U;
+        constexpr uint32_t kM1Obj = 0x14086000U;
+        patMem.Write32(0x005EA4C0U, kPMgr);
+        patMem.Write32(kPMgr + nsmb2_cheats::Offsets::kPlayerMgrPlayers, kP1Obj);
+        patMem.Write32(kP1Obj + nsmb2_cheats::Offsets::kPlayerModelMgr, kM1Obj);
+        patMem.Write32(kM1Obj, 0x0056A200U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrMegaArchive, 0U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrBodySlot4, 0U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrHeadSlot4, 0U);
+        Nsmb2UiGuestSnapshot courseSnap{};
+        courseSnap.Valid = true;
+        courseSnap.Scene = Nsmb2SceneId::Course;
+        megaCheats.Update(patMem, nullptr, courseSnap, true);
+        uint32_t patched5c = 0U, patched7c = 0U, patched80 = 0U, patched94 = 0U;
+        patMem.Read32(0x0056A200U + 0x5CU, &patched5c);
+        patMem.Read32(0x0056A200U + 0x7CU, &patched7c);
+        patMem.Read32(0x0056A200U + 0x80U, &patched80);
+        patMem.Read32(0x0056A200U + 0x94U, &patched94);
+        Require(megaCheats.GetStats().MegaFallbackHooksPatched &&
+                    patched5c == nsmb2_cheats::kCheatModelSetPowerupHookPc &&
+                    patched7c == nsmb2_cheats::kCheatModelStartMegaBlinkHookPc &&
+                    patched80 == nsmb2_cheats::kCheatModelStopMegaBlinkHookPc &&
+                    patched94 == nsmb2_cheats::kCheatModelGetWorldScaleHookPc,
+                "Mega Mushroom must patch all 4 dPlayerModel_c fallback vtable slots");
+
+        // Trigger setPowerup(kM1Obj, 5): must redirect r1 -> 1 (Super) and activate 3.5x scale!
+        uint32_t regs[16]{};
+        regs[0] = kM1Obj;
+        regs[1] = 5U;
+        regs[14] = 0x0027BEB8U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelSetPowerupHookPc, st, patMem, &nextPc) &&
+                    nextPc == 0x00100E00U && regs[1] == 1U &&
+                    megaCheats.GetStats().MegaModelFallbacks == 1U,
+                "setPowerup(Mega) with NULL BodyModels[4] must redirect r1=5 -> r1=1 safely");
+
+        // Trigger getWorldScale(kM1Obj): must redirect r0 so [r0 + 0x1C] reads 0x05 (3.5f)!
+        regs[0] = kM1Obj;
+        regs[14] = 0x00315474U;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelGetWorldScaleHookPc, st, patMem, &nextPc) &&
+                    nextPc == 0x00100E40U && regs[0] == (0x00100E40U - 0x0CU),
+                "getWorldScale in Mega fallback must redirect r0 to yield 0x05 -> 3.5f scale");
+        uint8_t scaleByte = 0U;
+        Require(patMem.Read8(regs[0] + 0x1CU, &scaleByte) && scaleByte == 0x05U,
+                "[r0 + 0x1C] after getWorldScale redirect must literally read 0x05");
+
+        // Trigger startMegaBlink / stopMegaBlink with NULL BodyModels[4]: must return to LR safely!
+        patMem.Write8(kM1Obj + nsmb2_cheats::Offsets::kModelMgrMegaBlinking, 1U);
+        regs[0] = kM1Obj;
+        regs[14] = 0x0027C0FCU;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelStartMegaBlinkHookPc, st, patMem, &nextPc) &&
+                    nextPc == 0x0027C0FCU,
+                "startMegaBlink with NULL BodyModels[4] must early-return to LR without crashing");
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelStopMegaBlinkHookPc, st, patMem, &nextPc) &&
+                    nextPc == 0x0027C0FCU,
+                "stopMegaBlink with NULL BodyModels[4] must early-return to LR without crashing");
+        uint8_t blinkFlag = 99U;
+        Require(patMem.Read8(kM1Obj + nsmb2_cheats::Offsets::kModelMgrMegaBlinking, &blinkFlag) &&
+                    blinkFlag == 0U,
+                "stopMegaBlink fallback must still clear mMegaBlinking flag");
+
+        // Transitioning away from Mega (setPowerup(kM1Obj, 1)) must deactivate 3.5x scale!
+        regs[0] = kM1Obj;
+        regs[1] = 1U;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelSetPowerupHookPc, st, patMem, &nextPc) &&
+                    regs[1] == 1U,
+                "Leaving Mega must leave r1 untouched");
+        regs[0] = kM1Obj;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelGetWorldScaleHookPc, st, patMem, &nextPc) &&
+                    regs[0] == kM1Obj,
+                "After leaving Mega, getWorldScale must restore normal 1.0f scale (r0 untouched)");
+
+        // When Mario_Big IS loaded (non-null archive/body4/head4), Mega passes through untouched!
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrMegaArchive, 0x15000000U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrBodySlot4, 0x15001000U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrHeadSlot4, 0x15002000U);
+        regs[0] = kM1Obj;
+        regs[1] = 5U;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelSetPowerupHookPc, st, patMem, &nextPc) &&
+                    regs[1] == 5U && megaCheats.GetStats().MegaModelFallbacks == 1U,
+                "Courses with loaded Mario_Big must use authentic BodyModels[4] untouched");
     }
 }
 

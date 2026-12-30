@@ -837,7 +837,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     if (coop.Update(mem)) {
         LogCoopStatus(coop);
     }
-    GameplayCheats().Update(memory, build, snap, coop.WipeMgrPatched());
+    GameplayCheats().Update(mem, build, snap, coop.WipeMgrPatched());
     SyncNsmb2CoopExtraPorts();
 }
 
@@ -975,10 +975,10 @@ size_t Nsmb2CheatsFormatPerfMetrics(char* out, size_t size) noexcept {
             len += (add < (size - len)) ? add : (size - len - 1U);
         }
     };
-    char coopBuf[256]{};
-    appendBuf(coopBuf, CoopHooks().FormatPerfMetrics(coopBuf, sizeof(coopBuf)));
     char cheatBuf[160]{};
     appendBuf(cheatBuf, GameplayCheats().FormatPerfMetrics(cheatBuf, sizeof(cheatBuf)));
+    char coopBuf[256]{};
+    appendBuf(coopBuf, CoopHooks().FormatPerfMetrics(coopBuf, sizeof(coopBuf)));
     return len;
 }
 
