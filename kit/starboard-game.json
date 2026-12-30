@@ -63,7 +63,7 @@
   "excluded_literal_ranges": [],
   "default_config": {
     "deko3d_aniso": "8\n",
-    "deko3d_early_submit": "64\n",
+    "deko3d_early_submit": "40\n",
     "deko3d_swapchain_images": "3\n",
     "fps60": "0\n",
     "fxaa": "1\n",
