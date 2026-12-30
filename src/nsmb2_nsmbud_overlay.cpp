@@ -2575,6 +2575,16 @@ void Nsmb2NsmbudOverlay::DrawNativeCoursePause(Canvas& canvas, double seconds) n
         };
     };
 
+    const float courseWipe =
+        (mSnap.Valid && mSnap.Scene == Nsmb2SceneId::Course)
+            ? std::clamp(std::max(mSnap.BottomWipeAlpha, mSnap.TopWipeAlpha), 0.0F, 1.0F)
+            : 0.0F;
+    const float wipeVis = 1.0F - courseWipe;
+    animAlpha *= wipeVis;
+    if (animAlpha <= 0.005F) {
+        return;
+    }
+
     const Rect card = scaleRect(baseCard);
 
     // 0. Steady ~50% dim scrim over bright courses (modulated smoothly with animAlpha).
@@ -2707,12 +2717,21 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
         return;
     }
 
+    const float courseWipe =
+        (mSnap.Valid && mSnap.Scene == Nsmb2SceneId::Course)
+            ? std::clamp(std::max(mSnap.BottomWipeAlpha, mSnap.TopWipeAlpha), 0.0F, 1.0F)
+            : 0.0F;
+    const float wipeVis = 1.0F - courseWipe;
+    if (wipeVis <= 0.01F) {
+        return;
+    }
+
     // 0. Draw modal dim scrim strictly OUTSIDE `inner` because ScreenRegion
     //    blits underneath the ImGui overlay pass -- keeping the Save/Confirm/
     //    Saving dialog panel, white buttons, and spinner 100% crisp and bright!
     if (drawModalScrim) {
-        const uint8_t a =
-            static_cast<uint8_t>(std::clamp(mPauseModalScrimAlpha * 128.0F + 0.5F, 0.0F, 136.0F));
+        const uint8_t a = static_cast<uint8_t>(
+            std::clamp(mPauseModalScrimAlpha * wipeVis * 128.0F + 0.5F, 0.0F, 136.0F));
         const uint32_t scrim = Rgba(6, 10, 22, a);
         canvas.FillRect({0.0F, 0.0F, w, inner.Y}, scrim, 0.0F);
         canvas.FillRect({0.0F, inner.Y + inner.H, w, h - (inner.Y + inner.H)}, scrim, 0.0F);
@@ -2733,16 +2752,26 @@ void Nsmb2NsmbudOverlay::DrawPauseCard(Canvas& canvas, double seconds) noexcept 
 
     // 2. Transparent-interior rounded NSMB2 yellow/brown frame covering the 4
     //    square ScreenRegion corners with silky-smooth transparent outer corners!
+    //    During Return-to-Map iris/fade wipes, darken RGB & alpha in lockstep
+    //    with BottomWipeAlpha so the yellow border fades to black cleanly with
+    //    the live 3DS dialog interior instead of lingering on black.
+    const uint8_t frameShade =
+        static_cast<uint8_t>(std::clamp(wipeVis * 255.0F + 0.5F, 0.0F, 255.0F));
+    const uint8_t frameAlpha =
+        static_cast<uint8_t>(std::clamp(animAlpha * wipeVis * wipeVis * 255.0F + 0.5F, 0.0F, 255.0F));
     if (mTexPauseCardFrame != 0U) {
         const float padX = card.W * (6.0F / 500.0F);
         const float padTop = card.H * (4.0F / 352.0F);
         const float padBot = card.H * (8.0F / 352.0F);
         canvas.Image(mTexPauseCardFrame,
                      {card.X - padX, card.Y - padTop, card.W + 2.0F * padX, card.H + padTop + padBot},
-                     0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
+                     0.0F, 0.0F, 1.0F, 1.0F, Rgba(frameShade, frameShade, frameShade, frameAlpha));
     } else {
         const float rad = std::max(8.0F, 12.0F * s);
-        canvas.StrokeRect(card, ScaleAlpha(Rgba(56, 50, 42, 255), animAlpha),
+        const uint8_t sr = static_cast<uint8_t>(std::clamp(56.0F * wipeVis + 0.5F, 0.0F, 56.0F));
+        const uint8_t sg = static_cast<uint8_t>(std::clamp(50.0F * wipeVis + 0.5F, 0.0F, 50.0F));
+        const uint8_t sb = static_cast<uint8_t>(std::clamp(42.0F * wipeVis + 0.5F, 0.0F, 42.0F));
+        canvas.StrokeRect(card, Rgba(sr, sg, sb, frameAlpha),
                           rad, std::max(3.0F, 4.5F * s));
     }
 }

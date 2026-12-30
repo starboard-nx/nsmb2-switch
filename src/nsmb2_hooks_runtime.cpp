@@ -1032,14 +1032,17 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
     // Preserves any explicit custom user overrides and writes .nsmb2_v7_wave13_4k_grade
     // so subsequent Settings edits persist untouched!
     const std::string dir(configDir);
-    const std::string v7MarkerPath = dir + "/.nsmb2_v7_wave13_4k_grade";
-    struct stat v7MarkerSt {};
-    if (stat(v7MarkerPath.c_str(), &v7MarkerSt) == 0) {
+    const std::string v8MarkerPath = dir + "/.nsmb2_v8_wave28q_early_submit";
+    struct stat v8MarkerSt {};
+    if (stat(v8MarkerPath.c_str(), &v8MarkerSt) == 0) {
         return false;
     }
+    const std::string v7MarkerPath = dir + "/.nsmb2_v7_wave13_4k_grade";
+    struct stat v7MarkerSt {};
+    const bool hasV7Marker = (stat(v7MarkerPath.c_str(), &v7MarkerSt) == 0);
     const std::string v6MarkerPath = dir + "/.nsmb2_v6_wave11_crisp";
     struct stat v6MarkerSt {};
-    const bool hasV6Marker = (stat(v6MarkerPath.c_str(), &v6MarkerSt) == 0);
+    const bool hasV6Marker = hasV7Marker || (stat(v6MarkerPath.c_str(), &v6MarkerSt) == 0);
     const std::string v5MarkerPath = dir + "/.nsmb2_v5_zero_hitch_4k";
     struct stat v5MarkerSt {};
     const bool hasV5Marker = hasV6Marker || (stat(v5MarkerPath.c_str(), &v5MarkerSt) == 0);
@@ -1144,28 +1147,42 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         writeAtomic(v6MarkerPath, "1\n");
     }
 
-    // v6 -> v7 Wave 13G defaults: upgrade untouched legacy post_tune strings,
-    // untouched aniso ("4") -> "8", and untouched early_submit ("0"/"1") -> "64"
-    // (avoiding cold-burst GPFIFO overflows) while preserving all custom edits.
-    const std::string postTunePath = dir + "/post_tune";
-    if (!readTrimmed(postTunePath, cur) || cur.empty() ||
-        cur == "look=neutral cas=0.20" ||
-        cur == "look=neutral cas=0.0 edgeaa=1.0" ||
-        cur == "look=neutral cas=0.0 edgeaa=0.0") {
-        writeAtomic(postTunePath, kNsmb2DefaultPostTune);
+    if (!hasV7Marker) {
+        // v6 -> v7 Wave 13G defaults: upgrade untouched legacy post_tune strings,
+        // untouched aniso ("4") -> "8", and untouched early_submit ("0"/"1") -> "24"
+        // while preserving all custom edits.
+        const std::string postTunePath = dir + "/post_tune";
+        if (!readTrimmed(postTunePath, cur) || cur.empty() ||
+            cur == "look=neutral cas=0.20" ||
+            cur == "look=neutral cas=0.0 edgeaa=1.0" ||
+            cur == "look=neutral cas=0.0 edgeaa=0.0") {
+            writeAtomic(postTunePath, kNsmb2DefaultPostTune);
+        }
+
+        const std::string anisoPath = dir + "/deko3d_aniso";
+        if (!readTrimmed(anisoPath, cur) || cur.empty() || cur == "4") {
+            writeAtomic(anisoPath, "8\n");
+        }
+
+        const std::string earlySubmitPath = dir + "/deko3d_early_submit";
+        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "0" || cur == "1" || cur == "64") {
+            writeAtomic(earlySubmitPath, "24\n");
+        }
+
+        writeAtomic(v7MarkerPath, "1\n");
     }
 
-    const std::string anisoPath = dir + "/deko3d_aniso";
-    if (!readTrimmed(anisoPath, cur) || cur.empty() || cur == "4") {
-        writeAtomic(anisoPath, "8\n");
+    // v7 -> v8 Wave 28Q defaults: upgrade untouched Wave 13G early_submit ("64")
+    // to "24" for prompt GM20B kickoff on 75-draw courses while preserving any
+    // explicit user override (e.g. "0", "32").
+    {
+        const std::string earlySubmitPath = dir + "/deko3d_early_submit";
+        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "64") {
+            writeAtomic(earlySubmitPath, "24\n");
+        }
     }
 
-    const std::string earlySubmitPath = dir + "/deko3d_early_submit";
-    if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "0" || cur == "1") {
-        writeAtomic(earlySubmitPath, "64\n");
-    }
-
-    writeAtomic(v7MarkerPath, "1\n");
+    writeAtomic(v8MarkerPath, "1\n");
     return true;
 }
 

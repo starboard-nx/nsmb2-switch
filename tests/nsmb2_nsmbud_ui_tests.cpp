@@ -816,6 +816,41 @@ void TestOverlayModesAndRendering() {
             Require(ov.Mode() == Nsmb2OverlayMode::None && !suActRes.SuppressAutoModal && !ov.Visible(),
                     "StartUp Active CommonWindowA dialog must render cleanly via AutoModal Rule 2 (0.56H)");
 
+            // Wave 28Q StartUp Fix: top screen is black/closed during boot loading dialog
+            // while lower screen shows the yellow SD/SpotPass loading screen. StartUp must
+            // ignore TopWipeClosed / UpperFadeAlpha and track ONLY BottomWipeClosed / BottomWipeAlpha.
+            {
+                StarboardCtr::TitleOverlayInput suTopBlackIn{};
+                suTopBlackIn.Seconds = 4.60;
+                suTopBlackIn.UpperFadeAlpha = 1.0F;
+                Nsmb2UiGuestSnapshot suTopBlackSnap{};
+                suTopBlackSnap.Valid = true;
+                suTopBlackSnap.Scene = Nsmb2SceneId::StartUp;
+                suTopBlackSnap.TopWipeActive = true;
+                suTopBlackSnap.TopWipeClosed = true;
+                suTopBlackSnap.TopWipeAlpha = 1.0F;
+                suTopBlackSnap.BottomWipeClosed = false;
+                suTopBlackSnap.BottomWipeAlpha = 0.0F;
+                suTopBlackSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+                Require(Nsmb2NsmbudOverlay::EffectiveTitleFadeAlpha(suTopBlackIn, suTopBlackSnap) == 0.0F,
+                        "StartUp EffectiveTitleFadeAlpha must ignore TopWipeClosed/UpperFadeAlpha and track BottomWipeAlpha");
+                const auto suYellowRes = ov.HandleInput(suTopBlackIn, suTopBlackSnap);
+                Require(ov.Mode() == Nsmb2OverlayMode::None && !suYellowRes.SuppressAutoModal && !ov.Visible(),
+                        "StartUp Active with TopWipeClosed=true, UpperFadeAlpha=1.0, BottomWipeClosed=false must return None so yellow loading screen stays visible");
+
+                // BottomWipeClosed=true on StartUp must hide cleanly via CutsceneClean.
+                suTopBlackSnap.BottomWipeClosed = true;
+                Require(Nsmb2NsmbudOverlay::EffectiveTitleFadeAlpha(suTopBlackIn, suTopBlackSnap) == 1.0F,
+                        "StartUp EffectiveTitleFadeAlpha must return 1.0 when BottomWipeClosed=true");
+                const auto suBotClosedRes = ov.HandleInput(suTopBlackIn, suTopBlackSnap);
+                Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && suBotClosedRes.SuppressAutoModal,
+                        "StartUp with BottomWipeClosed=true must switch cleanly to CutsceneClean");
+
+                // Restore StartUp Active before testing Closing fade-out below.
+                suTopBlackSnap.BottomWipeClosed = false;
+                (void)ov.HandleInput(suTopBlackIn, suTopBlackSnap);
+            }
+
             // StartUp Closing smooth SD card fade-out:
             StarboardCtr::TitleOverlayInput suIn{};
             suIn.Seconds = 4.76;
@@ -3460,8 +3495,11 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                         "Course Pause progress track must stay cleanly inside canvas bottom margin");
             }
         }
-        // 2a-3. Course Pause Return-to-Map iris wipe must switch immediately to CutsceneClean
-        //       so mTexPauseCardFrame never floats as a lone yellow border on the black wipe!
+        // 2a-3. Wave 28Q Course Pause Return-to-Map wipe lockstep:
+        //       Keep CoursePauseHideHud active while Return-to-Map wipe progresses
+        //       (0 -> 0.98) so mTexPauseCardFrame, dim scrim, and info strip darken
+        //       and fade smoothly in lockstep with the live 3DS dialog interior, then
+        //       switch cleanly to CutsceneClean once wipe >= 0.98 or Closed!
         {
             Nsmb2UiGuestSnapshot confirmWipe{};
             confirmWipe.Valid = true;
@@ -3470,23 +3508,79 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
             confirmWipe.CommonWindowState = Nsmb2PanelLifecycle::Active;
             confirmWipe.CommonWindowLayoutType = 3U; // Msg2Btn "Return to Map?" confirm dialog
             StarboardCtr::TitleOverlayInput in{};
+            in.Seconds = 40.0;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
                         Nsmb2OverlayMode::CoursePauseHideHud,
                     "Steady Course Pause confirm dialog must stay in CoursePauseHideHud");
+
+            // Mid-wipe (TopWipeActive=true, BottomWipeAlpha=0.50F): stays CoursePauseHideHud
+            // AND darkens mTexPauseCardFrame tint + fades modal dim scrim in lockstep!
+            Nsmb2NsmbudOverlay wipeOv;
+            wipeOv.DisableAssetLoadForTest(true);
+            wipeOv.SetLanguageOverrideForTest("en");
+            wipeOv.SetTestTexturesForTest(0U, 0U, 0U, 0U, 0U, /*pauseCardFrame=*/77U, 0U, 0U, 0U);
+            // Settle scrim alpha at steady 0.0F wipe first.
+            for (int f = 0; f < 10; ++f) {
+                in.Seconds = 40.0 + static_cast<double>(f) * 0.05;
+                (void)wipeOv.HandleInput(in, confirmWipe);
+            }
+            RecordingCanvas steadyCanvas(1280.0F, 720.0F);
+            wipeOv.Draw(steadyCanvas, in.Seconds);
+            uint32_t steadyFrameTint = 0U;
+            for (const auto& img : steadyCanvas.ImageList) {
+                if (img.Texture == 77U) {
+                    steadyFrameTint = img.Tint;
+                }
+            }
+            Require(steadyFrameTint != 0U && !steadyCanvas.FillRectColors.empty(),
+                    "Steady Course Pause confirm must draw mTexPauseCardFrame and modal dim scrim");
+            const uint8_t steadyFrameR = static_cast<uint8_t>(steadyFrameTint & 0xFFU);
+            const uint8_t steadyFrameA = static_cast<uint8_t>((steadyFrameTint >> 24U) & 0xFFU);
+            const uint8_t steadyScrimA = static_cast<uint8_t>((steadyCanvas.FillRectColors[0] >> 24U) & 0xFFU);
+
             confirmWipe.TopWipeActive = true;
-            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
-                        Nsmb2OverlayMode::CutsceneClean,
-                    "Return-to-Map TopWipeActive must drop CoursePauseHideHud to CutsceneClean");
-            confirmWipe.TopWipeActive = false;
             confirmWipe.BottomWipeActive = true;
+            confirmWipe.BottomWipeAlpha = 0.50F;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Return-to-Map mid-wipe (BottomWipeAlpha=0.50) must stay in CoursePauseHideHud");
+            in.Seconds += 0.02;
+            (void)wipeOv.HandleInput(in, confirmWipe);
+            Require(wipeOv.Mode() == Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Overlay HandleInput must hold CoursePauseHideHud during mid-wipe (0.50)");
+            RecordingCanvas midWipeCanvas(1280.0F, 720.0F);
+            wipeOv.Draw(midWipeCanvas, in.Seconds);
+            uint32_t midFrameTint = 0U;
+            for (const auto& img : midWipeCanvas.ImageList) {
+                if (img.Texture == 77U) {
+                    midFrameTint = img.Tint;
+                }
+            }
+            Require(midFrameTint != 0U && !midWipeCanvas.FillRectColors.empty(),
+                    "Mid-wipe Course Pause confirm must still draw darkened mTexPauseCardFrame and faded scrim");
+            const uint8_t midFrameR = static_cast<uint8_t>(midFrameTint & 0xFFU);
+            const uint8_t midFrameA = static_cast<uint8_t>((midFrameTint >> 24U) & 0xFFU);
+            const uint8_t midScrimA = static_cast<uint8_t>((midWipeCanvas.FillRectColors[0] >> 24U) & 0xFFU);
+            Require(midFrameR < steadyFrameR && midFrameR >= 115U && midFrameR <= 140U &&
+                        midFrameA < steadyFrameA && midFrameA <= 80U &&
+                        midScrimA < steadyScrimA && midScrimA <= (steadyScrimA / 2U) + 4U,
+                    "Return-to-Map mid-wipe (0.50) must darken mTexPauseCardFrame RGB (~128), fade frame alpha (~64), and halve dim scrim alpha");
+
+            // Once BottomWipeAlpha >= 0.98F, BottomWipeClosed=true, or TopWipeClosed=true -> CutsceneClean!
+            confirmWipe.BottomWipeAlpha = 0.98F;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
                         Nsmb2OverlayMode::CutsceneClean,
-                    "Return-to-Map BottomWipeActive must drop CoursePauseHideHud to CutsceneClean");
-            confirmWipe.BottomWipeActive = false;
+                    "Return-to-Map BottomWipeAlpha >= 0.98 must drop CoursePauseHideHud to CutsceneClean");
+            confirmWipe.BottomWipeAlpha = 0.0F;
             confirmWipe.BottomWipeClosed = true;
             Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
                         Nsmb2OverlayMode::CutsceneClean,
                     "Return-to-Map BottomWipeClosed must drop CoursePauseHideHud to CutsceneClean");
+            confirmWipe.BottomWipeClosed = false;
+            confirmWipe.TopWipeClosed = true;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CutsceneClean,
+                    "Return-to-Map TopWipeClosed must drop CoursePauseHideHud to CutsceneClean");
         }
 
         // 2b. FormatCourseLabel across normal, Tower(13), Castle(15), Ghost(11), A(7), C(9),

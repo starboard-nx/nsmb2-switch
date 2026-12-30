@@ -287,7 +287,7 @@ void TestIdentityAndHooks() {
                 findDefaultConfig("fxaa") == std::optional<std::string_view>("1\n") &&
                 findDefaultConfig("deko3d_aniso") == std::optional<std::string_view>("8\n") &&
                 findDefaultConfig("hd_texture_max_dim") == std::optional<std::string_view>("2048\n") &&
-                findDefaultConfig("deko3d_early_submit") == std::optional<std::string_view>("64\n") &&
+                findDefaultConfig("deko3d_early_submit") == std::optional<std::string_view>("24\n") &&
                 findDefaultConfig("post_grade") == std::optional<std::string_view>("1\n") &&
                 findDefaultConfig("post_ao") == std::optional<std::string_view>("0\n") &&
                 findDefaultConfig("post_bloom") == std::optional<std::string_view>("0\n") &&
@@ -1771,7 +1771,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
@@ -1797,7 +1797,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
@@ -1822,7 +1822,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
@@ -1889,7 +1889,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
@@ -1913,7 +1913,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == "look=cinematic cas=0.45\n" &&
                 readFile(dir / "deko3d_aniso") == "2\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "0\n" &&
                 readFile(dir / "post_ao") == "1\n" &&
                 readFile(dir / "post_bloom") == "1\n" &&
@@ -1931,7 +1931,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 readFile(dir / "post_grade") == "1\n" &&
                 readFile(dir / "post_ao") == "0\n" &&
                 readFile(dir / "post_bloom") == "0\n" &&
@@ -1982,7 +1982,7 @@ void TestGraphicsDefaultsAndMigration() {
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
                 readFile(dir / "hd_texture_max_dim") == "2048\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n",
+                readFile(dir / "deko3d_early_submit") == "24\n",
             "SeedMissingConfigFiles must only seed missing post_tune, aniso, hd_texture_max_dim, and early_submit on a v2 SD card");
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) && readFile(dir / "fxaa") == "1\n" &&
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
@@ -2007,9 +2007,27 @@ void TestGraphicsDefaultsAndMigration() {
     Require(Nsmb2MigrateGraphicsDefaultsInDir(root) &&
                 readFile(dir / "post_tune") == kExpectedWave13PostTune &&
                 readFile(dir / "deko3d_aniso") == "8\n" &&
-                readFile(dir / "deko3d_early_submit") == "64\n" &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
                 std::filesystem::exists(dir / ".nsmb2_v7_wave13_4k_grade"),
             "full Switch boot order must upgrade a v6 SD card cleanly to Wave 13G defaults");
+
+    // 10b. Existing v7 SD card (.nsmb2_v7_wave13_4k_grade present, early_submit=64) upgrades
+    //      untouched early_submit 64->24 and writes .nsmb2_v8_wave28q_early_submit while
+    //      preserving explicit user early_submit=0 or 32.
+    clearDir(dir);
+    writeFile(dir / ".nsmb2_v7_wave13_4k_grade", "1\n");
+    writeFile(dir / "deko3d_early_submit", "64\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root) &&
+                readFile(dir / "deko3d_early_submit") == "24\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v8_wave28q_early_submit"),
+            "v7->v8 migration must upgrade untouched early_submit 64->24");
+    clearDir(dir);
+    writeFile(dir / ".nsmb2_v7_wave13_4k_grade", "1\n");
+    writeFile(dir / "deko3d_early_submit", "0\n");
+    Require(Nsmb2MigrateGraphicsDefaultsInDir(root) &&
+                readFile(dir / "deko3d_early_submit") == "0\n" &&
+                std::filesystem::exists(dir / ".nsmb2_v8_wave28q_early_submit"),
+            "v7->v8 migration must preserve explicit user early_submit=0");
 
     // 11. Null / empty dir path safety.
     Require(!Nsmb2MigrateGraphicsDefaultsInDir(nullptr) &&

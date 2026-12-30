@@ -330,9 +330,24 @@ class Nsmb2NsmbudOverlay {
     // Combines upper-screen GPU fade alpha with guest WipeMgr::sTop/sBottom
     // normalized fader progress so TitleFade tracks fade-in and fade-out
     // smoothly even when UpperFadeAlpha alone is unavailable or lagging.
+    // On StartUp (boot SD-card / SpotPass loading dialog), NSMB2 keeps the top
+    // screen closed/black while displaying the yellow loading dialog on the
+    // lower screen, so StartUp tracks ONLY the lower-screen fader.
     [[nodiscard]] static constexpr float EffectiveTitleFadeAlpha(
         const StarboardCtr::TitleOverlayInput& input,
         const Nsmb2UiGuestSnapshot& snap) noexcept {
+        if (snap.Valid && snap.Scene == Nsmb2SceneId::StartUp) {
+            if (snap.BottomWipeClosed) {
+                return 1.0F;
+            }
+            if (snap.BottomWipeAlpha < 0.0F) {
+                return 0.0F;
+            }
+            if (snap.BottomWipeAlpha > 1.0F) {
+                return 1.0F;
+            }
+            return snap.BottomWipeAlpha;
+        }
         float a = input.UpperFadeAlpha;
         if (snap.Valid) {
             if (snap.TopWipeClosed || snap.BottomWipeClosed) {
@@ -870,13 +885,11 @@ class Nsmb2NsmbudOverlay {
                 const bool dialogSteady =
                     snap.CommonWindowState == Nsmb2PanelLifecycle::Active ||
                     snap.CommonWindowState == Nsmb2PanelLifecycle::SubState;
-                if (dialogSteady && !snap.TopWipeClosed && !snap.BottomWipeClosed &&
-                    fadeAlpha < 0.85F) {
+                if (dialogSteady && !snap.BottomWipeClosed && fadeAlpha < 0.85F) {
                     return Nsmb2OverlayMode::None;
                 }
                 if (snap.CommonWindowState == Nsmb2PanelLifecycle::Closing &&
-                    !snap.TopWipeClosed && !snap.BottomWipeClosed &&
-                    fadeAlpha < 0.99F) {
+                    !snap.BottomWipeClosed && fadeAlpha < 0.99F) {
                     return Nsmb2OverlayMode::TitleFade;
                 }
                 return Nsmb2OverlayMode::CutsceneClean;
@@ -1007,11 +1020,13 @@ class Nsmb2NsmbudOverlay {
             if (snap.Scene == Nsmb2SceneId::Course) {
                 if (IsPanelVisible(snap.CoursePauseTopState) ||
                     IsPanelVisible(snap.CommonWindowState)) {
-                    // Drop pause card & rounded yellow border cleanly as soon as a
-                    // Return-to-Map iris wipe begins so mTexPauseCardFrame never floats
-                    // alone on the black wipe screen while the 3DS dialog fades out.
-                    if (snap.TopWipeActive || snap.TopWipeClosed ||
-                        snap.BottomWipeActive || snap.BottomWipeClosed) {
+                    // Keep CoursePauseHideHud active while Return-to-Map iris/fade
+                    // wipe progresses (0 -> 0.98) so the pause card, border, and
+                    // info strip darken and wipe out smoothly in lockstep with the
+                    // live 3DS dialog interior instead of popping out on frame 1;
+                    // switch cleanly to CutsceneClean once the wipe closes.
+                    const float courseWipe = std::max(snap.TopWipeAlpha, snap.BottomWipeAlpha);
+                    if (snap.TopWipeClosed || snap.BottomWipeClosed || courseWipe >= 0.98F) {
                         return Nsmb2OverlayMode::CutsceneClean;
                     }
                     return Nsmb2OverlayMode::CoursePauseHideHud;
