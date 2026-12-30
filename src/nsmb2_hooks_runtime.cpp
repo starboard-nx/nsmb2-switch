@@ -1,6 +1,7 @@
 #include "nsmb2_hooks_entry.h"
 
 #include "nsmb2_boot_romfs.h"
+#include "nsmb2_cheats.h"
 #include "nsmb2_coin_rush_layout.h"
 #include "nsmb2_coop_hooks.h"
 #include "nsmb2_door_stick_icon.h"
@@ -42,6 +43,11 @@ namespace {
 Nsmb2RuntimeHooks& RuntimeHooks() noexcept {
     static Nsmb2RuntimeHooks hooks;
     return hooks;
+}
+
+Nsmb2Cheats& GameplayCheats() noexcept {
+    static Nsmb2Cheats cheats;
+    return cheats;
 }
 
 std::atomic<bool>& P1ZrHeld() noexcept {
@@ -546,6 +552,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const bool desiredCoop = CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive);
     NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
     NsmbudOverlay().SetAlwaysSaveOnMapForDisplay(CoopHooks().AlwaysSaveOnMapEnabled());
+    NsmbudOverlay().SetHideTimerForDisplay(GameplayCheats().HideTimerEnabled());
 
     // Pure live pass-through of P2 D-pad/Stick/A/B/+ into the 4-option World Map
     // Pause overlay so P2 can navigate, confirm, cancel, and close Pause cleanly.
@@ -752,7 +759,8 @@ void LogCoopStatus(const Nsmb2CoopHooks& coop) noexcept {
 }
 
 bool Nsmb2CheatsShouldUpdate() noexcept {
-    return RuntimeHooks().ShouldUpdate() || CoopHooks().ShouldUpdate();
+    return RuntimeHooks().ShouldUpdate() || CoopHooks().ShouldUpdate() ||
+           GameplayCheats().ShouldUpdate();
 }
 
 void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
@@ -764,6 +772,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     const Nsmb2BuildInfo* build = hooks.Build();
     const Nsmb2UiAddressTable* uiAddrs =
         (build != nullptr) ? FindNsmb2UiAddresses(build->Region) : nullptr;
+    Nsmb2UiGuestSnapshot snap{};
     if (uiAddrs != nullptr && uiAddrs->Supported) {
         if (OpeningSkipPending().load(std::memory_order_acquire)) {
             const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, *uiAddrs);
@@ -788,7 +797,7 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
                 TitleAttractSkipPending().store(false, std::memory_order_release);
             }
         }
-        const auto snap = ReadNsmb2UiGuestSnapshot(memory, *uiAddrs);
+        snap = ReadNsmb2UiGuestSnapshot(memory, *uiAddrs);
         if (const int32_t pauseBtnId = PendingPauseButtonId().load(std::memory_order_acquire);
             pauseBtnId >= 0) {
             if (!snap.Valid || snap.Scene != Nsmb2SceneId::CourseSelect ||
@@ -828,12 +837,14 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
     if (coop.Update(mem)) {
         LogCoopStatus(coop);
     }
+    GameplayCheats().Update(memory, build, snap, coop.WipeMgrPatched());
     SyncNsmb2CoopExtraPorts();
 }
 
 void Nsmb2CheatsResetIdleState() noexcept {
     RuntimeHooks().ResetIdleState();
     CoopHooks().ResetIdleState();
+    GameplayCheats().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
@@ -853,6 +864,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
 void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
+    GameplayCheats().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
@@ -878,6 +890,7 @@ size_t Nsmb2CheatsSaveStateBlob(uint8_t* out, size_t capacity) noexcept {
 void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
+    GameplayCheats().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
@@ -897,15 +910,44 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
 }
 
 bool Nsmb2CheatsHandlesPc(uint32_t pc) noexcept {
-    return CoopHooks().HandlesPc(pc) || RuntimeHooks().HandlesPc(pc);
+    return GameplayCheats().HandlesPc(pc) || CoopHooks().HandlesPc(pc) ||
+           RuntimeHooks().HandlesPc(pc);
 }
 
 bool Nsmb2CheatsExecuteHook(uint32_t pc, StarboardCtr::TitleCheatGuestState& state,
                             const StarboardCtr::TitleCheatMemory& memory,
                             uint32_t* nextPc) noexcept {
+    const bool coursePaused = P1CoursePaused().load(std::memory_order_acquire);
+    if (GameplayCheats().HandlesPc(pc)) {
+        auto mem = memory;
+        return GameplayCheats().ExecuteHook(pc, state, mem, nextPc, coursePaused);
+    }
     if (CoopHooks().HandlesPc(pc)) {
         auto mem = memory;
-        return CoopHooks().ExecuteHook(pc, state, mem, nextPc);
+        uint32_t coopTarget = 0U;
+        if (!CoopHooks().ExecuteHook(pc, state, mem, &coopTarget)) {
+            return false;
+        }
+        const uint32_t wipeOrigPc = CoopHooks().WipeMgrCalcOrigPc();
+        if (wipeOrigPc != 0U && coopTarget == wipeOrigPc &&
+            (pc == nsmb2_coop::kCoopMidFramePreHookPc ||
+             pc == nsmb2_coop::kCoopPackPacketPostPc ||
+             pc == nsmb2_coop::kQolAutosaveDonePc)) {
+            const uint32_t finalTarget =
+                GameplayCheats().TryRunPowerupHook(state.r, mem, coopTarget, coursePaused);
+            state.r[15] = finalTarget;
+            if (nextPc != nullptr) {
+                *nextPc = finalTarget;
+            }
+            return true;
+        }
+        if (nextPc != nullptr) {
+            *nextPc = coopTarget;
+        }
+        return true;
+    }
+    if (pc == Nsmb2RuntimeHooks::kBgDrawPreHookPc) {
+        GameplayCheats().OnCourseDrawPreHook(memory);
     }
     return RuntimeHooks().ExecuteHook(pc, state, memory, nextPc);
 }
@@ -919,21 +961,24 @@ size_t Nsmb2CheatsFormatPerfMetrics(char* out, size_t size) noexcept {
         return 0U;
     }
     size_t len = RuntimeHooks().FormatPerfMetrics(out, size);
-    if (len + 2U < size) {
-        char coopBuf[256]{};
-        const size_t coopLen = CoopHooks().FormatPerfMetrics(coopBuf, sizeof(coopBuf));
-        if (coopLen > 0U) {
-            if (len > 0U) {
-                out[len++] = ' ';
-                out[len] = '\0';
-            }
-            const int appended = std::snprintf(out + len, size - len, "%s", coopBuf);
-            if (appended > 0) {
-                const size_t add = static_cast<size_t>(appended);
-                len += (add < (size - len)) ? add : (size - len - 1U);
-            }
+    const auto appendBuf = [&](const char* buf, size_t bufLen) noexcept {
+        if (bufLen == 0U || len + 2U >= size) {
+            return;
         }
-    }
+        if (len > 0U) {
+            out[len++] = ' ';
+            out[len] = '\0';
+        }
+        const int appended = std::snprintf(out + len, size - len, "%s", buf);
+        if (appended > 0) {
+            const size_t add = static_cast<size_t>(appended);
+            len += (add < (size - len)) ? add : (size - len - 1U);
+        }
+    };
+    char coopBuf[256]{};
+    appendBuf(coopBuf, CoopHooks().FormatPerfMetrics(coopBuf, sizeof(coopBuf)));
+    char cheatBuf[160]{};
+    appendBuf(cheatBuf, GameplayCheats().FormatPerfMetrics(cheatBuf, sizeof(cheatBuf)));
     return len;
 }
 
@@ -977,6 +1022,13 @@ void OnNsmb2CheatChanged(std::string_view key, int valueIndex) noexcept {
         CoopHooks().SetAlwaysSaveOnMapEnabled(valueIndex == 1);
     } else if (key == "autosave_after_level") {
         CoopHooks().SetAutosaveAfterLevelEnabled(valueIndex == 1);
+    } else if (key == "cheat_pause_timer") {
+        GameplayCheats().SetPauseTimerEnabled(valueIndex == 1);
+    } else if (key == "cheat_hide_timer") {
+        GameplayCheats().SetHideTimerEnabled(valueIndex == 1);
+    } else if (key == "cheat_select_powerup") {
+        GameplayCheats().SetSelectPowerup(
+            valueIndex >= 0 ? static_cast<uint8_t>(valueIndex) : uint8_t{0U});
     }
 }
 

@@ -1520,8 +1520,8 @@ void TestOverlayModesAndRendering() {
             seqSnap.TopWipeActive = false;
             const auto f2 = ov.HandleInput(seqIn, seqSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
-                        !f2.HideHud && !f2.SuppressLowerHud && !f2.SuppressAutoModal,
-                    "ScCourse Frame 0 after TopWipeActive clears MUST enter CourseHud with HideHud=false and SuppressLowerHud=false so LowerHudCompose warms up immediately");
+                        !f2.HideHud && !f2.SuppressLowerHud && f2.SuppressAutoModal,
+                    "ScCourse Frame 0 after TopWipeActive clears MUST enter CourseHud with HideHud=false, SuppressLowerHud=false, and SuppressAutoModal=true");
             RecordingCanvas warmup0(1920.0F, 1080.0F);
             ov.Draw(warmup0, 6.32);
             Require(warmup0.Glyphs == 0 && warmup0.Circles == 0,
@@ -1695,8 +1695,8 @@ void TestOverlayModesAndRendering() {
             courseWipeSnap.BottomWipeActive = true;
             const auto bw0 = ov.HandleInput(in, courseWipeSnap);
             Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !bw0.HideHud &&
-                        !bw0.SuppressLowerHud && !bw0.SuppressAutoModal,
-                    "In-course BottomWipeActive alone (TopWipeActive=false) must NOT prematurely cut to CutsceneClean");
+                        !bw0.SuppressLowerHud && bw0.SuppressAutoModal,
+                    "In-course BottomWipeActive alone (TopWipeActive=false) must stay in CourseHud with SuppressAutoModal=true");
             auto blackFadeIn = in;
             blackFadeIn.UpperFadeAlpha = 0.90F;
             const auto bfRes = ov.HandleInput(blackFadeIn, courseOpenSnap);
@@ -4219,6 +4219,106 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
     }
 }
 
+void TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift() {
+    using namespace StarboardTitle;
+
+    // 1. Coin Rush lift must be texture-size agnostic (zh-Hans/ko 512x128 & fan translations).
+    const auto crLift = Nsmb2NsmbudOverlay::ComputeCoinRushCourseHudLift();
+    Require(crLift.Active && crLift.RequiredTextureWidth == 0U &&
+                crLift.RequiredTextureHeight == 0U && crLift.CountsForHudPresence,
+            "ComputeCoinRushCourseHudLift must not require 256x512 so zh-Hans/ko 512x128 font sheets work");
+
+    // 2. Main-mode 1P CourseHud: SuppressAutoModal=true even when LowerHudPresent=false,
+    //    and HideTimer lifts 1P Score cleanly into Top-Right Row 1 (TargetX=390, TargetY=6.5).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 10.0;
+        in.LowerHudPresent = false; // Simulates transient dip or unpatched sheet before match
+        const auto normalRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && normalRes.SuppressAutoModal &&
+                    !normalRes.LowerMenuLifts[0].Active,
+                "Normal 1P CourseHud must arm SuppressAutoModal=true and leave LowerMenuLifts[0] inactive");
+
+        ov.SetHideTimerForDisplay(true);
+        in.LowerHudPresent = true;
+        const auto hideRes = ov.HandleInput(in, snap);
+        const auto& scoreLift = hideRes.LowerMenuLifts[0];
+        Require(hideRes.SuppressAutoModal && scoreLift.Active &&
+                    std::fabs(scoreLift.TargetX - 390.0F) < 0.01F &&
+                    std::fabs(scoreLift.TargetY - 6.5F) < 0.01F &&
+                    std::fabs(scoreLift.Scale - 0.63F) < 0.01F &&
+                    std::fabs(scoreLift.AnchorX - 165.4F) < 0.01F &&
+                    std::fabs(scoreLift.WideSide - 1.0F) < 0.01F &&
+                    scoreLift.RequiredTextureWidth == 0U &&
+                    scoreLift.RequiredTextureHeight == 0U &&
+                    scoreLift.CountsForHudPresence && scoreLift.ApplyHudScale &&
+                    scoreLift.HideWithHud && scoreLift.RequireUpper3dScene,
+                "Hide Timer in 1P Main Mode must lift 1P Score cleanly into Top-Right Row 1 (390.0, 6.5)");
+    }
+
+    // 3. Main-mode 2P Co-op CourseHud with HideTimer: lifts 2P Score (AnchorX=222, Src [92..228])
+    //    into Top-Right Row 1 (390.0, 6.5).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetHideTimerForDisplay(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseIs2P = true;
+        snap.NetCoopActive = true;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 20.0;
+        in.LowerHudPresent = true;
+        const auto hide2P = ov.HandleInput(in, snap);
+        const auto& scoreLift = hide2P.LowerMenuLifts[0];
+        Require(hide2P.SuppressAutoModal && scoreLift.Active &&
+                    std::fabs(scoreLift.SrcLeft - 92.0F) < 0.01F &&
+                    std::fabs(scoreLift.SrcRight - 228.0F) < 0.01F &&
+                    std::fabs(scoreLift.AnchorX - 222.0F) < 0.01F &&
+                    std::fabs(scoreLift.TargetX - 390.0F) < 0.01F &&
+                    std::fabs(scoreLift.TargetY - 6.5F) < 0.01F,
+                "Hide Timer in 2P Co-op must lift 2P Score cleanly into Top-Right Row 1 (390.0, 6.5)");
+    }
+
+    // 4. Coin Rush CourseHud with HideTimer: keeps lifts[0] (Course 1/2/3 Top-Left) and moves
+    //    lifts[1] (StreetPass rival target card) up from TargetY=25.0 to TargetY=6.5!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseIsCoinRush = true;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 30.0;
+        in.LowerHudPresent = true;
+        const auto crNormal = ov.HandleInput(in, snap);
+        Require(crNormal.SuppressAutoModal && crNormal.LowerMenuLifts[0].Active &&
+                    crNormal.LowerMenuLifts[1].Active &&
+                    std::fabs(crNormal.LowerMenuLifts[1].TargetY - 25.0F) < 0.01F,
+                "Coin Rush normal mode keeps StreetPass target card at TargetY=25.0 below Timer");
+
+        ov.SetHideTimerForDisplay(true);
+        const auto crHide = ov.HandleInput(in, snap);
+        Require(crHide.SuppressAutoModal && crHide.LowerMenuLifts[0].Active &&
+                    crHide.LowerMenuLifts[1].Active &&
+                    std::fabs(crHide.LowerMenuLifts[1].TargetY - 6.5F) < 0.01F,
+                "Coin Rush with Hide Timer moves StreetPass target card flush to Top-Right Row 1 (TargetY=6.5)");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4233,6 +4333,7 @@ int main() {
     TestWave12bSavingUiCoursePauseAndStarCoinConsistency();
     TestWave24bLockstepAndTitleHooks();
     TestCoinRushUiModesLiftsTouchAndCourseHud();
+    TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

@@ -765,8 +765,39 @@ class Nsmb2NsmbudOverlay {
         lift.Scale = 0.68F;
         lift.WideSide = -1.0F;
         lift.ClipToSourceRegion = false;
-        lift.RequiredTextureWidth = 256U;
-        lift.RequiredTextureHeight = 512U;
+        // Texture-size agnostic: MarioFontCn32.bcfnt (zh-Hans) & MarioFontKr32.bcfnt
+        // (ko) use 512x128 sheets rather than EUR/USA/JPN/TW 256x512.
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = true;
+        lift.CountsForHudPresence = true;
+        return lift;
+    }
+
+    // Main-mode Top-Right Row 1 Score override when the Hide Level Timer cheat is
+    // enabled: overrides LowerHudRegion 0 (1P) / Region 1 (2P) placement (after
+    // LowerHudRegions still populates mCurrentLowerMatchedHudMask for 2P Lives
+    // AlignXWhenRegionMask) so Score tucks flush into the top-right corner
+    // (TargetX=390.0, TargetY=6.5, matching Top-Left Row 1 Lives) with zero gap.
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeTopRightScoreLift(bool is2PCourse) noexcept {
+        StarboardCtr::TitleOverlayLowerLiftSpec lift{};
+        lift.Active = true;
+        lift.SrcLeft = is2PCourse ? 92.0F : 26.0F;
+        lift.SrcTop = 166.0F;
+        lift.SrcRight = is2PCourse ? 228.0F : 172.0F;
+        lift.SrcBottom = 200.0F;
+        lift.MinDrawWidth = 108.0F;
+        lift.MinDrawHeight = 14.0F;
+        lift.MaxDrawWidth = 140.0F;
+        lift.MaxDrawHeight = 32.0F;
+        lift.AnchorX = is2PCourse ? 222.0F : 165.4F;
+        lift.AnchorY = 169.0F;
+        lift.TargetX = 390.0F;
+        lift.TargetY = 6.5F;
+        lift.Scale = 0.63F;
+        lift.WideSide = 1.0F;
+        lift.ClipToSourceRegion = false;
         lift.RequireUpper3dScene = true;
         lift.HideWithHud = true;
         lift.ApplyHudScale = true;
@@ -780,9 +811,10 @@ class Nsmb2NsmbudOverlay {
     // T_Coin4Suuji_00). Uses strict containment (ClipToSourceRegion=false) with
     // SrcTop=159.0F so PlaySceneInfoMeterCoin1P_00's StarCoin sprites (top
     // 140..145) and StockIcon (x>=198) NEVER match in standard 1P Coin Rush,
-    // while lifting the full rival target card cleanly below Top-Right Timer.
+    // while lifting the full rival target card cleanly below Top-Right Timer
+    // (or flush at Row 1 TargetY=6.5 when Hide Level Timer is enabled).
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
-    ComputeCoinRushTargetRecordLift() noexcept {
+    ComputeCoinRushTargetRecordLift(bool hideTimer = false) noexcept {
         StarboardCtr::TitleOverlayLowerLiftSpec lift{};
         lift.Active = true;
         lift.SrcLeft = 10.0F;
@@ -796,7 +828,7 @@ class Nsmb2NsmbudOverlay {
         lift.AnchorX = 174.0F;
         lift.AnchorY = 161.0F;
         lift.TargetX = 390.0F;
-        lift.TargetY = 25.0F;
+        lift.TargetY = hideTimer ? 6.5F : 25.0F;
         lift.Scale = 0.55F;
         lift.WideSide = 1.0F;
         lift.ClipToSourceRegion = false;
@@ -1089,6 +1121,8 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] bool CoopActiveForDisplay() const noexcept { return mCoopActiveForDisplay; }
     void SetAlwaysSaveOnMapForDisplay(bool enabled) noexcept { mAlwaysSaveOnMapForDisplay = enabled; }
     [[nodiscard]] bool AlwaysSaveOnMapForDisplay() const noexcept { return mAlwaysSaveOnMapForDisplay; }
+    void SetHideTimerForDisplay(bool enabled) noexcept { mHideTimerForDisplay = enabled; }
+    [[nodiscard]] bool HideTimerForDisplay() const noexcept { return mHideTimerForDisplay; }
     [[nodiscard]] bool ConsumeCoopToggleRequested() noexcept {
         const bool requested = mCoopToggleRequested;
         mCoopToggleRequested = false;
@@ -1293,6 +1327,7 @@ class Nsmb2NsmbudOverlay {
     double mPauseConfirmFlashAt = -10.0;
     bool mCoopActiveForDisplay = false;
     bool mAlwaysSaveOnMapForDisplay = false;
+    bool mHideTimerForDisplay = false;
     bool mCoopToggleRequested = false;
     bool mPrevPointerDown = false;
     double mCoopToggleFlashAt = -10.0;

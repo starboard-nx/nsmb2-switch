@@ -121,13 +121,19 @@ inline constexpr uint64_t kNsmb2RomFsMaxSoundArchiveBytes = 12ULL * 1024ULL * 10
 
 // Stage 1: Core engine, sound bank, shaders, effects, fonts, players & items
 // (~11.78 MiB). Always fits even in constrained 16 MiB Applet Mode.
-inline constexpr std::array<std::string_view, 39U> kNsmb2CoreRomFsPaths{{
+inline constexpr std::array<std::string_view, 45U> kNsmb2CoreRomFsPaths{{
     "Sound/BigRedSound.bcsar",
     "Effect/Common.param",
     "Effect/Common_Ctr.ptcl",
     "Font/MarioFont32.bcfnt",
+    "Font/MarioFontCn32.bcfnt",
+    "Font/MarioFontTw32.bcfnt",
+    "Font/MarioFontKr32.bcfnt",
     "Font/MessageFont14.bcfnt",
     "Font/MessageFont20.bcfnt",
+    "Font/MessageFontCn16.bcfnt",
+    "Font/MessageFontTw16.bcfnt",
+    "Font/MessageFontKr16.bcfnt",
     "Font/RP_PictureFont.bcfnt",
     "CourseSelect/routeInfo.sarc",
     "Demo/000data.sarc",

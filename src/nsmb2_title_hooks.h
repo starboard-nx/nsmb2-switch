@@ -652,21 +652,27 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
 
     // Region 0: 1P In-Course Score digits (PlaySceneInfoMeter_00 T_ScoreNumber_00
     // [31.7..165.4, 169..195.6], 133.7x26.6, 256x512) -> Top-Right Row 2 right-aligned
-    // tucked cleanly beneath Timer (TargetX=390.0, TargetY=21.5, Scale=0.63) with
-    // comfortable headroom above upper W1-1 brick blocks + 1P presence.
-    // MinDrawWidth=80 & 256x512 make Region 0 100% immune to World Map 34.1px labels!
+    // Region 0: 1P In-Course Score digits (PlaySceneInfoMeter_00 T_ScoreNumber_00
+    // [31.7..165.4, 169.0..195.6], 133.7x26.6, 8 zero-padded monospace digits) ->
+    // Top-Right Row 2 right-aligned tucked cleanly beneath Timer (TargetX=390.0,
+    // TargetY=21.5, Scale=0.63) with comfortable headroom above upper W1-1 brick
+    // blocks + 1P presence. No texture-dimension filter: MarioFontCn32.bcfnt
+    // (zh-Hans) and MarioFontKr32.bcfnt (ko) use 512x128 sheets (and fan-translated
+    // CJK fonts may use 512x256/512x512) instead of EUR/USA/JPN/TW 256x512.
+    // Tight MinDrawWidth=108 & MinRight=159 cleanly exclude FileSelect_00::T_LeftBtn_00
+    // (w<=102.4, right<=157.6), PlaySceneInfoMeterCoinStreetPass_00::T_RecordText_00
+    // (w<=98, right<=146), and World Map 34.1px labels across all 62 layouts!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 26.0F;
         r.SrcTop = 166.0F;
         r.SrcRight = 172.0F;
         r.SrcBottom = 200.0F;
-        r.MinDrawWidth = 80.0F;
+        r.MinRight = 159.0F;
+        r.MinDrawWidth = 108.0F;
         r.MaxDrawWidth = 140.0F;
         r.MinDrawHeight = 14.0F;
         r.MaxDrawHeight = 32.0F;
-        r.RequiredTextureWidth = 256U;
-        r.RequiredTextureHeight = 512U;
         r.AnchorX = 165.4F;
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = false;
@@ -681,7 +687,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     }
 
     // Region 1: 2P In-Course Score digits (PlaySceneInfoMeter_2P_00 T_ScoreNumber_00
-    // [98..222, 171.2..194.8], 124x23.6, 256x512, MinRight=176) -> Top-Right Row 2
+    // [98..222, 171.2..194.8], 124x23.6, MinRight=176, MinDrawWidth=108, texture-size
+    // agnostic for zh-Hans/ko 512x128 & fan-translated CJK fonts) -> Top-Right Row 2
     // right-aligned tucked cleanly beneath Timer (TargetX=390.0, TargetY=21.5, Scale=0.63).
     {
         CtrTitleProfile::LowerHudRegion r{};
@@ -690,12 +697,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcRight = 228.0F;
         r.SrcBottom = 200.0F;
         r.MinRight = 176.0F;
-        r.MinDrawWidth = 80.0F;
+        r.MinDrawWidth = 108.0F;
         r.MaxDrawWidth = 140.0F;
         r.MinDrawHeight = 14.0F;
         r.MaxDrawHeight = 32.0F;
-        r.RequiredTextureWidth = 256U;
-        r.RequiredTextureHeight = 512U;
         r.AnchorX = 222.0F;
         r.AnchorY = 169.0F;
         r.AnchorToMeasuredLeft = false;

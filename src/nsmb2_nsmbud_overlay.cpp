@@ -1179,15 +1179,23 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     }
 
     case Nsmb2OverlayMode::CourseHud: {
+        // Never allow LowerAutoModeRules[5] fallback AutoModal to pop the raw 3DS
+        // bottom-screen PlaySceneInfoMeter card into the center of gameplay (e.g.
+        // on non-256x512 CJK/fan-translated font sheets or transient lower-pass
+        // dips). Manual bottom-screen toggle stays unaffected because
+        // SuppressAutoModal only gates automatic rules.
+        res.SuppressAutoModal = true;
         // In Coin Rush gameplay (PlaySceneInfoMeterCoin1P_00 / StreetPass),
         // there is no T_ScoreNumber_00 or P_MarioA lives counter, so lift
         // "Course 1/2/3" (T_World_00) into Top-Left Row 1 with
         // CountsForHudPresence=true to latch LowerHudPresent for Coins & Timer,
         // and lift the StreetPass rival target record card (when present) cleanly
-        // beneath Top-Right Timer via lifts[1].
+        // beneath Top-Right Timer (or flush at Row 1 when Hide Timer is enabled).
         if (snap.Valid && snap.CourseIsCoinRush) {
             res.LowerMenuLifts[0] = ComputeCoinRushCourseHudLift();
-            res.LowerMenuLifts[1] = ComputeCoinRushTargetRecordLift();
+            res.LowerMenuLifts[1] = ComputeCoinRushTargetRecordLift(mHideTimerForDisplay);
+        } else if (mHideTimerForDisplay) {
+            res.LowerMenuLifts[0] = ComputeTopRightScoreLift(mIs2PCourse);
         }
         // Synchronize custom CourseHud (Star Coins + bottom-corner Reserve/P-Meter)
         // to the exact frame native LowerHud (Lives/Score/Coins/Timer) latches after

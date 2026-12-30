@@ -26,6 +26,7 @@
 //
 // Safely disabled (fail-closed no-op, zero patches) on unverified builds.
 
+#include "nsmb2_cheats.h"
 #include "nsmb2_coop_camera.h"
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_ui_guest_state.h"
@@ -118,10 +119,10 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 3U> kNsmb2CoopSet
      false},
 }};
 
-// Optional NSMB2 Gameplay QoL toggles exposed in Settings -> Cheats (all off by
+// Optional NSMB2 Gameplay QoL & Cheats exposed in Settings -> Cheats (all off by
 // default; verified fail-closed across all 10 worldwide builds, zero timed input
 // injection, zero save-file progression flag corruption).
-inline constexpr std::array<StarboardCtr::TitleCheatRowSpec, 3U> kNsmb2CheatRows{{
+inline constexpr std::array<StarboardCtr::TitleCheatRowSpec, 6U> kNsmb2CheatRows{{
     {"always_return_to_map",
      "qol_always_return_to_map",
      "NSMB2_ALWAYS_RETURN_TO_MAP",
@@ -144,6 +145,30 @@ inline constexpr std::array<StarboardCtr::TitleCheatRowSpec, 3U> kNsmb2CheatRows
      "Autosave after every level",
      "Silently save progress to your active file after clearing any course",
      {},
+     "Cheats",
+     false},
+    {"cheat_pause_timer",
+     "cheat_pause_timer",
+     "NSMB2_CHEAT_PAUSE_TIMER",
+     "Pause level timer",
+     "Stop the course timer from counting down",
+     {},
+     "Cheats",
+     false},
+    {"cheat_hide_timer",
+     "cheat_hide_timer",
+     "NSMB2_CHEAT_HIDE_TIMER",
+     "Hide level timer",
+     "Hide the course timer and move the score to the top-right corner",
+     {},
+     "Cheats",
+     false},
+    {"cheat_select_powerup",
+     "cheat_select_powerup",
+     "NSMB2_CHEAT_SELECT_POWERUP",
+     "Select power-up",
+     "Equip this power-up for Mario (and Luigi in co-op) during courses",
+     kNsmb2SelectPowerupOptions,
      "Cheats",
      false},
 }};
@@ -525,6 +550,11 @@ class Nsmb2CoopHooks {
         mConnectedControllerCountSource =
             (fn != nullptr) ? fn : &DefaultConnectedControllerCount;
         mConnectedControllerCountContext = context;
+    }
+
+    [[nodiscard]] bool WipeMgrPatched() const noexcept { return mStats.WipeMgrPatched; }
+    [[nodiscard]] uint32_t WipeMgrCalcOrigPc() const noexcept {
+        return (mBuild != nullptr) ? mBuild->Addresses.WipeMgrCalcOrigPc : 0U;
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {

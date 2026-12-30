@@ -2,6 +2,7 @@
 #include "fast/backends/gfx_deko3d_pica_plan.h"
 #include "nsmb2_boot_romfs.h"
 #include "nsmb2_build_signatures.h"
+#include "nsmb2_cheats.h"
 #include "nsmb2_coin_rush_layout.h"
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_door_stick_icon.h"
@@ -12,6 +13,7 @@
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
+#include "nsmb2_ui_i18n.h"
 #include "starboard_config_defaults.h"
 
 #include <array>
@@ -550,14 +552,16 @@ void TestProfileAndLayoutBounds() {
     Require(profile.LowerHudRegionCount == 5U,
             "profile should register 5 verified LowerHudRegions (1P/2P Score, Lives, Bottom-Flush World Map Strip + P_TotalCoin gate)");
     Require(!profile.LowerHudRegions[0].AnchorToMeasuredLeft &&
-                profile.LowerHudRegions[0].MinDrawWidth >= 80.0F &&
-                profile.LowerHudRegions[0].RequiredTextureWidth == 256U &&
-                profile.LowerHudRegions[0].RequiredTextureHeight == 512U &&
+                profile.LowerHudRegions[0].MinDrawWidth >= 108.0F &&
+                profile.LowerHudRegions[0].MinRight >= 159.0F &&
+                profile.LowerHudRegions[0].RequiredTextureWidth == 0U &&
+                profile.LowerHudRegions[0].RequiredTextureHeight == 0U &&
                 !profile.LowerHudRegions[1].AnchorToMeasuredLeft &&
-                profile.LowerHudRegions[1].MinDrawWidth >= 80.0F &&
-                profile.LowerHudRegions[1].RequiredTextureWidth == 256U &&
-                profile.LowerHudRegions[1].RequiredTextureHeight == 512U,
-            "Score LowerHudRegions 0 & 1 must be right-aligned below Timer and immune to World Map 34.1px labels");
+                profile.LowerHudRegions[1].MinDrawWidth >= 108.0F &&
+                profile.LowerHudRegions[1].MinRight >= 176.0F &&
+                profile.LowerHudRegions[1].RequiredTextureWidth == 0U &&
+                profile.LowerHudRegions[1].RequiredTextureHeight == 0U,
+            "Score LowerHudRegions 0 & 1 must be right-aligned, texture-size agnostic (zh-Hans/ko 512x128 & fan translations), and immune to FileSelect/StreetPass/WorldMap labels");
     Require(profile.LowerHudRegions[3].RequireMatchedRegionMask == 0U &&
                 !profile.LowerHudRegions[3].CountsForHudPresence &&
                 profile.LowerHudRegions[3].MinDrawWidth >= 190.0F &&
@@ -712,9 +716,17 @@ void TestProfileAndLayoutBounds() {
     //   3..4 = World Map Strip + P_TotalCoin gate.
     //   Star Coins & Reserve render via unified NSMBUD overlay for identical 1P/2P transparency!
     Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 256U, 512U}, false) == 0,
-            "1P T_ScoreNumber_00 must match LowerHudRegion 0 (1P presence anchor)");
-    Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, false) == 1,
-            "2P T_ScoreNumber_00 ([98..222]) must match LowerHudRegion 1 (2P presence anchor)");
+            "1P T_ScoreNumber_00 (EUR/USA/JPN/TW 256x512) must match LowerHudRegion 0 (1P presence anchor)");
+    Require(MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 512U, 128U}, false) == 0 &&
+                MatchLowerRegion(profile, {31.7F, 169.0F, 165.4F, 195.6F, 512U, 512U}, false) == 0,
+            "1P T_ScoreNumber_00 must match LowerHudRegion 0 on zh-Hans/ko 512x128 and fan-translated 512x512 font sheets");
+    Require(MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 256U, 512U}, false) == 1 &&
+                MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 512U, 128U}, false) == 1 &&
+                MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 512U, 512U}, false) == 1,
+            "2P T_ScoreNumber_00 ([98..222]) must match LowerHudRegion 1 across 256x512, 512x128 (CN/KR), and 512x512 font sheets");
+    Require(MatchLowerRegion(profile, {55.2F, 168.8F, 157.6F, 194.8F, 512U, 128U}, false) == -1 &&
+                MatchLowerRegion(profile, {47.0F, 167.0F, 146.0F, 188.0F, 512U, 128U}, false) == -1,
+            "FileSelect_00::T_LeftBtn_00 and CoinStreetPass::T_RecordText_00 must NOT false-positive on Score LowerHudRegion 0");
     Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, true, (1U << 0U)) == -1,
             "Rough 32x32 StockIcon W_Item_00 box must NOT be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 64U, 64U}, true, (1U << 0U)) == -1,
@@ -999,15 +1011,28 @@ void TestRuntimeTileCullHook() {
                 hooks.Cheats.NoteStateRestoredWithBlob != nullptr &&
                 hooks.Cheats.FormatPerfMetrics != nullptr &&
                 hooks.Cheats.OnSettingChanged != nullptr &&
-                hooks.Cheats.Rows.size() == 3U &&
+                hooks.Cheats.Rows.size() == 6U &&
                 hooks.Cheats.Rows[0].Key == "always_return_to_map" &&
                 hooks.Cheats.Rows[1].Key == "always_save_on_map" &&
-                hooks.Cheats.Rows[2].Key == "autosave_after_level",
-            "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks + 3 Gameplay QoL Cheats rows");
+                hooks.Cheats.Rows[2].Key == "autosave_after_level" &&
+                hooks.Cheats.Rows[3].Key == "cheat_pause_timer" &&
+                hooks.Cheats.Rows[4].Key == "cheat_hide_timer" &&
+                hooks.Cheats.Rows[5].Key == "cheat_select_powerup" &&
+                hooks.Cheats.Rows[5].Options.size() == 11U &&
+                hooks.Cheats.Rows[5].Options[0].Name == "Off" &&
+                hooks.Cheats.Rows[5].Options[1].Name == "Small" &&
+                hooks.Cheats.Rows[5].Options[6].Name == "Mega Mushroom" &&
+                hooks.Cheats.Rows[5].Options[7].Name == "Gold Flower" &&
+                hooks.Cheats.Rows[5].Options[8].Name == "Invincibility Leaf" &&
+                hooks.Cheats.Rows[5].Options[9].Name == "Super Star" &&
+                hooks.Cheats.Rows[5].Options[10].Name == "Gold Block",
+            "NSMB2 TitleHooks must wire Nsmb2RuntimeHooks + 6 Cheats rows (3 QoL + Pause Timer + Hide Timer + 11-option Select Power-Up)");
     Require(hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPreHookPc) &&
                 hooks.Cheats.HandlesPc(Nsmb2RuntimeHooks::kBgDrawPostHookPc) &&
+                hooks.Cheats.HandlesPc(StarboardTitle::nsmb2_cheats::kCheatPowerupStepPc) &&
+                hooks.Cheats.HandlesPc(StarboardTitle::nsmb2_cheats::kCheatFallbackTickPreHookPc) &&
                 !hooks.Cheats.HandlesPc(0x00100000U),
-            "HandlesPc must match only the pre/post tile-cull hook PCs");
+            "HandlesPc must match runtime tile-cull and gameplay-cheat sentinel PCs");
 
     // 2. Test all 10 worldwide builds: signature detection, vtable patch, pre/post widen+restore.
     constexpr uint32_t kCamObjAddr = 0x14001000U;
@@ -4009,6 +4034,521 @@ void TestCoinRushLayoutPatcher() {
             "ApplyNsmb2CoinRushLayoutOverrides must patch preloaded ShopTop.arc in-place");
 }
 
+void TestGameplayCheatsAllModesAndCoop() {
+    using namespace StarboardTitle;
+    using Off = nsmb2_cheats::Offsets;
+
+    // 1. Verify all 11 i18n languages translate every new cheat key and option label cleanly.
+    constexpr std::array<const char*, 11U> kLangs{{
+        "de", "fr", "es", "it", "nl", "pt", "ru", "ja", "ko", "zh-Hans", "zh-Hant",
+    }};
+    constexpr std::array<const char*, 16U> kCheatStrings{{
+        "Pause level timer",
+        "Stop the course timer from counting down",
+        "Hide level timer",
+        "Hide the course timer and move the score to the top-right corner",
+        "Select power-up",
+        "Equip this power-up for Mario (and Luigi in co-op) during courses",
+        "Small",
+        "Super Mushroom",
+        "Fire Flower",
+        "Mini Mushroom",
+        "Super Leaf",
+        "Mega Mushroom",
+        "Gold Flower",
+        "Invincibility Leaf",
+        "Super Star",
+        "Gold Block",
+    }};
+    for (const char* lang : kLangs) {
+        for (const char* en : kCheatStrings) {
+            const char* tr = TranslateNsmb2UiText(en, lang);
+            Require(tr != nullptr && tr[0] != '\0',
+                    "Every new cheat label/description must exist in all 11 UI translation tables");
+        }
+    }
+
+    // 2. Build a full mock guest RAM environment for EUR addresses (Pause Timer,
+    //    Hide Timer, and 1P + 2P Co-op Select Power-Up GuestCallChain execution).
+    struct MockCheatMem {
+        std::unordered_map<uint32_t, uint8_t> Bytes;
+        bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+            const auto it = Bytes.find(addr);
+            if (it == Bytes.end()) return false;
+            *out = it->second;
+            return true;
+        }
+        bool Write8(uint32_t addr, uint8_t v) const noexcept {
+            const_cast<MockCheatMem*>(this)->Bytes[addr] = v;
+            return true;
+        }
+        bool Read16(uint32_t addr, uint16_t* out) const noexcept {
+            uint8_t b0 = 0U, b1 = 0U;
+            if (!Read8(addr, &b0) || !Read8(addr + 1U, &b1)) return false;
+            *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+            return true;
+        }
+        bool Write16(uint32_t addr, uint16_t v) const noexcept {
+            return Write8(addr, static_cast<uint8_t>(v & 0xFFU)) &&
+                   Write8(addr + 1U, static_cast<uint8_t>(v >> 8U));
+        }
+        bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+            uint16_t lo = 0U, hi = 0U;
+            if (!Read16(addr, &lo) || !Read16(addr + 2U, &hi)) return false;
+            *out = static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16U);
+            return true;
+        }
+        bool Write32(uint32_t addr, uint32_t v) const noexcept {
+            return Write16(addr, static_cast<uint16_t>(v & 0xFFFFU)) &&
+                   Write16(addr + 2U, static_cast<uint16_t>(v >> 16U));
+        }
+        bool WriteHostBytes(uint32_t addr, std::span<const uint8_t> data) const noexcept {
+            for (size_t i = 0U; i < data.size(); ++i) {
+                (void)Write8(addr + static_cast<uint32_t>(i), data[i]);
+            }
+            return true;
+        }
+    };
+
+    const auto* eurBuild = &kNsmb2KnownBuilds[0];
+    const auto* eurAddrs = nsmb2_cheats::FindCheatAddresses(Nsmb2BuildRegion::Europe);
+    Require(eurAddrs != nullptr && eurAddrs->Valid, "EUR cheat table must be valid");
+
+    constexpr uint32_t kStageTimerObj  = 0x14010000U;
+    constexpr uint32_t kTopHudObj      = 0x14011000U;
+    constexpr uint32_t kTimerPaneObj   = 0x14011800U;
+    constexpr uint32_t kScCourseObj    = 0x14012000U;
+    constexpr uint32_t kPlayerMgrObj   = 0x14013000U;
+    constexpr uint32_t kGameInfoObj    = 0x14014000U;
+    constexpr uint32_t kAreaTaskObj    = 0x14015000U;
+    constexpr uint32_t kNetGameMgrObj  = 0x14016000U;
+    constexpr uint32_t kWipeTopObj     = 0x14017000U;
+    constexpr uint32_t kWipeBottomObj  = 0x14017100U;
+    constexpr uint32_t kP1Obj          = 0x14020000U;
+    constexpr uint32_t kP2Obj          = 0x14030000U;
+    constexpr uint32_t kPlayerVtable   = 0x005A9B48U;
+    constexpr uint32_t kP1ModelMgr     = 0x14040000U;
+    constexpr uint32_t kP2ModelMgr     = 0x14041000U;
+    constexpr uint32_t kModelMgrVtable = 0x005A8000U;
+    constexpr uint32_t kStartStarPc    = 0x0027C064U;
+    constexpr uint32_t kStopStarPc     = 0x0027C1ACU;
+    constexpr uint32_t kStopMegaBlink  = 0x00280100U;
+
+    MockCheatMem mem;
+    auto initGuest = [&]() {
+        mem.Bytes.clear();
+        mem.Write16(eurAddrs->SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(eurAddrs->StageTimerInstance, kStageTimerObj);
+        mem.Write32(kStageTimerObj + Off::kStageTimerStopFlags, 0U);
+        mem.Write8(kStageTimerObj + Off::kStageTimerEnabled, 1U);
+        mem.Write32(kStageTimerObj + Off::kStageTimerRemainingTicks, (399U << 12U) + 3900U); // displays 400
+        mem.Write8(kStageTimerObj + Off::kStageTimerHurryUp, 0U);
+
+        mem.Write32(eurAddrs->PlaySceneTop1PInstance, kTopHudObj);
+        mem.Write32(kTopHudObj + Off::kPlaySceneTopTimerPane, kTimerPaneObj);
+        mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 0U);
+        mem.Write8(kTimerPaneObj + Off::kLytPaneFlagsOff, 0x01U);
+
+        mem.Write32(eurAddrs->ScCourseInstance, kScCourseObj);
+        mem.Write8(kScCourseObj + Off::kScCourseGameMode, 0U);
+        mem.Write8(kScCourseObj + Off::kScCourseTimeBonusActive, 0U);
+
+        mem.Write32(eurAddrs->GameInfoInstance, kGameInfoObj);
+        mem.Write8(kGameInfoObj + Off::kGameInfoPowerupP1, 0U);
+        mem.Write8(kGameInfoObj + Off::kGameInfoPowerupP2, 0U);
+
+        mem.Write32(eurAddrs->AreaTaskInstance, kAreaTaskObj);
+        mem.Write8(kAreaTaskObj + Off::kAreaTaskToadHouseFlag, 0U);
+
+        mem.Write32(eurAddrs->NetGameMgrInstance, kNetGameMgrObj);
+        mem.Write32(kNetGameMgrObj + Off::kNetMgrState, Off::kNetStateCoop);
+
+        mem.Write32(eurAddrs->WipeMgrTopInstance, kWipeTopObj);
+
+        mem.Write32(eurAddrs->PlayerMgrInstance, kPlayerMgrObj);
+        mem.Write32(kPlayerMgrObj + Off::kPlayerMgrPlayers + 0U, kP1Obj);
+        mem.Write32(kPlayerMgrObj + Off::kPlayerMgrPlayers + 4U, kP2Obj);
+
+        mem.Write32(kPlayerVtable + Off::kPlayerVtableStartStarman, kStartStarPc);
+        mem.Write32(kPlayerVtable + Off::kPlayerVtableStopStarman, kStopStarPc);
+        mem.Write32(kModelMgrVtable + Off::kModelMgrVtableStopMega, kStopMegaBlink);
+
+        for (const auto& [pObj, mmObj] : std::array<std::pair<uint32_t, uint32_t>, 2U>{
+                 {{kP1Obj, kP1ModelMgr}, {kP2Obj, kP2ModelMgr}}}) {
+            mem.Write32(pObj, kPlayerVtable);
+            mem.Write32(pObj + Off::kPlayerFlags0, 0U);
+            mem.Write32(pObj + Off::kPlayerFlags2, 0U);
+            mem.Write32(pObj + Off::kPlayerFlags5, 0U);
+            mem.Write8(pObj + Off::kPlayerPowerup, 1U);     // Super
+            mem.Write8(pObj + Off::kPlayerNextPowerup, 1U); // idle
+            mem.Write32(pObj + Off::kPlayerStarTimer, 0U);
+            mem.Write32(pObj + Off::kPlayerModelMgr, mmObj);
+            mem.Write32(mmObj, kModelMgrVtable);
+            mem.Write32(pObj + Off::kPlayerMegaTimer, 0U);
+            mem.Write16(pObj + Off::kPlayerGoldBlockCoins, 0U);
+        }
+    };
+
+    // 2a. Pause Level Timer: ceiling latch, decrement freeze, Coin Rush +100s bonus,
+    //     pipe stopFlags hold, and Goal Pole time-bonus tally release.
+    {
+        initGuest();
+        Nsmb2Cheats cheats;
+        cheats.SetPauseTimerEnabled(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+
+        cheats.Update(mem, eurBuild, snap, true);
+        uint32_t ticks = 0U;
+        mem.Read32(kStageTimerObj + Off::kStageTimerRemainingTicks, &ticks);
+        Require(ticks == (400U << 12U),
+                "Pause Timer must latch on upper << 12 ceiling boundary (zero 1-frame flicker)");
+
+        // Simulate guest decrement (-92 ticks/frame); cheat restores exact 400 << 12.
+        mem.Write32(kStageTimerObj + Off::kStageTimerRemainingTicks, ticks - 92U);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read32(kStageTimerObj + Off::kStageTimerRemainingTicks, &ticks);
+        Require(ticks == (400U << 12U), "Pause Timer must restore decremented ticks");
+
+        // Coin Rush +100s checkpoint bonus raises ticks upward -> latch must follow!
+        mem.Write32(kStageTimerObj + Off::kStageTimerRemainingTicks, (499U << 12U) + 100U);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read32(kStageTimerObj + Off::kStageTimerRemainingTicks, &ticks);
+        Require(ticks == (500U << 12U),
+                "Pause Timer must preserve Coin Rush +100s/+10s bonuses upward");
+
+        // Temporary non-goal stopFlags (pipe warp = 0x01) must skip writing while keeping latch.
+        mem.Write32(kStageTimerObj + Off::kStageTimerStopFlags, 0x01U);
+        mem.Write32(kStageTimerObj + Off::kStageTimerRemainingTicks, (500U << 12U) - 92U);
+        const uint64_t writesBeforePipe = cheats.GetStats().TimerFreezeWrites;
+        cheats.Update(mem, eurBuild, snap, true);
+        Require(cheats.GetStats().TimerFreezeWrites == writesBeforePipe,
+                "Pause Timer must not write during temporary non-goal stopFlags");
+
+        // Goal Pole / Castle Axe tally (ScCourse +0x180 == 1) must NOT freeze timer!
+        mem.Write32(kStageTimerObj + Off::kStageTimerStopFlags, 0x04U);
+        mem.Write8(kScCourseObj + Off::kScCourseTimeBonusActive, 1U);
+        mem.Write32(kStageTimerObj + Off::kStageTimerRemainingTicks, 350U << 12U);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read32(kStageTimerObj + Off::kStageTimerRemainingTicks, &ticks);
+        Require(ticks == (350U << 12U),
+                "Pause Timer must release during Goal Pole time-bonus tally");
+    }
+
+    // 2b. Hide Level Timer: CourseScene::draw pre-hook (zero 1-frame flash) + restore + Toad House guard.
+    {
+        initGuest();
+        Nsmb2Cheats cheats;
+        cheats.SetHideTimerEnabled(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        cheats.Update(mem, eurBuild, snap, true);
+
+        uint8_t flags = 0xFFU;
+        mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
+        Require((flags & 0x01U) == 0U, "Hide Timer Update() must clear N_TimerAll_00 visible bit 0");
+
+        // Reset bit 0 to simulate fresh sub-area load -> CourseScene::draw pre-hook hides before Frame 1!
+        mem.Write8(kTimerPaneObj + Off::kLytPaneFlagsOff, 0x01U);
+        cheats.OnCourseDrawPreHook(mem);
+        mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
+        Require((flags & 0x01U) == 0U,
+                "Hide Timer OnCourseDrawPreHook must clear N_TimerAll_00 before Frame 1 renders");
+
+        // Toggling off in normal course restores visibility bit 0.
+        cheats.SetHideTimerEnabled(false);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
+        Require((flags & 0x01U) == 1U, "Toggling Hide Timer off in normal course restores N_TimerAll_00");
+
+        // Toad House guard: toggling off in Toad House (IsToadHouse or mode == 2) must keep timer hidden!
+        cheats.SetHideTimerEnabled(true);
+        cheats.Update(mem, eurBuild, snap, true);
+        snap.IsToadHouse = true;
+        cheats.SetHideTimerEnabled(false);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
+        Require((flags & 0x01U) == 0U, "Hide Timer restore must NOT unhide timer inside Toad Houses");
+    }
+
+    // Helper to execute a full GuestCallChain sequence triggered at WipeMgr::calc
+    // and capture every invoked guest function + args while verifying AAPCS register restoration.
+    struct RecordedCall {
+        uint32_t Pc = 0U;
+        uint32_t R0 = 0U;
+        uint32_t R1 = 0U;
+        uint32_t R2 = 0U;
+    };
+    auto runHookFrame = [&](Nsmb2Cheats& cheats, uint32_t wipeThis, bool isPaused) {
+        std::vector<RecordedCall> calls;
+        std::array<uint32_t, 16U> regs{};
+        regs[0] = wipeThis;
+        regs[1] = 0x11111111U;
+        regs[2] = 0x22222222U;
+        regs[3] = 0x33333333U;
+        regs[12] = 0x44444444U;
+        regs[13] = 0x0FFF8000U;
+        regs[14] = 0x00137999U;
+        const uint32_t resumePc = eurAddrs->FallbackWipeCalcOrigPc;
+        uint32_t pc = cheats.TryRunPowerupHook(regs.data(), mem, resumePc, isPaused);
+        StarboardCtr::TitleCheatGuestState st{};
+        st.r = regs.data();
+        while (pc != resumePc) {
+            calls.push_back({pc, regs[0], regs[1], regs[2]});
+            Require(regs[14] == nsmb2_cheats::kCheatPowerupStepPc && (regs[13] & 7U) == 0U,
+                    "Power-up GuestCallChain must keep 8-byte aligned SP and return via kCheatPowerupStepPc");
+            regs[0] = 1U; // mock guest return value
+            uint32_t nextPc = 0U;
+            Require(cheats.ExecuteHook(nsmb2_cheats::kCheatPowerupStepPc, st, mem, &nextPc, isPaused),
+                    "ExecuteHook must step power-up GuestCallChain cleanly");
+            pc = nextPc;
+        }
+        Require(regs[0] == wipeThis && regs[1] == 0x11111111U && regs[2] == 0x22222222U &&
+                    regs[3] == 0x33333333U && regs[12] == 0x44444444U &&
+                    regs[13] == 0x0FFF8000U && regs[14] == 0x00137999U,
+                "Power-up GuestCallChain must restore r0..r3, r12, sp, lr before resuming WipeMgr::calc");
+        return calls;
+    };
+
+    // 2c. Select Power-Up: ALL 10 forms in 2P Co-op (Mario + Luigi), guards, mutual exclusion, cleanup!
+    {
+        initGuest();
+        Nsmb2Cheats cheats;
+        cheats.SetAddressesForTest(*eurAddrs);
+
+        // Guard checks: WipeMgr::sBottom, paused, Goal Pole tally, dead, pipe, bubble, in-flight transform.
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::GoldFlower));
+        Require(runHookFrame(cheats, kWipeBottomObj, false).empty(),
+                "Power-up hook must skip WipeMgr::sBottom (strictly once per frame on sTop)");
+        Require(runHookFrame(cheats, kWipeTopObj, true).empty(),
+                "Power-up hook must defer while Course is paused");
+        mem.Write8(kScCourseObj + Off::kScCourseTimeBonusActive, 1U);
+        Require(runHookFrame(cheats, kWipeTopObj, false).empty(),
+                "Power-up hook must defer during Goal Pole time-bonus tally");
+        mem.Write8(kScCourseObj + Off::kScCourseTimeBonusActive, 0U);
+
+        // P2 in bubble -> only P1 receives Gold Flower; once P2 pops bubble, P2 receives Silver Luigi (6)!
+        mem.Write32(kP2Obj + Off::kPlayerFlags2, Off::kPlayerFlag2Bubble);
+        auto calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 1U && calls[0].Pc == eurAddrs->RequestPowerupChangePc &&
+                    calls[0].R0 == kP1Obj && calls[0].R1 == 6U,
+                "Bubbled P2 must be skipped while active P1 receives Gold Flower (6)");
+        mem.Write8(kP1Obj + Off::kPlayerPowerup, 6U);
+        mem.Write8(kP1Obj + Off::kPlayerNextPowerup, 6U);
+        mem.Write32(kP2Obj + Off::kPlayerFlags2, 0U);
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 1U && calls[0].Pc == eurAddrs->RequestPowerupChangePc &&
+                    calls[0].R0 == kP2Obj && calls[0].R1 == 6U,
+                "Once P2 exits bubble, P2 must automatically receive Gold Flower (Silver Luigi, 6)");
+
+        // Both P1 & P2 receive Invincibility Leaf (7 = White Raccoon Mario / White Fox Luigi) in 1 frame!
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::InvincibilityLeaf));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->RequestPowerupChangePc && calls[0].R0 == kP1Obj && calls[0].R1 == 7U &&
+                    calls[1].Pc == eurAddrs->RequestPowerupChangePc && calls[1].R0 == kP2Obj && calls[1].R1 == 7U,
+                "Both P1 and P2 must receive Invincibility Leaf (7) cleanly in 2P Co-op");
+
+        // Mega Mushroom (5): both P1 & P2 grow, timer refreshes < 240 -> 840, and exiting Mega
+        // cleanly calls stopMegaBgm (once) + stopMegaBlink (both) + RequestPowerupChange(Fire=2)!
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->RequestPowerupChangePc && calls[0].R0 == kP1Obj && calls[0].R1 == 5U &&
+                    calls[1].Pc == eurAddrs->RequestPowerupChangePc && calls[1].R0 == kP2Obj && calls[1].R1 == 5U,
+                "Both P1 and P2 must receive Mega Mushroom (5)");
+        mem.Write8(kP1Obj + Off::kPlayerPowerup, 5U);
+        mem.Write8(kP1Obj + Off::kPlayerNextPowerup, 5U);
+        mem.Write32(kP1Obj + Off::kPlayerMegaTimer, 210U);
+        mem.Write8(kP2Obj + Off::kPlayerPowerup, 5U);
+        mem.Write8(kP2Obj + Off::kPlayerNextPowerup, 5U);
+        mem.Write32(kP2Obj + Off::kPlayerMegaTimer, 210U);
+        Require(runHookFrame(cheats, kWipeTopObj, false).empty(),
+                "Mega timer refresh needs zero guest function calls");
+        uint32_t megaP1 = 0U, megaP2 = 0U;
+        mem.Read32(kP1Obj + Off::kPlayerMegaTimer, &megaP1);
+        mem.Read32(kP2Obj + Off::kPlayerMegaTimer, &megaP2);
+        Require(megaP1 == 840U && megaP2 == 840U,
+                "Mega Mushroom timer must refresh to 840 above the 200-frame blink threshold for both P1 and P2");
+
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::FireFlower));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 5U &&
+                    calls[0].Pc == eurAddrs->PlayerMgrStopMegaBgmPc && calls[0].R0 == kPlayerMgrObj &&
+                    calls[1].Pc == kStopMegaBlink && calls[1].R0 == kP1ModelMgr &&
+                    calls[2].Pc == eurAddrs->RequestPowerupChangePc && calls[2].R0 == kP1Obj && calls[2].R1 == 2U &&
+                    calls[3].Pc == kStopMegaBlink && calls[3].R0 == kP2ModelMgr &&
+                    calls[4].Pc == eurAddrs->RequestPowerupChangePc && calls[4].R0 == kP2Obj && calls[4].R1 == 2U,
+                "Leaving Mega Mushroom in 2P Co-op must stop Mega BGM once, stop Mega blink on both models, and transition both players to Fire Flower");
+
+        // Super Star (9): both P1 (silent=0) & P2 (silent=1) startStarman(660), refresh < 240 -> 600,
+        // and cleanly stopStarman on both when switched to Off!
+        mem.Write8(kP1Obj + Off::kPlayerPowerup, 2U);
+        mem.Write8(kP1Obj + Off::kPlayerNextPowerup, 2U);
+        mem.Write8(kP2Obj + Off::kPlayerPowerup, 2U);
+        mem.Write8(kP2Obj + Off::kPlayerNextPowerup, 2U);
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::SuperStar));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == kStartStarPc && calls[0].R0 == kP1Obj && calls[0].R1 == 0U && calls[0].R2 == 660U &&
+                    calls[1].Pc == kStartStarPc && calls[1].R0 == kP2Obj && calls[1].R1 == 1U && calls[1].R2 == 660U,
+                "Super Star must call startStarman(660) on both P1 (SFX on) and P2 (silent=1)");
+        mem.Write32(kP1Obj + Off::kPlayerStarTimer, 180U);
+        mem.Write32(kP2Obj + Off::kPlayerStarTimer, 180U);
+        Require(runHookFrame(cheats, kWipeTopObj, false).empty(),
+                "Starman refresh writes timer directly without re-playing pickup SFX");
+        uint32_t stP1 = 0U, stP2 = 0U;
+        mem.Read32(kP1Obj + Off::kPlayerStarTimer, &stP1);
+        mem.Read32(kP2Obj + Off::kPlayerStarTimer, &stP2);
+        Require(stP1 == 600U && stP2 == 600U,
+                "Super Star timer must refresh to 600 for both P1 and P2");
+
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::Off));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == kStopStarPc && calls[0].R0 == kP1Obj &&
+                    calls[1].Pc == kStopStarPc && calls[1].R0 == kP2Obj,
+                "Switching away from Super Star must call stopStarman on both P1 and P2");
+
+        // Gold Block (10): equip on both P1 & P2, refresh coins < 50 -> 100, mutual exclusion with
+        // Mega Mushroom, and clean removeGoldBlock when switched to Off!
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::GoldBlock));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->EquipGoldBlockPc && calls[0].R0 == kP1Obj && calls[0].R1 == 0U &&
+                    calls[1].Pc == eurAddrs->EquipGoldBlockPc && calls[1].R0 == kP2Obj && calls[1].R1 == 1U,
+                "Gold Block must call equipGoldBlock on both P1 (SFX on) and P2 (silent=1)");
+        mem.Write32(kP1Obj + Off::kPlayerFlags5, Off::kPlayerFlag5GoldBlock);
+        mem.Write16(kP1Obj + Off::kPlayerGoldBlockCoins, 20U);
+        mem.Write32(kP2Obj + Off::kPlayerFlags5, Off::kPlayerFlag5GoldBlock);
+        mem.Write16(kP2Obj + Off::kPlayerGoldBlockCoins, 20U);
+        Require(runHookFrame(cheats, kWipeTopObj, false).empty(),
+                "Gold Block coin refresh needs zero guest function calls");
+        uint16_t gbP1 = 0U, gbP2 = 0U;
+        mem.Read16(kP1Obj + Off::kPlayerGoldBlockCoins, &gbP1);
+        mem.Read16(kP2Obj + Off::kPlayerGoldBlockCoins, &gbP2);
+        Require(gbP1 == 100U && gbP2 == 100U,
+                "Gold Block coins must refresh to 100 for both P1 and P2");
+
+        // Switching Gold Block -> Mega Mushroom removes Gold Block first cleanly (strictly 1 call per player!).
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->RemoveGoldBlockPc && calls[0].R0 == kP1Obj &&
+                    calls[1].Pc == eurAddrs->RemoveGoldBlockPc && calls[1].R0 == kP2Obj,
+                "Switching Gold Block -> Mega Mushroom must remove Gold Block once per player before growing to Mega");
+        mem.Write32(kP1Obj + Off::kPlayerFlags5, 0U);
+        mem.Write32(kP2Obj + Off::kPlayerFlags5, 0U);
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->RequestPowerupChangePc && calls[0].R0 == kP1Obj && calls[0].R1 == 5U &&
+                    calls[1].Pc == eurAddrs->RequestPowerupChangePc && calls[1].R0 == kP2Obj && calls[1].R1 == 5U,
+                "Once Gold Block clears, both P1 and P2 must grow to Mega Mushroom (5)");
+
+        // World Map safe sync: writes Small..SuperLeaf & InvincibilityLeaf to GameInfo P1 & P2,
+        // NEVER writes Mega / GoldFlower / SuperStar / GoldBlock on World Map!
+        Nsmb2UiGuestSnapshot mapSnap{};
+        mapSnap.Valid = true;
+        mapSnap.Scene = Nsmb2SceneId::CourseSelect;
+        mapSnap.NetCoopActive = true;
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::SuperLeaf));
+        cheats.Update(mem, eurBuild, mapSnap, true);
+        uint8_t giP1 = 0U, giP2 = 0U;
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP1, &giP1);
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP2, &giP2);
+        Require(giP1 == 4U && giP2 == 4U,
+                "World Map safe sync must write Super Leaf (4) to GameInfo P1 and P2 in Co-op");
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom));
+        cheats.Update(mem, eurBuild, mapSnap, true);
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP1, &giP1);
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP2, &giP2);
+        Require(giP1 == 4U && giP2 == 4U,
+                "World Map safe sync must NEVER write course-only Mega Mushroom (5) to GameInfo");
+    }
+
+    // 2d. Verify ARM32 pattern-scan fallback for patched/fan-translated ROMs!
+    {
+        MockCheatMem patMem;
+        auto writeWords = [&](uint32_t addr, std::initializer_list<uint32_t> ws) {
+            uint32_t cur = addr;
+            for (uint32_t w : ws) {
+                patMem.Write32(cur, w);
+                cur += 4U;
+            }
+        };
+        constexpr uint32_t kTextEnd  = 0x00104000U;
+        constexpr uint32_t kRodStart = 0x0056A000U;
+        constexpr uint32_t kRodEnd   = 0x0056B000U;
+        patMem.Write32(0x001000FCU, 0x005EC250U);
+        writeWords(0x00100100U, {0xE59F2014U, 0xE1D210BAU, 0xE1C210B8U, 0xE5820014U,
+                                 0xE59F0008U, 0xE1C010B0U, 0xE12FFF1EU, 0x005EE928U});
+        writeWords(0x00100200U, {0xE92D47F0U, 0xE1A06000U, 0xE2807C01U, 0xE5D00180U,
+                                 0xE3500000U, 0x0A00004CU, 0xE59F9010U, 0xE5990000U});
+        patMem.Write32(0x00100230U, 0x005E6110U);
+        writeWords(0x00100300U, {0xE92D4070U, 0xE59F501CU, 0xE5952004U, 0xE3520000U,
+                                 0x11A00002U, 0x1A00000FU, 0xE1A01000U, 0xE59F0010U});
+        patMem.Write32(0x00100328U, 0x005EE2D0U);
+        writeWords(0x00100400U, {0xE92D41F0U, 0xE1A04000U, 0xE2845A01U, 0xE1A06002U,
+                                 0xE5D521F1U, 0xE2800B11U, 0xE2800F5FU, 0xE5C02000U});
+        patMem.Write32(0x00100598U, 0xE59F0010U);
+        patMem.Write32(0x001005B0U, 0x005E61E8U);
+        writeWords(0x00100600U, {0xE92D4070U, 0xE1A04000U, 0xE2800A01U, 0xE1A06001U,
+                                 0xE5D001F1U, 0xE3500005U, 0x0A000003U, 0xE3560000U});
+        patMem.Write32(0x00100678U, 0xE59F0010U);
+        patMem.Write32(0x00100690U, 0x005EA4C0U);
+        writeWords(0x00100700U, {0xE5900000U, 0xE3500000U, 0x1280505CU, 0x1A000002U,
+                                 0xE59F0010U, 0xE5900000U, 0xE2805010U});
+        patMem.Write32(0x00100728U, 0x005E6130U);
+        writeWords(0x00100800U, {0xE59F205CU, 0xE92D4010U, 0xE7922000U, 0xE3120C02U,
+                                 0x03120B02U, 0x03120A01U, 0x1A00000FU, 0xE2802C45U});
+        patMem.Write32(0x00100848U, 0xE59F0010U);
+        patMem.Write32(0x00100860U, 0x005E9158U);
+        writeWords(0x00100900U, {0xE59F2010U, 0xE7C21000U, 0xE5902000U, 0xE59230DCU,
+                                 0xE3A02000U, 0xE12FFF13U, 0x0000457DU});
+        writeWords(0x00100A00U, {0xE92D41F0U, 0xE2805A01U, 0xE2855F5EU, 0xE1A04000U,
+                                 0xE5950018U, 0xE1B06001U, 0xE24DD040U, 0xE3801008U});
+        writeWords(0x00100B00U, {0xE92D47F0U, 0xE1A04000U, 0xE2800A01U, 0xE2800F5EU,
+                                 0xE1A08001U, 0xE5901014U, 0xE2846901U, 0xE2866E8BU});
+        writeWords(0x00100C00U, {0xE1D036B6U, 0xE3130002U, 0x0A000018U, 0xE5902040U,
+                                 0xE2801040U, 0xE3520000U, 0x0A000004U, 0xE2822901U});
+        writeWords(0x00100D00U, {0xE92D4070U, 0xE1A05000U, 0xE3A04000U, 0xE3540002U,
+                                 0xE2850004U, 0x30800104U, 0xE5900000U, 0xE3500000U,
+                                 0x0A000002U, 0xE5901000U, 0xE5911014U, 0xE12FFF31U});
+        patMem.Write32(0x0056A100U, 0x00100D00U);
+        for (uint32_t a = 0x00100000U; a < kTextEnd; a += 4U) {
+            uint32_t tmp = 0U;
+            if (!patMem.Read32(a, &tmp)) patMem.Write32(a, 0U);
+        }
+        for (uint32_t a = kRodStart; a < kRodEnd; a += 4U) {
+            uint32_t tmp = 0U;
+            if (!patMem.Read32(a, &tmp)) patMem.Write32(a, 0U);
+        }
+
+        const auto scanned = nsmb2_cheats::TryResolveCheatAddressesByPatternScan(
+            patMem, 0x00100000U, kTextEnd, kRodStart, kRodEnd);
+        Require(scanned.Valid && scanned.FromPatternScan &&
+                    scanned.SceneMgrStateAddr == 0x005EE928U &&
+                    scanned.WipeMgrTopInstance == 0x005EC250U &&
+                    scanned.StageTimerInstance == 0x005E6110U &&
+                    scanned.PlaySceneTop1PInstance == 0x005EE2D4U &&
+                    scanned.ScCourseInstance == 0x005E61E8U &&
+                    scanned.PlayerMgrInstance == 0x005EA4C0U &&
+                    scanned.GameInfoInstance == 0x005E6130U &&
+                    scanned.CourseFreezeMgrInstance == 0x005E9158U &&
+                    scanned.RequestPowerupChangePc == 0x00100800U &&
+                    scanned.SetPowerupImmPc == 0x00100900U &&
+                    scanned.EquipGoldBlockPc == 0x00100A00U &&
+                    scanned.RemoveGoldBlockPc == 0x00100B00U &&
+                    scanned.PlayerMgrStopMegaBgmPc == 0x00100C00U &&
+                    scanned.FallbackWipeCalcOrigPc == 0x00100D00U &&
+                    scanned.FallbackWipeCalcSlot0 == 0x0056A100U,
+                "ARM32 pattern-scan fallback must uniquely resolve every singleton, function, and fallback vtable slot on patched/fan-translated ROMs");
+    }
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -4040,6 +4580,7 @@ int main() {
     TestFileSelectLayoutAndOpeningBgmFade();
     TestWave15DExtraFragmentStatesSeeding();
     TestCoinRushLayoutPatcher();
+    TestGameplayCheatsAllModesAndCoop();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);
