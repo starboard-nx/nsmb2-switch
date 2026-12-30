@@ -416,12 +416,31 @@ inline constexpr uint32_t kMapPauseVtableMainBeginOff = 0x44U;
 inline constexpr uint32_t kMapPauseVtableMainExecOff = 0x48U;
 inline constexpr uint32_t kMapPauseVtableSavingExecOff = 0x90U;
 
-// CourseSelect_00 offsets (verified at 0x00360878..0x00360908):
-//   +0x01E0: 88-entry nw::lyt::Pane* array; [pane + 0xB7] & 1 = IsVisible.
+// CourseSelect_00 offsets (verified across all 10 worldwide retail builds:
+// EUR 0x0035FE44..0x003606A8, KOR/TWN, and all 5 Gold/Special Edition builds):
+//   +0x0148: 9-entry nw::lyt::Bounding* array (B_OnOff_01,02,03,05,04,07,00,08,06)
+//   +0x016C: 29-entry nw::lyt::Pane* null-pane array (N_W_00..08, N_WorldSelect_00)
+//   +0x01E0: 88-entry nw::lyt::Pane* picture-pane array; [pane + 0xB7] & 1 = IsVisible.
+//   +0x08B8: 9-entry Button array (stride 0x1CC; [btn + 0x34] = Bounding*, [btn + 0x3C] = worldId).
 //   +0x18E4: ButtonGroup for World Select buttons (0..8).
+inline constexpr uint32_t kCourseSelectBoundingArray = 0x0148U;
+inline constexpr uint32_t kCourseSelectNullPaneArray = 0x016CU;
 inline constexpr uint32_t kCourseSelectPaneArray = 0x01E0U;
+inline constexpr uint32_t kCourseSelectBtnArray = 0x08B8U;
 inline constexpr uint32_t kCourseSelectBtnGroup = 0x18E4U;
+// Verified nw::lyt::Pane::CalculateMtx (0x00190D44 -> 0x0011DDB0) & Bounding::HitTest
+// (0x0019571C): mGlbMtx[3][4] starts at pane + 0x80 (+0x8C = global X, +0x9C = global Y).
+inline constexpr uint32_t kLytPaneGlbMtxTxOff = 0x008CU;
+inline constexpr uint32_t kLytPaneGlbMtxTyOff = 0x009CU;
 inline constexpr uint32_t kLytPaneFlagsOffset = 0x00B7U;
+// Verified EUR 0x00582882 / KOR/TWN 0x00582A4E / Gold 0x00583A6E & 0x00583A62:
+// maps internal World ID (0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star) -> B_OnOff / Button slot (0..8).
+inline constexpr std::array<uint8_t, 9U> kCourseSelectWorldButtonIndex = {
+    0U, 1U, 2U, 4U, 3U, 8U, 6U, 5U, 7U,
+};
+// Verified EUR 0x003601D0 (identical across all 10 worldwide retail builds):
+// [[GameDataInstance] + 0x0134] holds the live current World ID (0..8).
+inline constexpr uint32_t kGameDataCurrentWorld = 0x0134U;
 // Verified 0x0035FE44: [[0x005EC298] + 0x4C0] holds the authoritative 9-bit
 // unlocked-worlds bitmask (bit 0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star).
 inline constexpr uint32_t kGameDataUnlockedWorlds = 0x04C0U;
@@ -704,11 +723,18 @@ struct Nsmb2UiGuestSnapshot {
     uint8_t ActiveSaveSlot = 0U;
     std::array<Nsmb2SaveSlotSummary, 3> SaveSlots{};
 
-    // Verified live World Map unlock bitmask (bits 0..8: W1..W6, Mushroom, Flower, Star)
-    // and CourseSelect_00 selected world index (0..8, or -1 if unavailable).
+    // Verified live World Map unlock bitmask (bits 0..8: W1..W6, Mushroom, Flower, Star),
+    // live current world ([GameData + 0x134], 0..8 or -1), CourseSelect_00 selected world
+    // (0..8 or -1), and optional live 320x240 B_OnOff_00..08 bounding centers (populated
+    // while WorldMapFullView is open so Star-Locked / Star-Unlocked layout shifts track
+    // CourseSelect_00's exact nw::lyt::Bounding::HitTest mGlbMtx coordinates!).
     bool CourseSelectValid = false;
     uint16_t UnlockedWorldsMask = 0x0001U; // W1 always unlocked by default
+    int32_t CourseSelectCurrentWorld = -1;
     int32_t CourseSelectSelectedWorld = -1;
+    uint16_t CourseSelectNodePosValidMask = 0U;
+    std::array<float, 9U> CourseSelectNodeX{};
+    std::array<float, 9U> CourseSelectNodeY{};
 
     // Authoritative In-Course Star/Moon Coin state (bits 0..2) from ScCourse + 0xB8
     // (live current-run collector ID != -1) and GameData (+0x1DC / +0x260 saved nibbles).
@@ -886,7 +912,8 @@ template <typename Memory>
 
 template <typename Memory>
 [[nodiscard]] inline Nsmb2UiGuestSnapshot ReadNsmb2UiGuestSnapshot(
-    const Memory& memory, const Nsmb2UiAddressTable& addrs) noexcept {
+    const Memory& memory, const Nsmb2UiAddressTable& addrs,
+    bool readWorldNodePositions = false) noexcept {
     Nsmb2UiGuestSnapshot snap{};
     if (!addrs.Supported) {
         return snap;
@@ -1149,6 +1176,11 @@ template <typename Memory>
                 snap.CourseSelectValid = true;
                 snap.UnlockedWorldsMask = (mask != 0U) ? mask : 0x0001U;
             }
+            uint32_t curWorld = 0xFFFFFFFFU;
+            if (memory.Read32(gdPtr + Nsmb2UiOffsets::kGameDataCurrentWorld, &curWorld) &&
+                curWorld < 9U) {
+                snap.CourseSelectCurrentWorld = static_cast<int32_t>(curWorld);
+            }
             uint8_t bowserFlags = 0U;
             if (memory.Read8(gdPtr + Nsmb2UiOffsets::kGameDataBowserClearFlags, &bowserFlags)) {
                 snap.SaveUnlocked = (bowserFlags & Nsmb2UiOffsets::kGameDataBowserClearMask) != 0U;
@@ -1162,6 +1194,33 @@ template <typename Memory>
                 memory, csPtr, Nsmb2UiOffsets::kCourseSelectBtnGroup, -1);
             if (selWorld >= 0 && selWorld < 9) {
                 snap.CourseSelectSelectedWorld = selWorld;
+            }
+            if (readWorldNodePositions) {
+                for (uint32_t w = 0U; w < 9U; ++w) {
+                    const uint32_t bndSlot =
+                        Nsmb2UiOffsets::kCourseSelectBoundingArray +
+                        static_cast<uint32_t>(Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[w]) * 4U;
+                    uint32_t bndPtr = 0U;
+                    uint32_t txBits = 0U;
+                    uint32_t tyBits = 0U;
+                    if (!memory.Read32(csPtr + bndSlot, &bndPtr) ||
+                        !ui_detail::IsValidGuestPtr(bndPtr) ||
+                        !memory.Read32(bndPtr + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff, &txBits) ||
+                        !memory.Read32(bndPtr + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff, &tyBits)) {
+                        continue;
+                    }
+                    if (txBits == 0U && tyBits == 0U) {
+                        continue; // Reject uninitialized zero mGlbMtx before CalculateMtx runs.
+                    }
+                    const float sx = 160.0F + std::bit_cast<float>(txBits);
+                    const float sy = 120.0F - std::bit_cast<float>(tyBits);
+                    if (std::isfinite(sx) && std::isfinite(sy) &&
+                        sx >= 16.0F && sx <= 304.0F && sy >= 90.0F && sy <= 220.0F) {
+                        snap.CourseSelectNodeX[w] = sx;
+                        snap.CourseSelectNodeY[w] = sy;
+                        snap.CourseSelectNodePosValidMask |= static_cast<uint16_t>(1U << w);
+                    }
+                }
             }
         }
     }

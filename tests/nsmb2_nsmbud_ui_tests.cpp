@@ -157,10 +157,11 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
         ++Circles;
         FillCircleList.push_back({cx, cy, radius, col});
     }
-    void StrokeCircle(float cx, float cy, float radius, uint32_t, float) override {
+    void StrokeCircle(float cx, float cy, float radius, uint32_t col, float) override {
         Require(std::isfinite(cx) && std::isfinite(cy) && radius > 0.0F, "StrokeCircle finite");
         NoteTextureBind(0U);
         ++Circles;
+        StrokeCircleList.push_back({cx, cy, radius, col});
     }
     void FillTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t) override {
         Require(std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) &&
@@ -228,6 +229,7 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     std::vector<uint32_t> FillRectColors;
     std::vector<StarboardCtr::TitleOverlayRect> FillRectList;
     std::vector<CircleRecord> FillCircleList;
+    std::vector<CircleRecord> StrokeCircleList;
     std::vector<ImageRecord> ImageList;
     std::vector<uint32_t> TextColors;
     std::vector<std::string> Texts;
@@ -4319,6 +4321,369 @@ void TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift() {
     }
 }
 
+void TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters() {
+    using namespace StarboardTitle;
+    namespace B = StarboardCtr::TitleOverlayButton;
+
+    // 1. Exact .bclyt/.bclan fallback tables for Star-Locked vs Star-Unlocked layouts.
+    {
+        Nsmb2UiGuestSnapshot starOffSnap{};
+        starOffSnap.Valid = true;
+        starOffSnap.Scene = Nsmb2SceneId::CourseSelect;
+        starOffSnap.CourseSelectValid = true;
+        starOffSnap.UnlockedWorldsMask = 0x00FFU; // W1..W6, W-M, W-F unlocked; W-Star locked
+        Require(!Nsmb2NsmbudOverlay::IsWorldStarLayoutActive(starOffSnap),
+                "UnlockedWorldsMask without bit 8 must select Star-Locked CourseSelect_00_Star_Off layout");
+        const auto w6Off = Nsmb2NsmbudOverlay::ResolveWorldNodeTouchCenter(5U, starOffSnap);
+        Require(std::fabs(w6Off.X - 285.0F) < 0.01F && std::fabs(w6Off.Y - 149.0F) < 0.01F,
+                "Star-Locked W6 sits in middle row (285, 149)");
+
+        Nsmb2UiGuestSnapshot starOnSnap = starOffSnap;
+        starOnSnap.UnlockedWorldsMask = 0x01FFU; // 100% save: all 9 worlds incl. W-Star!
+        Require(Nsmb2NsmbudOverlay::IsWorldStarLayoutActive(starOnSnap),
+                "UnlockedWorldsMask with bit 8 must select Star-Unlocked CourseSelect_00_Star layout");
+        constexpr std::array<std::pair<float, float>, 9U> kExpectedStarOn = {{
+            {39.0F, 148.0F},  // W1 (+5 px X vs Star-Locked)
+            {87.0F, 109.0F},  // W2 (+5 px X)
+            {134.0F, 148.0F}, // W3 (+5 px X)
+            {182.0F, 109.0F}, // W4 (+5 px X)
+            {231.0F, 148.0F}, // W5 (+5..6 px X)
+            {279.0F, 110.0F}, // W6 (moves to TOP ROW!)
+            {87.0F, 187.0F},  // W-M (+5 px X)
+            {182.0F, 187.0F}, // W-F (+5 px X)
+            {278.0F, 186.0F}, // W-S (onscreen bottom-right, NOT bogus 304!)
+        }};
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            const auto pt = Nsmb2NsmbudOverlay::ResolveWorldNodeTouchCenter(w, starOnSnap);
+            Require(std::fabs(pt.X - kExpectedStarOn[w].first) < 0.01F &&
+                        std::fabs(pt.Y - kExpectedStarOn[w].second) < 0.01F,
+                    "Star-Unlocked fallback table must match exact CourseSelect_00_Star.bclan centers for all 9 worlds");
+        }
+    }
+
+    // 2. Authoritative live CourseSelect_00 B_OnOff_00..08 mGlbMtx reading & validation.
+    constexpr std::array<std::pair<float, float>, 9U> kLiveStarOnBnd = {{
+        {38.0F, 149.0F},  // W1  (B_OnOff_01)
+        {86.0F, 110.0F},  // W2  (B_OnOff_02)
+        {133.0F, 149.0F}, // W3  (B_OnOff_03)
+        {181.0F, 110.0F}, // W4  (B_OnOff_04)
+        {230.0F, 149.0F}, // W5  (B_OnOff_05)
+        {278.0F, 111.0F}, // W6  (B_OnOff_06, TOP ROW!)
+        {86.0F, 188.0F},  // W-M (B_OnOff_00)
+        {181.0F, 188.0F}, // W-F (B_OnOff_07)
+        {277.0F, 187.0F}, // W-S (B_OnOff_08, bottom-right!)
+    }};
+    {
+        MockMemory mem;
+        const auto& a = kNsmb2UiAddrsEurV0;
+        constexpr uint32_t kGd = 0x09100000U;
+        constexpr uint32_t kCs = 0x09110000U;
+        constexpr uint32_t kBndBase = 0x09120000U;
+
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        mem.Write32(a.GameDataInstance, kGd);
+        mem.Write32(kGd + Nsmb2UiOffsets::kGameDataUnlockedWorlds, 0xFFFFFFFFU); // Exact BigRedSave 100% mask
+        mem.Write32(kGd + Nsmb2UiOffsets::kGameDataCurrentWorld, 5U);            // Standing in World 6
+        mem.Write32(a.CourseSelectInstance, kCs);
+
+        for (uint32_t w = 0U; w < 9U; ++w) {
+            const uint32_t slot = Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[w];
+            const uint32_t paneAddr = kBndBase + slot * 0x100U;
+            mem.Write32(kCs + Nsmb2UiOffsets::kCourseSelectBoundingArray + slot * 4U, paneAddr);
+            const float glbTx = kLiveStarOnBnd[w].first - 160.0F;
+            const float glbTy = 120.0F - kLiveStarOnBnd[w].second;
+            mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff, std::bit_cast<uint32_t>(glbTx));
+            mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff, std::bit_cast<uint32_t>(glbTy));
+        }
+
+        // Idle CourseSelect snapshot skips bounding pane reads (zero overhead!).
+        const auto idleSnap = ReadNsmb2UiGuestSnapshot(mem, a, false);
+        Require(idleSnap.Valid && idleSnap.CourseSelectValid &&
+                    idleSnap.UnlockedWorldsMask == 0x01FFU &&
+                    idleSnap.CourseSelectCurrentWorld == 5 &&
+                    idleSnap.CourseSelectNodePosValidMask == 0U,
+                "Idle CourseSelect snapshot must read 0x01FF unlocked mask and live CurrentWorld=5 without bounding reads");
+
+        // Active FullWorldMap snapshot reads ALL 9 live B_OnOff mGlbMtx centers accurately!
+        const auto liveSnap = ReadNsmb2UiGuestSnapshot(mem, a, true);
+        Require(liveSnap.CourseSelectNodePosValidMask == 0x01FFU,
+                "FullWorldMap snapshot must populate live B_OnOff centers for all 9 worlds");
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            const auto touchPt = Nsmb2NsmbudOverlay::ResolveWorldNodeTouchCenter(w, liveSnap);
+            const auto ringPt = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, liveSnap);
+            Require(std::fabs(touchPt.X - kLiveStarOnBnd[w].first) < 0.01F &&
+                        std::fabs(touchPt.Y - kLiveStarOnBnd[w].second) < 0.01F,
+                    "ResolveWorldNodeTouchCenter must return exact live B_OnOff mGlbMtx screen center");
+            Require(std::fabs(ringPt.X - (kLiveStarOnBnd[w].first + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetX)) < 0.01F &&
+                        std::fabs(ringPt.Y - (kLiveStarOnBnd[w].second + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetY)) < 0.01F,
+                    "ResolveWorldNodeRingCenter must align golden ring dead-center on P_IconBox_0X (+0.8, -0.8)");
+        }
+
+        // Offscreen W-Star (Star-Locked tx=+201 -> sx=361) and zero-initialized mGlbMtx must be rejected!
+        const uint32_t starPane = kBndBase + static_cast<uint32_t>(Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[8]) * 0x100U;
+        const uint32_t w1Pane = kBndBase + static_cast<uint32_t>(Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[0]) * 0x100U;
+        mem.Write32(starPane + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff, std::bit_cast<uint32_t>(201.0F));
+        mem.Write32(starPane + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff, std::bit_cast<uint32_t>(-67.0F));
+        mem.Write32(w1Pane + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff, 0U);
+        mem.Write32(w1Pane + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff, 0U);
+        const auto filteredSnap = ReadNsmb2UiGuestSnapshot(mem, a, true);
+        Require((filteredSnap.CourseSelectNodePosValidMask & (1U << 8U)) == 0U &&
+                    (filteredSnap.CourseSelectNodePosValidMask & (1U << 0U)) == 0U &&
+                    (filteredSnap.CourseSelectNodePosValidMask & (1U << 5U)) != 0U,
+                "Offscreen B_OnOff_08 (sx=361) and uninitialized zero mGlbMtx must be rejected cleanly");
+    }
+
+    // 3. Full World Map 100%-save cursor init (W6/W-M/W-F/W-S), D-Pad wrap across all 9 worlds,
+    //    exact A-button GuestTouch for every world (incl. W6 & W-Star), A-hold cursor lock,
+    //    handheld touch hit-testing, wipe auto-close, and ring containment at 720p & 1080p!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        snap.CourseSelectValid = true;
+        snap.UnlockedWorldsMask = 0x01FFU;
+        snap.ActiveSaveSlot = 0U;
+        snap.SaveSlots[0] = {true, false, 1U, 5U, 1110U}; // Stale saved world = W2
+        snap.CourseSelectNodePosValidMask = 0x01FFU;
+        for (size_t w = 0U; w < 9U; ++w) {
+            snap.CourseSelectNodeX[w] = kLiveStarOnBnd[w].first;
+            snap.CourseSelectNodeY[w] = kLiveStarOnBnd[w].second;
+        }
+
+        // Opening Full World Map from W6, W-M, W-F, W-S must initialize cursor from live CurrentWorld!
+        for (const int32_t curW : {5, 6, 7, 8}) {
+            snap.CourseSelectCurrentWorld = curW;
+            StarboardCtr::TitleOverlayInput openIn{};
+            openIn.Seconds = 10.0 + static_cast<double>(curW);
+            openIn.LowerHudPresent = false;
+            openIn.Pressed = B::Minus;
+            (void)ov.HandleInput(openIn, snap);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView &&
+                        ov.FullWorldMapCursor() == static_cast<uint8_t>(curW),
+                    "Opening Full World Map from W6/W-M/W-F/W-S must initialize cursor to live CurrentWorld");
+            StarboardCtr::TitleOverlayInput closeIn = openIn;
+            closeIn.Pressed = B::B;
+            (void)ov.HandleInput(closeIn, snap);
+            Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud, "B closes Full World Map");
+        }
+
+        // Open on W1 (0), walk forward across all 9 worlds (0..8 -> wrap to 0) and backward (0 -> 8..0),
+        // verifying exact GuestTouch coordinates on every world and visual ring bounds at 720p & 1080p!
+        snap.CourseSelectCurrentWorld = 0;
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 20.0;
+        in.LowerHudPresent = false;
+        in.Pressed = B::Minus;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView && ov.FullWorldMapCursor() == 0U,
+                "Full World Map opens on W1");
+
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            Require(ov.FullWorldMapCursor() == w,
+                    "D-Pad Right must step through every unlocked world 0..8 cleanly");
+            // Holding A targets exact live B_OnOff center (W6=(278,111), W-S=(277,187))!
+            in.Pressed = 0U;
+            in.Held = B::A;
+            const auto holdRes = ov.HandleInput(in, snap);
+            const uint16_t expX = static_cast<uint16_t>(kLiveStarOnBnd[w].first + 0.5F);
+            const uint16_t expY = static_cast<uint16_t>(kLiveStarOnBnd[w].second + 0.5F);
+            Require(holdRes.GuestTouch && holdRes.GuestTouchX == expX && holdRes.GuestTouchY == expY,
+                    "Holding A in Full World Map must target exact live B_OnOff center for all 9 worlds");
+
+            // Bumping D-Pad Right while A is still held must NOT drift the cursor off the target!
+            in.Pressed = B::Right;
+            const auto bumpRes = ov.HandleInput(in, snap);
+            Require(ov.FullWorldMapCursor() == w && bumpRes.GuestTouch &&
+                        bumpRes.GuestTouchX == expX && bumpRes.GuestTouchY == expY,
+                    "D-Pad bump while holding A must keep cursor & GuestTouch locked on selected world");
+
+            // Visual ring must be dead-center on P_IconBox_0X and strictly inside mapRect at 720p & 1080p!
+            for (const auto& dims : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+                const auto mapRect = Nsmb2NsmbudOverlay::ComputeFullWorldMapRect(dims.first, dims.second);
+                RecordingCanvas c(dims.first, dims.second);
+                ov.Draw(c, 20.5);
+                Require(c.StrokeCircleList.size() >= 2U,
+                        "WorldMapFullView must draw golden selection ring (outline + inner gold circle)");
+                const auto& outerRing = c.StrokeCircleList[0];
+                const auto expRing = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, snap);
+                const float expCx = mapRect.X + (expRing.X / 320.0F) * mapRect.W;
+                const float expCy = mapRect.Y + (expRing.Y / 240.0F) * mapRect.H;
+                Require(std::fabs(outerRing.Cx - expCx) < 0.25F &&
+                            std::fabs(outerRing.Cy - expCy) < 0.25F,
+                        "Selection ring center must sit dead-center on P_IconBox_0X for all 9 worlds");
+                Require(outerRing.Cx - outerRing.Radius >= mapRect.X &&
+                            outerRing.Cx + outerRing.Radius <= mapRect.X + mapRect.W &&
+                            outerRing.Cy - outerRing.Radius >= mapRect.Y &&
+                            outerRing.Cy + outerRing.Radius <= mapRect.Y + mapRect.H,
+                        "Selection ring must remain strictly inside Full World Map panel for all 9 worlds");
+            }
+
+            // Release A and advance to next world.
+            in.Held = 0U;
+            in.Pressed = B::Right;
+            (void)ov.HandleInput(in, snap);
+        }
+        Require(ov.FullWorldMapCursor() == 0U, "D-Pad Right wraps cleanly from W-Star (8) back to W1 (0)");
+
+        // Step backward from W1 -> W-Star (8) -> W-F (7) -> W-M (6) -> W6 (5)!
+        in.Held = 0U;
+        in.Pressed = B::Left;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 8U, "D-Pad Left from W1 wraps immediately to W-Star (8)");
+        (void)ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 7U, "D-Pad Left steps W-Star -> W-Flower");
+        (void)ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 6U, "D-Pad Left steps W-Flower -> W-Mushroom");
+        (void)ov.HandleInput(in, snap);
+        Require(ov.FullWorldMapCursor() == 5U, "D-Pad Left steps W-Mushroom -> W6");
+
+        // Handheld touch hit-testing at 720p: tapping W6 (278,111) and W-Star (277,187)
+        // hits the exact 320x240 guest coordinates and updates the cursor ring cleanly!
+        RecordingCanvas prime720(1280.0F, 720.0F);
+        ov.Draw(prime720, 21.0);
+        const auto map720 = Nsmb2NsmbudOverlay::ComputeFullWorldMapRect(1280.0F, 720.0F);
+        const auto tap320 = [&](float lx, float ly) {
+            StarboardCtr::TitleOverlayInput tIn{};
+            tIn.Seconds = 21.5;
+            tIn.LowerHudPresent = false;
+            tIn.PointerDown = true;
+            tIn.PointerX = (map720.X + (lx / 320.0F) * map720.W) / 1280.0F;
+            tIn.PointerY = (map720.Y + (ly / 240.0F) * map720.H) / 720.0F;
+            return ov.HandleInput(tIn, snap);
+        };
+        const auto tapStar = tap320(277.0F, 187.0F);
+        Require(tapStar.SwallowPointer && tapStar.GuestTouch &&
+                    tapStar.GuestTouchX == 277U && tapStar.GuestTouchY == 187U &&
+                    ov.FullWorldMapCursor() == 8U,
+                "Handheld touch on W-Star (277, 187) must forward exact GuestTouch and highlight W-Star");
+        const auto tapW6 = tap320(278.0F, 111.0F);
+        Require(tapW6.SwallowPointer && tapW6.GuestTouch &&
+                    tapW6.GuestTouchX == 278U && tapW6.GuestTouchY == 111U &&
+                    ov.FullWorldMapCursor() == 5U,
+                "Handheld touch on W6 (278, 111) must forward exact GuestTouch and highlight W6");
+        // Tapping old bogus W6 space (285, 149) must NOT snap cursor onto W6 or W-Star!
+        (void)tap320(38.0F, 149.0F);
+        Require(ov.FullWorldMapCursor() == 0U, "Touch on W1 snaps cursor to W1");
+        (void)tap320(285.0F, 149.0F);
+        Require(ov.FullWorldMapCursor() == 0U,
+                "Touch in empty gap (285, 149) between W6 and W-Star must not falsely snap cursor");
+
+        // Starting a world-travel wipe must auto-close Full World Map so it never pops back open!
+        snap.TopWipeActive = true;
+        StarboardCtr::TitleOverlayInput wipeIn{};
+        wipeIn.Seconds = 22.0;
+        wipeIn.LowerHudPresent = false;
+        (void)ov.HandleInput(wipeIn, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean,
+                "World-travel wipe enters CutsceneClean");
+        snap.TopWipeActive = false;
+        (void)ov.HandleInput(wipeIn, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                "After world-travel wipe finishes, Full World Map stays closed (returns to WorldMapHud)");
+    }
+
+    // 4. Verify runtime hook wiring: opening WorldMapFullView arms WorldMapFullViewOpen() so
+    //    Nsmb2CheatsUpdate publishes live B_OnOff mGlbMtx coordinates on the very next tick!
+    {
+        RegisterTitleHooks();
+        const auto& h = StarboardCtr::GetTitleHooks();
+        MockMemory mem;
+        const auto& eurBuild = kNsmb2KnownBuilds[0];
+        for (const auto& w : eurBuild.Words) {
+            mem.Write32(w[0], w[1]);
+        }
+        const auto& a = kNsmb2UiAddrsEurV0;
+        constexpr uint32_t kGd = 0x15010000U;
+        constexpr uint32_t kCs = 0x15020000U;
+        constexpr uint32_t kBndBase = 0x15030000U;
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+        mem.Write32(a.GameDataInstance, kGd);
+        mem.Write32(kGd + Nsmb2UiOffsets::kGameDataUnlockedWorlds, 0x01FFU);
+        mem.Write32(kGd + Nsmb2UiOffsets::kGameDataCurrentWorld, 1U); // Standing in W2
+        mem.Write32(a.CourseSelectInstance, kCs);
+        for (uint32_t w = 0U; w < 9U; ++w) {
+            const uint32_t slot = Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[w];
+            const uint32_t paneAddr = kBndBase + slot * 0x100U;
+            mem.Write32(kCs + Nsmb2UiOffsets::kCourseSelectBoundingArray + slot * 4U, paneAddr);
+            mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff,
+                        std::bit_cast<uint32_t>(kLiveStarOnBnd[w].first - 160.0F));
+            mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff,
+                        std::bit_cast<uint32_t>(120.0F - kLiveStarOnBnd[w].second));
+        }
+
+        StarboardCtr::TitleCheatMemory view{};
+        view.Context = &mem;
+        view.Read8Fn = [](void* ctx, uint32_t addr, uint8_t* out) noexcept {
+            return static_cast<MockMemory*>(ctx)->Read8(addr, out);
+        };
+        view.Read16Fn = [](void* ctx, uint32_t addr, uint16_t* out) noexcept {
+            return static_cast<MockMemory*>(ctx)->Read16(addr, out);
+        };
+        view.Read32Fn = [](void* ctx, uint32_t addr, uint32_t* out) noexcept {
+            return static_cast<MockMemory*>(ctx)->Read32(addr, out);
+        };
+        view.Write8Fn = [](void* ctx, uint32_t addr, uint8_t v) noexcept {
+            return static_cast<MockMemory*>(ctx)->Write8(addr, v);
+        };
+        view.Write16Fn = [](void* ctx, uint32_t addr, uint16_t v) noexcept {
+            return static_cast<MockMemory*>(ctx)->Write16(addr, v);
+        };
+        view.Write32Fn = [](void* ctx, uint32_t addr, uint32_t v) noexcept {
+            return static_cast<MockMemory*>(ctx)->Write32(addr, v);
+        };
+
+        h.NativeOverlay.Shutdown();
+        h.Cheats.NoteStateRestored();
+        // Tick 1 (idle World Map): live bounding mask stays 0 (fast path).
+        h.Cheats.Update(view);
+        Require(LoadNsmb2UiGuestSnapshot().CourseSelectNodePosValidMask == 0U,
+                "Runtime idle WorldMapHud tick must skip bounding pane reads");
+
+        // Open Full World Map with Minus (-).
+        StarboardCtr::TitleOverlayInput openIn{};
+        openIn.Seconds = 30.0;
+        openIn.LowerHudPresent = false;
+        openIn.Pressed = B::Minus;
+        (void)h.NativeOverlay.HandleInput(openIn);
+
+        // Tick 2 (Full World Map open): live bounding mask populates all 9 worlds!
+        h.Cheats.Update(view);
+        const auto liveRuntimeSnap = LoadNsmb2UiGuestSnapshot();
+        Require(liveRuntimeSnap.CourseSelectNodePosValidMask == 0x01FFU &&
+                    std::fabs(liveRuntimeSnap.CourseSelectNodeX[5] - 278.0F) < 0.01F &&
+                    std::fabs(liveRuntimeSnap.CourseSelectNodeY[5] - 111.0F) < 0.01F &&
+                    std::fabs(liveRuntimeSnap.CourseSelectNodeX[8] - 277.0F) < 0.01F &&
+                    std::fabs(liveRuntimeSnap.CourseSelectNodeY[8] - 187.0F) < 0.01F,
+                "Runtime WorldMapFullView tick must publish exact live W6 (278,111) and W-Star (277,187) centers");
+
+        // Step from W2 (1) -> W3 -> W4 -> W5 -> W6 (5) and press A -> hits exact (278, 111)!
+        for (int step = 0; step < 4; ++step) {
+            StarboardCtr::TitleOverlayInput stepIn{};
+            stepIn.Seconds = 30.1 + step * 0.1;
+            stepIn.LowerHudPresent = false;
+            stepIn.Pressed = B::Right;
+            (void)h.NativeOverlay.HandleInput(stepIn);
+        }
+        StarboardCtr::TitleOverlayInput confirmW6{};
+        confirmW6.Seconds = 30.6;
+        confirmW6.LowerHudPresent = false;
+        confirmW6.Held = B::A;
+        const auto w6Res = h.NativeOverlay.HandleInput(confirmW6);
+        Require(w6Res.GuestTouch && w6Res.GuestTouchX == 278U && w6Res.GuestTouchY == 111U,
+                "Runtime Full World Map A-hold on W6 must target exact live B_OnOff_06 center (278, 111)");
+
+        // Clean up global runtime state for subsequent tests.
+        h.NativeOverlay.Shutdown();
+        h.Cheats.NoteStateRestored();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4334,6 +4699,7 @@ int main() {
     TestWave24bLockstepAndTitleHooks();
     TestCoinRushUiModesLiftsTouchAndCourseHud();
     TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift();
+    TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

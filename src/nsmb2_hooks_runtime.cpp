@@ -75,6 +75,11 @@ std::atomic<bool>& WorldMapOverlayPause() noexcept {
     return active;
 }
 
+std::atomic<bool>& WorldMapFullViewOpen() noexcept {
+    static std::atomic<bool> active{false};
+    return active;
+}
+
 std::atomic<bool>& GuestPauseMenuActive() noexcept {
     static std::atomic<bool> active{false};
     return active;
@@ -646,6 +651,9 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     WorldMapOverlayPause().store(
         NsmbudOverlay().Mode() == Nsmb2OverlayMode::WorldMapPause,
         std::memory_order_release);
+    WorldMapFullViewOpen().store(
+        NsmbudOverlay().Mode() == Nsmb2OverlayMode::WorldMapFullView,
+        std::memory_order_release);
     GuestPauseMenuActive().store(guestPauseMenu, std::memory_order_release);
     HostUiHoldingInput().store(input.SettingsMenuOpen || input.Blocked, std::memory_order_release);
     return res;
@@ -712,6 +720,7 @@ void Nsmb2OverlayShutdown() noexcept {
     P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
+    WorldMapFullViewOpen().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
     PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
     WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
@@ -810,7 +819,8 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
                 }
             }
         }
-        snap = ReadNsmb2UiGuestSnapshot(memory, *uiAddrs);
+        snap = ReadNsmb2UiGuestSnapshot(
+            memory, *uiAddrs, WorldMapFullViewOpen().load(std::memory_order_acquire));
         if (OpeningSkipAudioCleanupActive().load(std::memory_order_acquire)) {
             if (snap.Valid && snap.Scene == Nsmb2SceneId::OpeningDemo &&
                 snap.OpeningDemoEndPhase != 0U) {
@@ -879,6 +889,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
+    WorldMapFullViewOpen().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
     PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
     WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
@@ -900,6 +911,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
+    WorldMapFullViewOpen().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
     PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
     WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
@@ -927,6 +939,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     P1DpadUpHeld().store(false, std::memory_order_release);
     P1CoursePaused().store(false, std::memory_order_release);
     WorldMapOverlayPause().store(false, std::memory_order_release);
+    WorldMapFullViewOpen().store(false, std::memory_order_release);
     GuestPauseMenuActive().store(false, std::memory_order_release);
     PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
     WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);

@@ -118,14 +118,28 @@ class Nsmb2NsmbudOverlay {
                input.LowerHudComposedActive;
     }
 
-    // Verified CourseSelect_00 P_MaruBase / B_OnOff centers (320x240) indexed by
-    // internal World ID (0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star).
+    // Verified CourseSelect_00 world-button centers (320x240) indexed by internal
+    // World ID (0=W1..5=W6, 6=Mushroom, 7=Flower, 8=Star).
+    //
+    // Retail CourseSelect_00 switches between TWO distinct layouts based on World
+    // Star unlock bit ([GameData + 0x04C0] & 0x0100, verified across all 10
+    // worldwide Standard & Gold/Special Edition builds):
+    //   - Star Locked   (CourseSelect_00_Star_Off.bclan): N_WorldSelect_00.tx = 51,
+    //     W6 sits in the middle row (285, 149), and W-Star is parked offscreen (361, 187).
+    //   - Star Unlocked (CourseSelect_00_Star.bclan):     N_WorldSelect_00.tx = 56
+    //     (+5 px right), W6 moves up to the top row (279, 110 / B_OnOff 278, 111),
+    //     and W-Star moves onscreen to bottom-right (278, 186 / B_OnOff 277, 187).
+    //
+    // At runtime, ResolveWorldNodeTouchCenter / ResolveWorldNodeRingCenter prefer
+    // live CourseSelect_00 B_OnOff_00..08 mGlbMtx coordinates read directly from
+    // guest RAM, falling back cleanly to the exact verified .bclyt/.bclan tables!
     struct WorldNodeSpec {
         uint8_t WorldId = 0U;
         uint16_t TouchX = 0U;
         uint16_t TouchY = 0U;
         std::string_view ShortTag;
     };
+    // Star-Locked layout (CourseSelect_00.bclyt + CourseSelect_00_Star_Off.bclan).
     static constexpr std::array<WorldNodeSpec, 9> kWorldNodes = {{
         {0U,  34U, 148U, "W1"},
         {1U,  82U, 109U, "W2"},
@@ -135,8 +149,69 @@ class Nsmb2NsmbudOverlay {
         {5U, 285U, 149U, "W6"},
         {6U,  82U, 187U, "W-M"},
         {7U, 177U, 187U, "W-F"},
-        {8U, 304U, 187U, "W-S"},
+        {8U, 278U, 186U, "W-S"},
     }};
+    // Star-Unlocked layout (CourseSelect_00.bclyt + CourseSelect_00_Star.bclan).
+    static constexpr std::array<WorldNodeSpec, 9> kWorldNodesStarUnlocked = {{
+        {0U,  39U, 148U, "W1"},
+        {1U,  87U, 109U, "W2"},
+        {2U, 134U, 148U, "W3"},
+        {3U, 182U, 109U, "W4"},
+        {4U, 231U, 148U, "W5"},
+        {5U, 279U, 110U, "W6"},
+        {6U,  87U, 187U, "W-M"},
+        {7U, 182U, 187U, "W-F"},
+        {8U, 278U, 186U, "W-S"},
+    }};
+    // In CourseSelect_00.bclyt, P_IconBox_0X sits at local (+1, +1) inside N_W_0X
+    // (scale 0.80), placing the visible circular medallion ring at (+0.8, -0.8)
+    // in 320x240 screen space relative to B_OnOff_0X's mGlbMtx center.
+    static constexpr float kWorldIconVisualOffsetX = 0.8F;
+    static constexpr float kWorldIconVisualOffsetY = -0.8F;
+
+    [[nodiscard]] static constexpr bool IsWorldStarLayoutActive(
+        const Nsmb2UiGuestSnapshot& snap) noexcept {
+        if (!snap.Valid) {
+            return false;
+        }
+        if (snap.CourseSelectValid) {
+            return (snap.UnlockedWorldsMask & static_cast<uint16_t>(1U << 8U)) != 0U;
+        }
+        return snap.ActiveSaveSlot < 3U && snap.SaveSlots[snap.ActiveSaveSlot].World == 8U;
+    }
+
+    // Authoritative 320x240 touch target center for a World Select button (0..8):
+    // uses live B_OnOff_0X mGlbMtx center when available, falling back to exact
+    // Star-Unlocked / Star-Locked .bclyt/.bclan coordinates.
+    [[nodiscard]] static constexpr Nsmb2Point ResolveWorldNodeTouchCenter(
+        uint8_t worldId, const Nsmb2UiGuestSnapshot& snap) noexcept {
+        if (worldId >= kWorldNodes.size()) {
+            return {};
+        }
+        if (snap.Valid &&
+            (snap.CourseSelectNodePosValidMask & static_cast<uint16_t>(1U << worldId)) != 0U) {
+            return {snap.CourseSelectNodeX[worldId], snap.CourseSelectNodeY[worldId]};
+        }
+        const auto& table = IsWorldStarLayoutActive(snap) ? kWorldNodesStarUnlocked : kWorldNodes;
+        return {static_cast<float>(table[worldId].TouchX), static_cast<float>(table[worldId].TouchY)};
+    }
+
+    // Authoritative 320x240 visual selection-ring center over P_IconBox_0X / P_MaruBase_0X.
+    [[nodiscard]] static constexpr Nsmb2Point ResolveWorldNodeRingCenter(
+        uint8_t worldId, const Nsmb2UiGuestSnapshot& snap) noexcept {
+        if (worldId >= kWorldNodes.size()) {
+            return {};
+        }
+        if (snap.Valid &&
+            (snap.CourseSelectNodePosValidMask & static_cast<uint16_t>(1U << worldId)) != 0U) {
+            return {
+                snap.CourseSelectNodeX[worldId] + kWorldIconVisualOffsetX,
+                snap.CourseSelectNodeY[worldId] + kWorldIconVisualOffsetY,
+            };
+        }
+        const auto& table = IsWorldStarLayoutActive(snap) ? kWorldNodesStarUnlocked : kWorldNodes;
+        return {static_cast<float>(table[worldId].TouchX), static_cast<float>(table[worldId].TouchY)};
+    }
 
     // 1P & 2P PlaySceneInfoMeter lower-screen Star Coin centers (for probe fallback).
     static constexpr std::array<float, 3> kSlot1PLowerCentersX = {45.0F, 96.0F, 147.0F};
@@ -1276,9 +1351,39 @@ class Nsmb2NsmbudOverlay {
         if (mSnap.Valid && mSnap.CourseSelectValid) {
             return (mSnap.UnlockedWorldsMask & static_cast<uint16_t>(1U << worldId)) != 0U;
         }
-        const uint8_t curW = (mSnap.Valid && mSnap.ActiveSaveSlot < 3U)
-            ? mSnap.SaveSlots[mSnap.ActiveSaveSlot].World : 0U;
+        uint8_t curW = 0U;
+        if (mSnap.Valid && mSnap.CourseSelectCurrentWorld >= 0 && mSnap.CourseSelectCurrentWorld < 9) {
+            curW = static_cast<uint8_t>(mSnap.CourseSelectCurrentWorld);
+        } else if (mSnap.Valid && mSnap.ActiveSaveSlot < 3U &&
+                   mSnap.SaveSlots[mSnap.ActiveSaveSlot].World < 9U) {
+            curW = mSnap.SaveSlots[mSnap.ActiveSaveSlot].World;
+        }
         return worldId <= curW || worldId == 0U;
+    }
+
+    [[nodiscard]] uint8_t ResolveInitialWorldMapCursor(
+        const Nsmb2UiGuestSnapshot& snap) const noexcept {
+        if (snap.Valid && snap.CourseSelectCurrentWorld >= 0 &&
+            snap.CourseSelectCurrentWorld < 9 &&
+            IsWorldUnlocked(static_cast<uint8_t>(snap.CourseSelectCurrentWorld))) {
+            return static_cast<uint8_t>(snap.CourseSelectCurrentWorld);
+        }
+        if (snap.Valid && snap.CourseSelectSelectedWorld >= 0 &&
+            snap.CourseSelectSelectedWorld < 9 &&
+            IsWorldUnlocked(static_cast<uint8_t>(snap.CourseSelectSelectedWorld))) {
+            return static_cast<uint8_t>(snap.CourseSelectSelectedWorld);
+        }
+        if (snap.Valid && snap.ActiveSaveSlot < 3U &&
+            snap.SaveSlots[snap.ActiveSaveSlot].World < 9U &&
+            IsWorldUnlocked(snap.SaveSlots[snap.ActiveSaveSlot].World)) {
+            return snap.SaveSlots[snap.ActiveSaveSlot].World;
+        }
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            if (IsWorldUnlocked(w)) {
+                return w;
+            }
+        }
+        return 0U;
     }
 
     [[nodiscard]] bool HasActiveReserveItem() const noexcept {

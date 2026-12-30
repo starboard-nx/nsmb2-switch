@@ -759,8 +759,11 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const bool onWorldMap = (snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
                              !IsPanelVisible(snap.CommonWindowState)) ||
                             (!snap.Valid && worldMapProbeSeen && !input.LowerHudPresent);
-    if (!onWorldMap || input.SettingsMenuOpen || input.Blocked || input.HideHud ||
-        input.LowerScreenShown || input.UpperFadeAlpha >= 0.50F) {
+    const bool worldMapWipeActive =
+        snap.Valid && (snap.TopWipeActive || snap.BottomWipeActive ||
+                       snap.TopWipeClosed || snap.BottomWipeClosed);
+    if (!onWorldMap || worldMapWipeActive || input.SettingsMenuOpen || input.Blocked ||
+        input.HideHud || input.LowerScreenShown || input.UpperFadeAlpha >= 0.50F) {
         mFullWorldMapOpen = false;
     }
 
@@ -840,15 +843,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     }
 
     // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map.
-    if (onWorldMap && !input.SettingsMenuOpen && !input.Blocked && !input.LowerScreenShown) {
+    if (onWorldMap && !worldMapWipeActive && !input.SettingsMenuOpen && !input.Blocked &&
+        !input.LowerScreenShown) {
         if ((pressedButtons & B::Minus) != 0U) {
             mFullWorldMapOpen = !mFullWorldMapOpen;
             res.SwallowButtons |= B::Minus;
             if (mFullWorldMapOpen) {
-                const uint8_t curW = (snap.Valid && snap.ActiveSaveSlot < 3U &&
-                                      snap.SaveSlots[snap.ActiveSaveSlot].World < 9U)
-                    ? snap.SaveSlots[snap.ActiveSaveSlot].World : 0U;
-                mWorldMapCursor = curW;
+                mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
             }
         }
     }
@@ -981,10 +982,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                 res.SwallowPointer = true;
                 res.SuppressLowerHud = true;
                 mFullWorldMapOpen = true;
-                const uint8_t curW = (snap.Valid && snap.ActiveSaveSlot < 3U &&
-                                      snap.SaveSlots[snap.ActiveSaveSlot].World < 9U)
-                    ? snap.SaveSlots[snap.ActiveSaveSlot].World : 0U;
-                mWorldMapCursor = curW;
+                mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
                 mMode = Nsmb2OverlayMode::WorldMapFullView;
                 mModeEnteredAt = input.Seconds;
             }
@@ -1006,10 +1004,14 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             break;
         }
 
+        if (mWorldMapCursor >= kWorldNodes.size() || !IsWorldUnlocked(mWorldMapCursor)) {
+            mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
+        }
+
         const uint32_t navDir = input.Pressed | input.Repeated;
         const int step = ((navDir & (B::Right | B::Down | B::R | B::ZR)) != 0U) ? 1
                        : (((navDir & (B::Left | B::Up | B::L | B::ZL)) != 0U) ? -1 : 0);
-        if (step != 0) {
+        if (step != 0 && (heldButtons & B::A) == 0U) {
             for (int tries = 1; tries <= 9; ++tries) {
                 const uint8_t cand = static_cast<uint8_t>((static_cast<int>(mWorldMapCursor) + step * tries + 9) % 9);
                 if (IsWorldUnlocked(cand)) {
@@ -1021,9 +1023,10 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
         if ((heldButtons & B::A) != 0U && mWorldMapCursor < kWorldNodes.size() &&
             IsWorldUnlocked(mWorldMapCursor)) {
+            const Nsmb2Point touchPt = ResolveWorldNodeTouchCenter(mWorldMapCursor, mSnap);
             res.GuestTouch = true;
-            res.GuestTouchX = kWorldNodes[mWorldMapCursor].TouchX;
-            res.GuestTouchY = kWorldNodes[mWorldMapCursor].TouchY;
+            res.GuestTouchX = static_cast<uint16_t>(std::clamp(touchPt.X, 0.0F, 319.0F) + 0.5F);
+            res.GuestTouchY = static_cast<uint16_t>(std::clamp(touchPt.Y, 0.0F, 239.0F) + 0.5F);
         } else if (input.PointerDown) {
             res.SwallowPointer = true;
             const Rect mapRect = ComputeFullWorldMapRect(mLastCanvasW, mLastCanvasH);
@@ -1036,13 +1039,23 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                 res.GuestTouch = true;
                 res.GuestTouchX = static_cast<uint16_t>(lx + 0.5F);
                 res.GuestTouchY = static_cast<uint16_t>(ly + 0.5F);
-                for (size_t i = 0U; i < kWorldNodes.size(); ++i) {
-                    const float dx = lx - static_cast<float>(kWorldNodes[i].TouchX);
-                    const float dy = ly - static_cast<float>(kWorldNodes[i].TouchY);
-                    if (dx * dx + dy * dy <= 28.0F * 28.0F && IsWorldUnlocked(static_cast<uint8_t>(i))) {
-                        mWorldMapCursor = static_cast<uint8_t>(i);
-                        break;
+                uint8_t bestNode = 0xFFU;
+                float bestDist2 = 28.0F * 28.0F;
+                for (uint8_t i = 0U; i < kWorldNodes.size(); ++i) {
+                    if (!IsWorldUnlocked(i)) {
+                        continue;
                     }
+                    const Nsmb2Point nodePt = ResolveWorldNodeTouchCenter(i, mSnap);
+                    const float dx = lx - nodePt.X;
+                    const float dy = ly - nodePt.Y;
+                    const float d2 = dx * dx + dy * dy;
+                    if (d2 <= bestDist2) {
+                        bestDist2 = d2;
+                        bestNode = i;
+                    }
+                }
+                if (bestNode < kWorldNodes.size()) {
+                    mWorldMapCursor = bestNode;
                 }
             }
         }
@@ -1931,11 +1944,11 @@ void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) no
 
     // Animated golden selection ring directly over the real 3DS World medallion.
     if (mWorldMapCursor < kWorldNodes.size() && IsWorldUnlocked(mWorldMapCursor)) {
-        const auto& node = kWorldNodes[mWorldMapCursor];
-        const float ncx = mapRect.X + (static_cast<float>(node.TouchX) / 320.0F) * mapRect.W;
-        const float ncy = mapRect.Y + (static_cast<float>(node.TouchY) / 240.0F) * mapRect.H;
+        const Nsmb2Point ringPt = ResolveWorldNodeRingCenter(mWorldMapCursor, mSnap);
+        const float ncx = mapRect.X + (ringPt.X / 320.0F) * mapRect.W;
+        const float ncy = mapRect.Y + (ringPt.Y / 240.0F) * mapRect.H;
         const float pulse = 0.5F + 0.5F * static_cast<float>(std::sin(seconds * 7.0));
-        const float ringR = (27.5F + 2.5F * pulse) * (mapRect.H / 240.0F);
+        const float ringR = (26.5F + 2.0F * pulse) * (mapRect.H / 240.0F);
         canvas.StrokeCircle(ncx, ncy, ringR + 1.5F * s, ScaleAlpha(Rgba(120, 56, 8, 220), t), std::max(3.0F, 5.5F * s));
         canvas.StrokeCircle(ncx, ncy, ringR, ScaleAlpha(kColCoinGold, t), std::max(2.0F, 3.5F * s));
     }
