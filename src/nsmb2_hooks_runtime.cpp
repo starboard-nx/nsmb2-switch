@@ -1165,20 +1165,20 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         }
 
         const std::string earlySubmitPath = dir + "/deko3d_early_submit";
-        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "0" || cur == "1" || cur == "64") {
-            writeAtomic(earlySubmitPath, "24\n");
+        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "0" || cur == "1" || cur == "64" || cur == "24") {
+            writeAtomic(earlySubmitPath, "40\n");
         }
 
         writeAtomic(v7MarkerPath, "1\n");
     }
 
     // v7 -> v8 Wave 28Q defaults: upgrade untouched Wave 13G early_submit ("64")
-    // to "24" for prompt GM20B kickoff on 75-draw courses while preserving any
+    // to "40" for prompt GM20B kickoff on 75-draw courses while preserving any
     // explicit user override (e.g. "0", "32").
     {
         const std::string earlySubmitPath = dir + "/deko3d_early_submit";
-        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "64") {
-            writeAtomic(earlySubmitPath, "24\n");
+        if (!readTrimmed(earlySubmitPath, cur) || cur.empty() || cur == "64" || cur == "24") {
+            writeAtomic(earlySubmitPath, "40\n");
         }
     }
 

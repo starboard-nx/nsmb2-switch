@@ -1205,7 +1205,7 @@ inline constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 8U> kNsmb2Defa
     {"fxaa", "1\n"},
     {"deko3d_aniso", "8\n"},
     {"hd_texture_max_dim", "2048\n"},
-    {"deko3d_early_submit", "24\n"},
+    {"deko3d_early_submit", "40\n"},
     {"post_grade", "1\n"},
     {"post_ao", "0\n"},
     {"post_bloom", "0\n"},
