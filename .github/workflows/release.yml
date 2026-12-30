@@ -71,14 +71,24 @@ jobs:
 
       - name: Run NSMB2 hooks unit tests
         run: |
-          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
             -I src \
             -I deps/starboard-ctr/tools/sm3dl/native_game_runtime \
             -I deps/starboard-ctr/runtime/three_ds_recomp/include \
             tests/nsmb2_hooks_tests.cpp \
             src/nsmb2_hooks_runtime.cpp \
+            src/nsmb2_nsmbud_overlay.cpp \
             -o "$RUNNER_TEMP/nsmb2_hooks_tests"
           "$RUNNER_TEMP/nsmb2_hooks_tests"
+          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+            -I src \
+            -I deps/starboard-ctr/tools/sm3dl/native_game_runtime \
+            -I deps/starboard-ctr/runtime/three_ds_recomp/include \
+            tests/nsmb2_nsmbud_ui_tests.cpp \
+            src/nsmb2_hooks_runtime.cpp \
+            src/nsmb2_nsmbud_overlay.cpp \
+            -o "$RUNNER_TEMP/nsmb2_nsmbud_ui_tests"
+          "$RUNNER_TEMP/nsmb2_nsmbud_ui_tests"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -400,6 +410,7 @@ jobs:
             git
             bison
             flex
+            patch
 
       - name: Build starboard-shader-pack (Windows x64)
         if: ${{ matrix.slug == 'windows-x64' }}
@@ -514,7 +525,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               PKGS=(g++ cmake ninja-build ca-certificates)
               if [ ! -s /uam/lib/libuam.a ]; then
-                PKGS+=(meson bison flex python3-mako git)
+                PKGS+=(meson bison flex python3-mako git patch)
               fi
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
