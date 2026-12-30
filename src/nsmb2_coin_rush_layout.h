@@ -15,14 +15,21 @@
 //       N_MyInfo_00 (CLVC[16] alpha only) -> t=(-98, +26), s=(0.55, 0.55)
 //       N_Msg_00    (CLVC[16] alpha only; child N_MsgWin_00 animates TY) -> t=(-98, -44), s=(0.60, 0.60)
 //   - PackSelectTop_00.bclyt:
-//       N_Scroll_00 (ZERO .bclan tracks; children N_Dummy1..4 animate scroll) -> t=(0, +3.5), s=(0.60, 0.60)
+//       N_Scroll_00 (ZERO .bclan tracks; children N_Dummy1..4 animate scroll) -> t=(0, +2.5), s=(0.63, 0.63)
+//                   (0.63 pushes off-screen N_Dummy3/4 carousel cards to X>=418.7 / X<=-18.7,
+//                    completely outside 16:9 [-13.33..413.33] with zero edge sliver!)
 //   - CoinRushMiiListMiiInfoTop_00.bclyt:
 //       N_Open_00   (CLVC[16] alpha only; child N_Info_00 animates TY) -> t=(-99, 0), s=(0.55, 0.55)
 //       N_Hatena_01 (ZERO .bclan tracks; children animate scale) -> t=(-99, 0), s=(0.60, 0.60)
 //   - CoinRushMiiListMyInfoTop_00.bclyt:
-//       N_MyInfo_00 (ZERO .bclan tracks; parent N_Info_00 animates TY) -> t=(-99, -10), s=(0.55, 0.55)
+//       N_Info_00   (InOut animates TY + CLVC[16] ONLY, NOT TX/SX/SY; groups
+//                    N_MyInfo_00 + P_WinLine + N_TortalInfo + N_WinInfo cleanly
+//                    inside X=[0.9..201.1]!) -> t=(-99, +24), s=(0.55, 0.55)
 //   - CoinRushABtnTop_00.bclyt:
-//       N_BtnIcon_00 (InOut/Decide animate SX/SY ONLY, NOT TX/TY) -> TX=-38 ONLY (SX/SY untouched!)
+//       N_BtnIcon_00 (InOut/Decide animate SX/SY ONLY, NOT TX/TY) -> t=(-18, -100)
+//                    (SX/SY untouched; spans X=[43..198], Y=[203..239] clearing
+//                    P_DotLB_00 [26..42], right-half Mii grid [212..404], and
+//                    bottom screen edge cleanly!)
 //   - ShopTop_00.bclyt:
 //       N_Scroll_00 (ZERO .bclan tracks) -> t=(0, +46), s=(0.48, 0.48)
 
@@ -172,7 +179,7 @@ inline constexpr std::array<PanePatchRule, 2> kSurechigaiTopRules = {{
 }};
 
 inline constexpr std::array<PanePatchRule, 1> kPackSelectTopRules = {{
-    {"N_Scroll_00", 0.0F, -52.0F, 1.0F, 1.0F, 0.0F, 3.5F, 0.60F, 0.60F, true},
+    {"N_Scroll_00", 0.0F, -52.0F, 1.0F, 1.0F, 0.0F, 2.5F, 0.63F, 0.63F, true},
 }};
 
 inline constexpr std::array<PanePatchRule, 2> kMiiInfoTopRules = {{
@@ -181,12 +188,17 @@ inline constexpr std::array<PanePatchRule, 2> kMiiInfoTopRules = {{
 }};
 
 inline constexpr std::array<PanePatchRule, 1> kMyInfoTopRules = {{
-    {"N_MyInfo_00", 0.0F, 0.0F, 1.0F, 1.0F, -99.0F, -10.0F, 0.55F, 0.55F, true},
+    // Patch N_Info_00 TX/SX/SY (keep resting TY=+24 for InOut.bclan TY track)
+    // so N_MyInfo_00 + divider line + N_TortalInfo_00 + N_WinInfo_00 all stay
+    // inside the left half clear of the lifted right-half Mii grid!
+    {"N_Info_00", 0.0F, 24.0F, 1.0F, 1.0F, -99.0F, 24.0F, 0.55F, 0.55F, true},
 }};
 
 inline constexpr std::array<PanePatchRule, 1> kABtnTopRules = {{
-    // Patch TX only: CoinRushABtnTop_00_InOut/Decide .bclan animate SX/SY!
-    {"N_BtnIcon_00", 0.0F, -103.0F, 1.0F, 1.0F, -38.0F, -103.0F, 1.0F, 1.0F, false},
+    // Patch TX/TY only: CoinRushABtnTop_00_InOut/Decide .bclan animate SX/SY!
+    // (-18, -100) places [Challenge! >] (A) at X=[43..198], Y=[203..239],
+    // clearing P_DotLB_00 (X<=42), the lifted Mii grid (X>=212), and y=240.
+    {"N_BtnIcon_00", 0.0F, -103.0F, 1.0F, 1.0F, -18.0F, -100.0F, 1.0F, 1.0F, false},
 }};
 
 inline constexpr std::array<PanePatchRule, 1> kShopTopRules = {{

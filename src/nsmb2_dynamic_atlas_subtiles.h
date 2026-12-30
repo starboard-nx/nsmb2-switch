@@ -28,9 +28,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -115,6 +119,43 @@ namespace subtile_detail {
            (static_cast<uint32_t>(data[off + 1U]) << 16U) |
            (static_cast<uint32_t>(data[off + 2U]) << 8U) |
            static_cast<uint32_t>(data[off + 3U]);
+}
+
+[[nodiscard]] inline uint64_t ReadLe64(std::span<const uint8_t> data, size_t off) noexcept {
+    return static_cast<uint64_t>(ReadLe32(data, off)) |
+           (static_cast<uint64_t>(ReadLe32(data, off + 4U)) << 32U);
+}
+
+inline void WriteLe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFU));
+}
+
+inline void WriteLe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFU));
+}
+
+inline void WriteLe64(std::vector<uint8_t>& out, uint64_t v) {
+    WriteLe32(out, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
+    WriteLe32(out, static_cast<uint32_t>((v >> 32U) & 0xFFFFFFFFULL));
+}
+
+inline void Fnv1a64Update(uint64_t& h, std::span<const uint8_t> bytes) noexcept {
+    for (const uint8_t b : bytes) {
+        h ^= static_cast<uint64_t>(b);
+        h *= 1099511628211ULL;
+    }
+}
+
+inline void Fnv1a64UpdateU64(uint64_t& h, uint64_t v) noexcept {
+    std::array<uint8_t, 8U> tmp{};
+    for (size_t i = 0U; i < 8U; ++i) {
+        tmp[i] = static_cast<uint8_t>((v >> (i * 8U)) & 0xFFULL);
+    }
+    Fnv1a64Update(h, tmp);
 }
 
 [[nodiscard]] constexpr uint32_t CalcSarcNameHash(std::string_view name, uint32_t multiplier) noexcept {
@@ -853,24 +894,32 @@ BuildNsmb2CoinSubTileRulesFromRomFs(const StarboardCtr::TitleRomFsReader& reader
     return {};
 }
 
-// Scans all /Unit/*.sarc stage tileset archives in ascending base RomFS offset
-// order (sequential microSD sweep) and generates RomFS-derived sub-tile HD
-// compositing rules for ALL Pa0..Pa3 512x512 tileset quadrants + animated
-// tiles (coin, tsuta vines, block_hatena, block_renga, block_gold, coin_blue,
-// coin_red, coin_tsuuka, Jumpblock). Zero copyrighted bytes in git!
-[[nodiscard]] inline std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement>
-BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+struct Nsmb2LocatedUnitSarc {
+    std::string Path;
+    std::string RelPath;
+    uint64_t Offset = 0U;
+    uint64_t Size = 0U;
+    bool HasBaseOffset = false;
+    std::span<const uint8_t> Preloaded{};
+};
+
+inline constexpr uint32_t kNsmb2SubTileCacheFormatVersion = 1U;
+inline constexpr uint32_t kNsmb2SubTileCacheHeaderBytes = 32U;
+inline constexpr uint32_t kNsmb2SubTileCacheRecordBytes = 72U;
+inline constexpr uint32_t kNsmb2SubTileCacheMaxRules = 16384U;
+
+// Locates all /Unit/*.sarc archives in the mounted RomFS without reading any
+// file payloads (pure metadata lookup). Preloaded entries retain both their
+// in-RAM span and their base RomFS offset (when located) so catalog
+// fingerprints remain identical across all Switch RAM tiers.
+[[nodiscard]] inline std::vector<Nsmb2LocatedUnitSarc> LocateNsmb2UnitSarcs(
     const StarboardCtr::TitleRomFsReader& reader,
-    Nsmb2CtpkPackHashFn packHashFn = nullptr,
-    void* packHashCtx = nullptr,
     std::span<const StarboardCtr::TitleVirtualRomFsFile> preloadedFiles = {}) {
-    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr) {
+    if (reader.LocateFile == nullptr) {
         return {};
     }
     constexpr uint64_t kMaxUnitSarcBytes = 2ULL * 1024ULL * 1024ULL;
 
-    // Fast lookup for Unit/*.sarc already resident in sync-preloaded virtual files
-    // so we avoid reading them twice from microSD!
     std::unordered_map<std::string_view, std::span<const uint8_t>> preloadedMap;
     for (const auto& vf : preloadedFiles) {
         if (!vf.StaticData.empty() && vf.Path.starts_with("Unit/") && vf.Path.ends_with(".sarc")) {
@@ -888,14 +937,7 @@ BuildNsmb2StageAtlasSubTileRulesFromRomFs(
         }
     }
 
-    struct LocatedUnit {
-        std::string Path;
-        std::string RelPath;
-        uint64_t Offset = 0U;
-        uint64_t Size = 0U;
-        std::span<const uint8_t> Preloaded{};
-    };
-    std::vector<LocatedUnit> units;
+    std::vector<Nsmb2LocatedUnitSarc> units;
     units.reserve(candidatePaths.size());
     std::unordered_set<std::string> seenPaths;
 
@@ -910,32 +952,398 @@ BuildNsmb2StageAtlasSubTileRulesFromRomFs(
         if (!seenPaths.insert(std::string(sv)).second) {
             continue;
         }
-        LocatedUnit u{};
+        Nsmb2LocatedUnitSarc u{};
         u.RelPath = std::string(sv);
         u.Path = "/" + u.RelPath;
+        uint64_t off = 0U;
+        uint64_t sz = 0U;
+        const bool located = reader.LocateFile(reader.Context, u.Path, &off, &sz) &&
+                             sz >= 0x40U && sz <= kMaxUnitSarcBytes;
+        if (located) {
+            u.Offset = off;
+            u.Size = sz;
+            u.HasBaseOffset = true;
+        }
         if (const auto it = preloadedMap.find(u.RelPath); it != preloadedMap.end()) {
             u.Preloaded = it->second;
             u.Size = it->second.size();
             units.push_back(std::move(u));
             continue;
         }
-        uint64_t off = 0U;
-        uint64_t sz = 0U;
-        if (reader.LocateFile(reader.Context, u.Path, &off, &sz) &&
-            sz >= 0x40U && sz <= kMaxUnitSarcBytes) {
-            u.Offset = off;
-            u.Size = sz;
+        if (located) {
             units.push_back(std::move(u));
         }
     }
 
-    // Sort disk-backed units by ascending RomFS offset for minimal microSD seeks.
-    std::sort(units.begin(), units.end(), [](const LocatedUnit& a, const LocatedUnit& b) noexcept {
-        if (a.Preloaded.empty() != b.Preloaded.empty()) {
-            return !a.Preloaded.empty();
+    // Preloaded units first, then disk-backed units in ascending RomFS offset
+    // order for minimal Switch microSD seeks.
+    std::sort(units.begin(), units.end(),
+              [](const Nsmb2LocatedUnitSarc& a, const Nsmb2LocatedUnitSarc& b) noexcept {
+                  if (a.Preloaded.empty() != b.Preloaded.empty()) {
+                      return !a.Preloaded.empty();
+                  }
+                  if (a.Offset != b.Offset) {
+                      return a.Offset < b.Offset;
+                  }
+                  return a.RelPath < b.RelPath;
+              });
+    return units;
+}
+
+// Deterministic metadata-only fingerprint over all located /Unit/*.sarc entries
+// and rule-table geometry constants (zero payload reads).
+[[nodiscard]] inline uint64_t ComputeNsmb2UnitCatalogFingerprint(
+    std::span<const Nsmb2LocatedUnitSarc> units,
+    bool legacyHashMode = true) {
+    std::vector<const Nsmb2LocatedUnitSarc*> sorted;
+    sorted.reserve(units.size());
+    for (const auto& u : units) {
+        sorted.push_back(&u);
+    }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const Nsmb2LocatedUnitSarc* a, const Nsmb2LocatedUnitSarc* b) noexcept {
+                  return a->RelPath < b->RelPath;
+              });
+
+    uint64_t h = 14695981039346656037ULL;
+    subtile_detail::Fnv1a64UpdateU64(h, kNsmb2SubTileCacheFormatVersion);
+    subtile_detail::Fnv1a64UpdateU64(h, legacyHashMode ? 1ULL : 0ULL);
+    subtile_detail::Fnv1a64UpdateU64(h, subtile_detail::kPa0StaticBands.size());
+    subtile_detail::Fnv1a64UpdateU64(h, subtile_detail::kPa1AnimStaticBands.size());
+    subtile_detail::Fnv1a64UpdateU64(h, subtile_detail::kNsmb2AnimStripSpecs.size());
+    subtile_detail::Fnv1a64UpdateU64(h, kNsmb2CoinPackSourceHash);
+    for (const auto& b : subtile_detail::kPa0StaticBands) {
+        subtile_detail::Fnv1a64UpdateU64(
+            h, (static_cast<uint64_t>(b.X) << 48U) | (static_cast<uint64_t>(b.Y) << 32U) |
+                   (static_cast<uint64_t>(b.W) << 16U) | b.H);
+    }
+    for (const auto& b : subtile_detail::kPa1AnimStaticBands) {
+        subtile_detail::Fnv1a64UpdateU64(
+            h, (static_cast<uint64_t>(b.X) << 48U) | (static_cast<uint64_t>(b.Y) << 32U) |
+                   (static_cast<uint64_t>(b.W) << 16U) | b.H);
+    }
+    for (const auto& s : subtile_detail::kNsmb2AnimStripSpecs) {
+        subtile_detail::Fnv1a64UpdateU64(h, s.FallbackPackSourceHash);
+        subtile_detail::Fnv1a64UpdateU64(h, std::bit_cast<uint32_t>(s.FallbackHueShiftDeg));
+        subtile_detail::Fnv1a64UpdateU64(h, std::bit_cast<uint32_t>(s.FallbackSatScale));
+        subtile_detail::Fnv1a64UpdateU64(h, std::bit_cast<uint32_t>(s.FallbackValScale));
+    }
+    subtile_detail::Fnv1a64UpdateU64(h, sorted.size());
+    for (const Nsmb2LocatedUnitSarc* u : sorted) {
+        subtile_detail::Fnv1a64Update(
+            h, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(u->RelPath.data()),
+                                        u->RelPath.size()));
+        subtile_detail::Fnv1a64UpdateU64(h, u->HasBaseOffset ? u->Offset : 0ULL);
+        subtile_detail::Fnv1a64UpdateU64(h, u->Size);
+    }
+    return h == 0ULL ? 1ULL : h;
+}
+
+inline bool SerializeNsmb2SubTileCache(
+    uint64_t unitFingerprint,
+    std::span<const Fast::Deko3d::DynamicAtlasSubTileReplacement> rules,
+    std::vector<uint8_t>& outBytes) {
+    outBytes.clear();
+    if (unitFingerprint == 0ULL || rules.empty() || rules.size() > kNsmb2SubTileCacheMaxRules) {
+        return false;
+    }
+    std::vector<uint8_t> payload;
+    payload.reserve(rules.size() * kNsmb2SubTileCacheRecordBytes);
+    for (const auto& r : rules) {
+        subtile_detail::WriteLe32(payload, r.AtlasWidth);
+        subtile_detail::WriteLe32(payload, r.AtlasHeight);
+        payload.push_back(r.AtlasFormat);
+        payload.push_back(r.PackSourceFormat);
+        subtile_detail::WriteLe16(payload, 0U);
+        subtile_detail::WriteLe16(payload, r.CellX);
+        subtile_detail::WriteLe16(payload, r.CellY);
+        subtile_detail::WriteLe16(payload, r.CellW);
+        subtile_detail::WriteLe16(payload, r.CellH);
+        subtile_detail::WriteLe32(payload, r.PackSourceWidth);
+        subtile_detail::WriteLe32(payload, r.PackSourceHeight);
+        subtile_detail::WriteLe16(payload, r.PackSrcX);
+        subtile_detail::WriteLe16(payload, r.PackSrcY);
+        subtile_detail::WriteLe16(payload, r.PackSrcW);
+        subtile_detail::WriteLe16(payload, r.PackSrcH);
+#if defined(STARBOARD_HAS_SUBTILE_FALLBACK_RECOLOR)
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(r.FallbackHueShiftDeg));
+        subtile_detail::WriteLe64(payload, r.RawTileHash);
+        subtile_detail::WriteLe64(payload, r.PackSourceHash);
+        subtile_detail::WriteLe64(payload, r.FallbackPackSourceHash);
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(r.FallbackSatScale));
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(r.FallbackValScale));
+#else
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(0.0F));
+        subtile_detail::WriteLe64(payload, r.RawTileHash);
+        subtile_detail::WriteLe64(payload, r.PackSourceHash);
+        subtile_detail::WriteLe64(payload, 0ULL);
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(1.0F));
+        subtile_detail::WriteLe32(payload, std::bit_cast<uint32_t>(1.0F));
+#endif
+    }
+    if (payload.size() != rules.size() * kNsmb2SubTileCacheRecordBytes) {
+        return false;
+    }
+    const uint64_t payloadHash = subtile_detail::HashRawFnv1a64(payload);
+
+    outBytes.reserve(kNsmb2SubTileCacheHeaderBytes + payload.size());
+    outBytes.push_back('N');
+    outBytes.push_back('S');
+    outBytes.push_back('S');
+    outBytes.push_back('T');
+    subtile_detail::WriteLe32(outBytes, kNsmb2SubTileCacheFormatVersion);
+    subtile_detail::WriteLe32(outBytes, static_cast<uint32_t>(rules.size()));
+    subtile_detail::WriteLe32(outBytes, kNsmb2SubTileCacheRecordBytes);
+    subtile_detail::WriteLe64(outBytes, unitFingerprint);
+    subtile_detail::WriteLe64(outBytes, payloadHash);
+    outBytes.insert(outBytes.end(), payload.begin(), payload.end());
+    return true;
+}
+
+[[nodiscard]] inline bool DeserializeNsmb2SubTileCache(
+    std::span<const uint8_t> bytes,
+    uint64_t expectedFingerprint,
+    std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement>& outRules) {
+    outRules.clear();
+    if (expectedFingerprint == 0ULL || bytes.size() < kNsmb2SubTileCacheHeaderBytes) {
+        return false;
+    }
+    if (bytes[0] != 'N' || bytes[1] != 'S' || bytes[2] != 'S' || bytes[3] != 'T') {
+        return false;
+    }
+    const uint32_t version = subtile_detail::ReadLe32(bytes, 4U);
+    const uint32_t count = subtile_detail::ReadLe32(bytes, 8U);
+    const uint32_t recordBytes = subtile_detail::ReadLe32(bytes, 12U);
+    const uint64_t fp = subtile_detail::ReadLe64(bytes, 16U);
+    const uint64_t expectedPayloadHash = subtile_detail::ReadLe64(bytes, 24U);
+    if (version != kNsmb2SubTileCacheFormatVersion ||
+        recordBytes != kNsmb2SubTileCacheRecordBytes ||
+        count == 0U || count > kNsmb2SubTileCacheMaxRules ||
+        fp != expectedFingerprint) {
+        return false;
+    }
+    const size_t expectedSize =
+        static_cast<size_t>(kNsmb2SubTileCacheHeaderBytes) +
+        static_cast<size_t>(count) * static_cast<size_t>(recordBytes);
+    if (bytes.size() != expectedSize) {
+        return false;
+    }
+    const std::span<const uint8_t> payload = bytes.subspan(kNsmb2SubTileCacheHeaderBytes);
+    if (subtile_detail::HashRawFnv1a64(payload) != expectedPayloadHash) {
+        return false;
+    }
+
+    outRules.reserve(count);
+    for (uint32_t i = 0U; i < count; ++i) {
+        const size_t off = static_cast<size_t>(i) * kNsmb2SubTileCacheRecordBytes;
+        Fast::Deko3d::DynamicAtlasSubTileReplacement r{};
+        r.AtlasWidth = subtile_detail::ReadLe32(payload, off + 0U);
+        r.AtlasHeight = subtile_detail::ReadLe32(payload, off + 4U);
+        r.AtlasFormat = payload[off + 8U];
+        r.PackSourceFormat = payload[off + 9U];
+        r.CellX = subtile_detail::ReadLe16(payload, off + 12U);
+        r.CellY = subtile_detail::ReadLe16(payload, off + 14U);
+        r.CellW = subtile_detail::ReadLe16(payload, off + 16U);
+        r.CellH = subtile_detail::ReadLe16(payload, off + 18U);
+        r.PackSourceWidth = subtile_detail::ReadLe32(payload, off + 20U);
+        r.PackSourceHeight = subtile_detail::ReadLe32(payload, off + 24U);
+        r.PackSrcX = subtile_detail::ReadLe16(payload, off + 28U);
+        r.PackSrcY = subtile_detail::ReadLe16(payload, off + 30U);
+        r.PackSrcW = subtile_detail::ReadLe16(payload, off + 32U);
+        r.PackSrcH = subtile_detail::ReadLe16(payload, off + 34U);
+        r.RawTileHash = subtile_detail::ReadLe64(payload, off + 40U);
+        r.PackSourceHash = subtile_detail::ReadLe64(payload, off + 48U);
+#if defined(STARBOARD_HAS_SUBTILE_FALLBACK_RECOLOR)
+        r.FallbackHueShiftDeg = std::bit_cast<float>(subtile_detail::ReadLe32(payload, off + 36U));
+        r.FallbackPackSourceHash = subtile_detail::ReadLe64(payload, off + 56U);
+        r.FallbackSatScale = std::bit_cast<float>(subtile_detail::ReadLe32(payload, off + 64U));
+        r.FallbackValScale = std::bit_cast<float>(subtile_detail::ReadLe32(payload, off + 68U));
+#endif
+        outRules.push_back(r);
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool LoadNsmb2SubTileCacheFile(
+    const std::filesystem::path& cachePath,
+    uint64_t expectedFingerprint,
+    std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement>& outRules) {
+    outRules.clear();
+    try {
+        std::error_code ec;
+        const uint64_t sz = std::filesystem::file_size(cachePath, ec);
+        constexpr uint64_t kMaxCacheFileBytes = 2ULL * 1024ULL * 1024ULL;
+        if (ec || sz < kNsmb2SubTileCacheHeaderBytes || sz > kMaxCacheFileBytes) {
+            return false;
         }
-        return a.Offset < b.Offset;
-    });
+        std::ifstream in(cachePath, std::ios::in | std::ios::binary);
+        if (!in.good()) {
+            return false;
+        }
+        std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!in || static_cast<size_t>(in.gcount()) != bytes.size()) {
+            return false;
+        }
+        return DeserializeNsmb2SubTileCache(bytes, expectedFingerprint, outRules);
+    } catch (...) {
+        outRules.clear();
+        return false;
+    }
+}
+
+[[nodiscard]] inline bool SaveNsmb2SubTileCacheFile(
+    const std::filesystem::path& cachePath,
+    uint64_t unitFingerprint,
+    std::span<const Fast::Deko3d::DynamicAtlasSubTileReplacement> rules) {
+    try {
+        std::vector<uint8_t> bytes;
+        if (!SerializeNsmb2SubTileCache(unitFingerprint, rules, bytes)) {
+            return false;
+        }
+        std::error_code ec;
+        if (cachePath.has_parent_path()) {
+            std::filesystem::create_directories(cachePath.parent_path(), ec);
+        }
+        std::filesystem::path tmpPath = cachePath;
+        tmpPath += ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+            if (!out.good()) {
+                return false;
+            }
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+            out.flush();
+            if (!out.good()) {
+                out.close();
+                std::filesystem::remove(tmpPath, ec);
+                return false;
+            }
+        }
+        std::filesystem::rename(tmpPath, cachePath, ec);
+        if (ec) {
+            std::error_code rmEc;
+            std::filesystem::remove(cachePath, rmEc);
+            ec.clear();
+            std::filesystem::rename(tmpPath, cachePath, ec);
+            if (ec) {
+                std::filesystem::remove(tmpPath, rmEc);
+                return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Fast O(1) verification that `romFsPath` is the exact backing RomFS image for
+// the located pending disk units (checks file size and "SARC" magic at the
+// first pending unit's offset) so background decoding never reads stale offsets.
+[[nodiscard]] inline bool CanReadNsmb2PendingUnitsFromRomFsFile(
+    const std::filesystem::path& romFsPath,
+    std::span<const Nsmb2LocatedUnitSarc> pendingDiskUnits) {
+    if (pendingDiskUnits.empty()) {
+        return false;
+    }
+    try {
+        std::error_code ec;
+        const uint64_t fileSize = std::filesystem::file_size(romFsPath, ec);
+        if (ec || fileSize < 0x40U) {
+            return false;
+        }
+        for (const auto& u : pendingDiskUnits) {
+            if (!u.HasBaseOffset || u.Size < 0x40U || u.Offset > fileSize ||
+                u.Size > fileSize - u.Offset) {
+                return false;
+            }
+        }
+        std::ifstream in(romFsPath, std::ios::in | std::ios::binary);
+        if (!in.good()) {
+            return false;
+        }
+        in.seekg(static_cast<std::streamoff>(pendingDiskUnits.front().Offset), std::ios::beg);
+        std::array<char, 4U> magic{};
+        in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+        if (in.gcount() != 4 ||
+            magic[0] != 'S' || magic[1] != 'A' || magic[2] != 'R' || magic[3] != 'C') {
+            return false;
+        }
+        if (pendingDiskUnits.size() > 1U) {
+            in.seekg(static_cast<std::streamoff>(pendingDiskUnits.back().Offset), std::ios::beg);
+            magic = {};
+            in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+            if (in.gcount() != 4 ||
+                magic[0] != 'S' || magic[1] != 'A' || magic[2] != 'R' || magic[3] != 'C') {
+                return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Reads and appends sub-tile rules for pending disk units directly from a
+// verified base RomFS file in ascending offset order, polling `stopFlag` before
+// each unit so shutdown can cancel cleanly in milliseconds.
+[[nodiscard]] inline bool AppendNsmb2PendingDiskUnitRulesFromFile(
+    const std::filesystem::path& romFsPath,
+    std::span<const Nsmb2LocatedUnitSarc> pendingDiskUnits,
+    Nsmb2CtpkPackHashFn packHashFn,
+    void* packHashCtx,
+    std::unordered_map<uint64_t, uint64_t>& packHashCache,
+    std::unordered_set<uint64_t>& seenRuleKeys,
+    std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement>& inOutRules,
+    const std::atomic<bool>* stopFlag = nullptr) {
+    if (pendingDiskUnits.empty()) {
+        return true;
+    }
+    try {
+        std::ifstream in(romFsPath, std::ios::in | std::ios::binary);
+        if (!in.good()) {
+            return false;
+        }
+        std::vector<uint8_t> readBuf;
+        for (const auto& u : pendingDiskUnits) {
+            if (stopFlag != nullptr && stopFlag->load(std::memory_order_acquire)) {
+                return false;
+            }
+            if (!u.HasBaseOffset || u.Size < 0x40U) {
+                continue;
+            }
+            readBuf.resize(static_cast<size_t>(u.Size));
+            in.seekg(static_cast<std::streamoff>(u.Offset), std::ios::beg);
+            in.read(reinterpret_cast<char*>(readBuf.data()),
+                    static_cast<std::streamsize>(readBuf.size()));
+            if (!in || static_cast<size_t>(in.gcount()) != readBuf.size()) {
+                return false;
+            }
+            AppendNsmb2UnitSarcSubTileRules(
+                u.Path, readBuf, packHashFn, packHashCtx, packHashCache, seenRuleKeys, inOutRules);
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Scans all /Unit/*.sarc stage tileset archives in ascending base RomFS offset
+// order (sequential microSD sweep) and generates RomFS-derived sub-tile HD
+// compositing rules for ALL Pa0..Pa3 512x512 tileset quadrants + animated
+// tiles (coin, tsuta vines, block_hatena, block_renga, block_gold, coin_blue,
+// coin_red, coin_tsuuka, Jumpblock). Zero copyrighted bytes in git!
+[[nodiscard]] inline std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement>
+BuildNsmb2StageAtlasSubTileRulesFromRomFs(
+    const StarboardCtr::TitleRomFsReader& reader,
+    Nsmb2CtpkPackHashFn packHashFn = nullptr,
+    void* packHashCtx = nullptr,
+    std::span<const StarboardCtr::TitleVirtualRomFsFile> preloadedFiles = {}) {
+    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr) {
+        return {};
+    }
+    const auto units = LocateNsmb2UnitSarcs(reader, preloadedFiles);
 
     std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement> rules;
     std::unordered_map<uint64_t, uint64_t> packHashCache;

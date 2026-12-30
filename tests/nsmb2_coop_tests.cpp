@@ -56,8 +56,10 @@ struct FakeGuestMemory {
     std::unordered_map<uint32_t, uint8_t> Bytes;
     uint32_t WritableDataStart = kEurDataStart;
     mutable uint64_t ReadOps = 0U;
+    uint64_t WriteOps = 0U;
 
     void ResetReadOps() const noexcept { ReadOps = 0U; }
+    void ResetWriteOps() noexcept { WriteOps = 0U; }
 
     void MapRange(uint32_t base, size_t size, uint8_t fill = 0U) {
         for (size_t i = 0U; i < size; ++i) {
@@ -137,6 +139,7 @@ struct FakeGuestMemory {
         if (addr < WritableDataStart || Bytes.find(addr) == Bytes.end()) {
             return false;
         }
+        ++WriteOps;
         Bytes[addr] = val;
         return true;
     }
@@ -150,6 +153,7 @@ struct FakeGuestMemory {
         if (addr < WritableDataStart || !IsMapped(addr, 4U)) {
             return false;
         }
+        ++WriteOps;
         PutU32(addr, val);
         return true;
     }
@@ -3205,6 +3209,119 @@ void TestGameplayQolToggles() {
     }
 }
 
+void TestActive2pHotPathTrims() {
+    std::printf("[TEST] NSMB2 Active-2P hot-path trims (ErrMgr, PackPacket, PlayerCollide cache)\n");
+    using Off = Nsmb2CoopOffsets;
+    const auto& build = kNsmb2CoopBuilds[0];
+    const auto& a = build.Addresses;
+
+    FakeGuestMemory mem;
+    PopulateCoopBuildSignatures(mem, build);
+    constexpr uint32_t kNetMgr     = 0x14001000U;
+    constexpr uint32_t kErrMgr     = 0x14001200U;
+    constexpr uint32_t kFlagMgr    = 0x14001400U;
+    constexpr uint32_t kNetData    = 0x14001800U;
+    constexpr uint32_t kPlayerMgr  = 0x14002000U;
+    constexpr uint32_t kP1         = 0x14010000U;
+    constexpr uint32_t kP2         = 0x14020000U;
+    constexpr uint32_t kEnemy      = 0x14030000U;
+    constexpr uint32_t kApP1       = 0x14040000U;
+    constexpr uint32_t kApEnemy    = 0x14040100U;
+    constexpr uint32_t kApP2       = 0x14040200U;
+
+    mem.MapRange(kNetMgr, 0x200U, 0U);
+    mem.MapRange(kErrMgr, 0x80U, 0U);
+    mem.MapRange(kFlagMgr, 0x80U, 0U);
+    mem.MapRange(kNetData, 0x200U, 0U);
+    mem.MapRange(kPlayerMgr, 0x80U, 0U);
+    mem.MapRange(kP1, 0x800U, 0U);
+    mem.MapRange(kP2, 0x800U, 0U);
+    mem.MapRange(kEnemy, 0x100U, 0U);
+    mem.MapRange(kApP1, 0x40U, 0U);
+    mem.MapRange(kApEnemy, 0x40U, 0U);
+    mem.MapRange(kApP2, 0x40U, 0U);
+
+    mem.PutU32(a.NetGameMgrPtr, kNetMgr);
+    mem.PutU32(a.NetGameErrMgrPtr, kErrMgr);
+    mem.PutU32(a.NetGameFlagMgrPtr, kFlagMgr);
+    mem.PutU32(a.NetGameDataPtr, kNetData);
+    mem.PutU32(a.PlayerMgrPtr, kPlayerMgr);
+    mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 0U, kP1);
+    mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 4U, kP2);
+    mem.PutU16(kPlayerMgr + Off::kPlayerMgrActiveMask, 0x0003U);
+    mem.PutU32(kNetMgr + Off::kNetMgrState, kNetStateCoopActive);
+    mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+               static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+    // Seed live player ActivePhysics callbacks with original PCs.
+    for (uint32_t p : {kP1, kP2}) {
+        mem.PutU32(p + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                   a.PlayerBodyCollideOrigPc);
+        mem.PutU32(p + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff,
+                   a.PlayerAttackCollideOrigPc);
+        mem.PutU32(p + Off::kPlayerAttackActivePhysics1Off + Off::kActivePhysicsCallbackOff,
+                   a.PlayerAttackCollideOrigPc);
+        mem.PutU32(p + Off::kPlayerBubbleActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                   a.PlayerBubbleCollideOrigPc);
+    }
+    mem.PutU32(kApP1 + Off::kActivePhysicsOwnerOff, kP1);
+    mem.PutU32(kApP2 + Off::kActivePhysicsOwnerOff, kP2);
+    mem.PutU32(kApEnemy + Off::kActivePhysicsOwnerOff, kEnemy);
+
+    Nsmb2CoopHooks coop;
+    coop.SetEnabled(true);
+    coop.SetPlayerCollisionEnabled(false); // Wonder pass-through!
+    coop.SetTwoControllersLinkedSource([](void*) noexcept { return true; }, nullptr);
+    (void)coop.Update(mem);
+    Require(coop.GetStats().PlayerCollisionHookPatched,
+            "Wonder collision hook must patch on Update");
+
+    // Second Update() with unchanged (P1, P2) skips all 8 ActivePhysics callback reads!
+    mem.ResetReadOps();
+    (void)coop.Update(mem);
+    Require(mem.ReadOps <= 3U,
+            "SyncLivePlayerCollisionCallbacks must skip 8 ActivePhysics reads when (p1,p2) unchanged");
+
+    // Run Hook 1 once to populate LastP1Ptr / LastP2Ptr and zero dirty ErrMgr.
+    mem.PutU32(kErrMgr + Off::kErrMgrState, 7U);
+    mem.PutU8(kErrMgr + Off::kErrMgrFlag2, 1U);
+    uint32_t regs[16]{};
+    regs[14] = 0x00200000U;
+    StarboardCtr::TitleCheatGuestState st{regs};
+    uint32_t nextPc = 0U;
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc),
+            "Hook 1 must succeed on dirty ErrMgr");
+    Require(mem.GetU32(kErrMgr + Off::kErrMgrState) == 0U &&
+                mem.GetU8(kErrMgr + Off::kErrMgrFlag2) == 0U,
+            "ClearErrMgr must clear dirty error fields");
+
+    // Clean ErrMgr on next Hook 1 performs fewer writes (0 ErrMgr writes instead of 9!).
+    mem.ResetWriteOps();
+    Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc),
+            "Hook 1 must succeed on clean ErrMgr");
+    // Only 1 FlagMgr + 8 NetMgr writes (9 total, vs 18 before compare-before-write ClearErrMgr!).
+    Require(mem.WriteOps <= 9U,
+            "ClearErrMgr must perform 0 writes on clean frames");
+
+    // Player-vs-enemy collision uses cached LastP1Ptr/LastP2Ptr (only 2 owner reads, 0 PlayerMgr reads!).
+    mem.ResetReadOps();
+    regs[0] = kApP1;
+    regs[1] = kApEnemy;
+    regs[14] = 0x00435380U;
+    Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                nextPc == a.PlayerBodyCollideOrigPc,
+            "Player-vs-enemy collision must pass through to original");
+    Require(mem.ReadOps == 2U,
+            "Player-vs-enemy collision fast reject must perform only 2 owner reads (0 PlayerMgr reads)");
+
+    // Player-vs-player collision still suppresses cleanly when unbubbled!
+    regs[0] = kApP1;
+    regs[1] = kApP2;
+    regs[14] = 0x00435380U;
+    Require(coop.ExecuteHook(kCoopPlayerBodyCollideHookPc, st, mem, &nextPc) &&
+                nextPc == 0x00435380U && coop.GetStats().PlayerCollisionsSuppressed == 1U,
+            "Player-vs-player collision must still be suppressed using cached P1/P2");
+}
+
 int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
@@ -3215,6 +3332,7 @@ int main() {
     TestGameplayQolToggles();
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
+    TestActive2pHotPathTrims();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_coop_tests: %d failure(s)\n", gFailures);

@@ -649,6 +649,8 @@ class Nsmb2CoopHooks {
         mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
         mLiveCollisionPatched = false;
+        mSyncedCollisionP1 = 0U;
+        mSyncedCollisionP2 = 0U;
         mBuild = nullptr;
         mSupport = BuildSupport::NotChecked;
         mStats.Support = BuildSupport::NotChecked;
@@ -892,6 +894,8 @@ class Nsmb2CoopHooks {
             if (mLiveCollisionPatched) {
                 SyncLivePlayerCollisionCallbacks(memory, false);
                 mLiveCollisionPatched = false;
+                mSyncedCollisionP1 = 0U;
+                mSyncedCollisionP2 = 0U;
             }
         }
 
@@ -1715,7 +1719,7 @@ class Nsmb2CoopHooks {
     }
 
     template <typename Memory>
-    void SyncLivePlayerCollisionCallbacks(Memory& mem, bool hookActive) const noexcept {
+    void SyncLivePlayerCollisionCallbacks(Memory& mem, bool hookActive) noexcept {
         if (mBuild == nullptr) {
             return;
         }
@@ -1723,6 +1727,20 @@ class Nsmb2CoopHooks {
         const auto& kAddr = mBuild->Addresses;
         uint32_t playerMgr = 0U;
         if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr)) {
+            mSyncedCollisionP1 = 0U;
+            mSyncedCollisionP2 = 0U;
+            return;
+        }
+        uint32_t players[2] = {0U, 0U};
+        for (uint32_t pIdx = 0U; pIdx < 2U; ++pIdx) {
+            uint32_t playerPtr = 0U;
+            if (mem.Read32(playerMgr + Off::kPlayerMgrPlayers + pIdx * 4U, &playerPtr) &&
+                ValidGuestPtr(playerPtr)) {
+                players[pIdx] = playerPtr;
+            }
+        }
+        if (hookActive && players[0] == mSyncedCollisionP1 && players[1] == mSyncedCollisionP2 &&
+            (players[0] != 0U || players[1] != 0U)) {
             return;
         }
         struct SlotPair {
@@ -1737,9 +1755,8 @@ class Nsmb2CoopHooks {
             {Off::kPlayerBubbleActivePhysicsOff,  kAddr.PlayerBubbleCollideOrigPc, nsmb2_coop::kCoopPlayerBodyCollideHookPc},
         }};
         for (uint32_t pIdx = 0U; pIdx < 2U; ++pIdx) {
-            uint32_t playerPtr = 0U;
-            if (!mem.Read32(playerMgr + Off::kPlayerMgrPlayers + pIdx * 4U, &playerPtr) ||
-                !ValidGuestPtr(playerPtr)) {
+            const uint32_t playerPtr = players[pIdx];
+            if (playerPtr == 0U) {
                 continue;
             }
             for (const auto& s : kSlots) {
@@ -1753,6 +1770,13 @@ class Nsmb2CoopHooks {
                     (void)mem.Write32(cbAddr, want);
                 }
             }
+        }
+        if (hookActive) {
+            mSyncedCollisionP1 = players[0];
+            mSyncedCollisionP2 = players[1];
+        } else {
+            mSyncedCollisionP1 = 0U;
+            mSyncedCollisionP2 = 0U;
         }
     }
 
@@ -1779,19 +1803,30 @@ class Nsmb2CoopHooks {
             selfActor == otherActor) {
             return origPc;
         }
+        uint32_t p1 = mStats.LastP1Ptr;
+        uint32_t p2 = mStats.LastP2Ptr;
         uint32_t playerMgr = 0U;
-        uint32_t p1 = 0U;
-        uint32_t p2 = 0U;
-        if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr) ||
-            !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 0U, &p1) ||
-            !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 4U, &p2) ||
-            !ValidGuestPtr(p1) || !ValidGuestPtr(p2) || p1 == p2) {
-            return origPc;
-        }
-        const bool isPlayerVsPlayer =
-            (selfActor == p1 && otherActor == p2) || (selfActor == p2 && otherActor == p1);
-        if (!isPlayerVsPlayer) {
-            return origPc;
+        if (ValidGuestPtr(p1) && ValidGuestPtr(p2) && p1 != p2) {
+            const bool isPlayerVsPlayer =
+                (selfActor == p1 && otherActor == p2) || (selfActor == p2 && otherActor == p1);
+            if (!isPlayerVsPlayer) {
+                return origPc;
+            }
+            if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr)) {
+                return origPc;
+            }
+        } else {
+            if (!ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &playerMgr) ||
+                !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 0U, &p1) ||
+                !mem.Read32(playerMgr + Off::kPlayerMgrPlayers + 4U, &p2) ||
+                !ValidGuestPtr(p1) || !ValidGuestPtr(p2) || p1 == p2) {
+                return origPc;
+            }
+            const bool isPlayerVsPlayer =
+                (selfActor == p1 && otherActor == p2) || (selfActor == p2 && otherActor == p1);
+            if (!isPlayerVsPlayer) {
+                return origPc;
+            }
         }
         uint32_t bubbleMask = 0U;
         if (mem.Read32(playerMgr + Off::kPlayerMgrBubbleMask, &bubbleMask) &&
@@ -2166,15 +2201,31 @@ class Nsmb2CoopHooks {
         if (!ValidGuestPtr(errMgr)) {
             return;
         }
-        (void)mem.Write32(errMgr + Off::kErrMgrRes0, 0U);
-        (void)mem.Write32(errMgr + Off::kErrMgrRes1, 0U);
-        (void)mem.Write32(errMgr + Off::kErrMgrState, 0U);
-        (void)mem.Write32(errMgr + Off::kErrMgrRes2, 0U);
-        (void)mem.Write8(errMgr + Off::kErrMgrFlag0, 0U);
-        (void)mem.Write32(errMgr + Off::kErrMgrRes3, 0U);
-        (void)mem.Write8(errMgr + Off::kErrMgrFlag1, 0U);
-        (void)mem.Write8(errMgr + Off::kErrMgrFlag2, 0U);
-        (void)mem.Write8(errMgr + Off::kErrMgrFlag3, 0U);
+        const auto zeroIfNonZero32 = [&](uint32_t off) noexcept {
+            uint32_t v = 0U;
+            if (mem.Read32(errMgr + off, &v) && v != 0U) {
+                (void)mem.Write32(errMgr + off, 0U);
+            }
+        };
+        const auto zeroIfNonZero8 = [&](uint32_t off) noexcept {
+            uint8_t v = 0U;
+            if (mem.Read8(errMgr + off, &v) && v != 0U) {
+                (void)mem.Write8(errMgr + off, 0U);
+            }
+        };
+        zeroIfNonZero32(Off::kErrMgrRes0);
+        zeroIfNonZero32(Off::kErrMgrRes1);
+        zeroIfNonZero32(Off::kErrMgrState);
+        zeroIfNonZero32(Off::kErrMgrRes2);
+        zeroIfNonZero8(Off::kErrMgrFlag0);
+        zeroIfNonZero32(Off::kErrMgrRes3);
+        // Flag1/Flag2/Flag3 occupy bytes 0..2 of aligned word +0x68: check all 3 in one read.
+        static_assert(Off::kErrMgrFlag1 == 0x68U && Off::kErrMgrFlag2 == 0x69U &&
+                      Off::kErrMgrFlag3 == 0x6AU);
+        uint32_t flags123 = 0U;
+        if (mem.Read32(errMgr + Off::kErrMgrFlag1, &flags123) && (flags123 & 0x00FFFFFFU) != 0U) {
+            (void)mem.Write32(errMgr + Off::kErrMgrFlag1, flags123 & 0xFF000000U);
+        }
     }
 
     template <typename Memory>
@@ -2778,23 +2829,25 @@ class Nsmb2CoopHooks {
                 }
             }
             if (ok) {
-                for (uint32_t i = 0U; i < kWords; ++i) {
-                    (void)mem.Write32(netData + Off::kNetDataP1Packet + i * 4U, pkt[i]);
-                    (void)mem.Write32(netData + Off::kNetDataP2Packet + i * 4U, pkt[i]);
-                }
                 // Preserve P1 touchscreen StockIcon/BubbleIcon taps packed into localPkt[4..5]
                 // while injecting P1 & P2 Switch controller triggers independently (never
-                // leaking P1 touchscreen taps onto P2).
+                // leaking P1 touchscreen taps onto P2), folded directly into pkt[1] before write.
+                static_assert(Off::kPktOffReserveItem == 4U && Off::kPktOffBubble == 5U);
                 const uint8_t localReserve = static_cast<uint8_t>((pkt[1] >> 0U) & 0xFFU);
                 const uint8_t localBubble = static_cast<uint8_t>((pkt[1] >> 8U) & 0xFFU);
-                const uint8_t p1Res = (localReserve != 0U || mPendingP1Reserve) ? 1U : 0U;
-                const uint8_t p1Bub = (localBubble != 0U || mPendingP1Bubble) ? 1U : 0U;
-                const uint8_t p2Res = mPendingP2Reserve ? 1U : 0U;
-                const uint8_t p2Bub = mPendingP2Bubble ? 1U : 0U;
-                (void)mem.Write8(netData + Off::kNetDataP1Packet + Off::kPktOffReserveItem, p1Res);
-                (void)mem.Write8(netData + Off::kNetDataP1Packet + Off::kPktOffBubble, p1Bub);
-                (void)mem.Write8(netData + Off::kNetDataP2Packet + Off::kPktOffReserveItem, p2Res);
-                (void)mem.Write8(netData + Off::kNetDataP2Packet + Off::kPktOffBubble, p2Bub);
+                const uint32_t p1Res = (localReserve != 0U || mPendingP1Reserve) ? 1U : 0U;
+                const uint32_t p1Bub = (localBubble != 0U || mPendingP1Bubble) ? 1U : 0U;
+                const uint32_t p2Res = mPendingP2Reserve ? 1U : 0U;
+                const uint32_t p2Bub = mPendingP2Bubble ? 1U : 0U;
+                const uint32_t word1Hi = pkt[1] & 0xFFFF0000U;
+                const uint32_t p1Word1 = word1Hi | p1Res | (p1Bub << 8U);
+                const uint32_t p2Word1 = word1Hi | p2Res | (p2Bub << 8U);
+                for (uint32_t i = 0U; i < kWords; ++i) {
+                    (void)mem.Write32(netData + Off::kNetDataP1Packet + i * 4U,
+                                      i == 1U ? p1Word1 : pkt[i]);
+                    (void)mem.Write32(netData + Off::kNetDataP2Packet + i * 4U,
+                                      i == 1U ? p2Word1 : pkt[i]);
+                }
                 ++mStats.PacketsPacked;
             }
         }
@@ -2905,6 +2958,8 @@ class Nsmb2CoopHooks {
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mLiveCollisionPatched = false;
+    uint32_t mSyncedCollisionP1 = 0U;
+    uint32_t mSyncedCollisionP2 = 0U;
     bool mCameraAppliedThisFrame = false;
     bool mPendingMidFrameSync = false;
     uint32_t mPendingNetData = 0U;

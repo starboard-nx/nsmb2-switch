@@ -356,11 +356,11 @@ void TestProfileInvariants() {
                 p.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 p.UpperHudRegions[12].SrcBottom >= 292.0F,
             "Native PlayScenePMeterTop_00 (Regions 2 & 12) must suppress slide-in past y=292 with zero duplicates");
-    Require(p.UpperDrawProbeCount == 4U &&
+    Require(p.UpperDrawProbeCount == 5U &&
                 !score1p.AnchorToMeasuredLeft && !score2p.AnchorToMeasuredLeft &&
                 score1p.MinDrawWidth >= 80.0F && score2p.MinDrawWidth >= 80.0F &&
                 p.UpperHudRegions[6].ExcludeUpperProbeMask == ((1U << 0U) | (1U << 3U)),
-            "1P & 2P Score must be right-aligned below Timer, Probe 3 excludes PackSelect/Shop [R] from Region 6");
+            "1P & 2P Score must be right-aligned below Timer, Probe 3 excludes PackSelect/Shop [R] from Region 6, Probe 4 protects Coin Rush");
 
     // Flicker Fix invariants:
     Require(p.LowerHudRequiresUpper3dScene,
@@ -3871,8 +3871,11 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
                 "Coin Rush CommonWindowA dialog must use CoursePauseHideHud with Fresh lower picture, scrim, and SuppressAutoModal");
 
         // (c) CommonWindowA closes -> steady CoinRushMenu (SuppressAutoModal=true,
-        //     transparent LowerMenuLifts[0] dropping 320x240 CoinRushBg_00!).
+        //     transparent LowerMenuLifts[0] dropping 320x240 CoinRushBg_00!), EVEN
+        //     with UpperFadeAlpha=0.502F from CoinRushBgTop_00 P_BasePattern_02 (8x8, a=128)
+        //     or UpperFadeAlpha=1.0F from CoinRushMiiListBGTop_00 P_Back_00 (8x8, a=255)!
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        in.UpperFadeAlpha = 0.502F;
         res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
                     res.SuppressAutoModal && res.SuppressLowerHud &&
@@ -3881,7 +3884,7 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
                     res.LowerMenuLifts[0].Valid() && !res.LowerMenuLifts[1].Valid() &&
                     res.LowerMenuLifts[0].MaxDrawWidth < 320.0F &&
                     res.LowerMenuLifts[0].MaxDrawHeight < 240.0F,
-                "Steady ScCoinRushMenu must enter CoinRushMenu with SuppressAutoModal=true and backdrop-excluding lift");
+                "Steady ScCoinRushMenu must enter CoinRushMenu with SuppressAutoModal=true and backdrop-excluding lift even with 8x8 backdrop UpperFadeAlpha=0.50");
 
         // Verify zero overlap between patched SrechigaiTop left column (max X=202.1)
         // and lifted Surechigai_00 right column (min X = 306 - 160*0.59 = 211.6).
@@ -3905,8 +3908,10 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
         Require(packPillsTop > 139.3F && packPillsBot < 208.0F && packBackBot < 208.0F,
                 "ScPackSelect lifts must clear selected pack card (Y<=139.3) and N_LRInfo_00 bar (Y>=208)");
 
-        // (e) ScCoinRushMiiSelect -> single right-column lift clipped to Y<=240 (drops N_MyDataBtn_00 at Y=286..360).
+        // (e) ScCoinRushMiiSelect -> single right-column lift clipped to Y<=240 (drops N_MyDataBtn_00 at Y=286..360),
+        //     immune to CoinRushMiiListBGTop_00 P_Back_00 (8x8, a=255 -> UpperFadeAlpha=1.0F).
         snap.Scene = Nsmb2SceneId::CoinRushMiiSelect;
+        in.UpperFadeAlpha = 1.0F;
         res = ov.HandleInput(in, snap);
         Require(ov.Mode() == Nsmb2OverlayMode::CoinRushMenu &&
                     res.SuppressAutoModal &&
@@ -3960,6 +3965,7 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
                     res.SuppressAutoModal && !res.LowerMenuLifts[0].Valid(),
                 "ScCoinRushResult with CommonWindowA must still use CoursePauseHideHud");
         snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        in.UpperFadeAlpha = 0.0F;
     }
 
     // 2. 1:1 handheld touch reverse-mapping through TryMapLowerLiftTouch (16:9 & 5:3).

@@ -498,8 +498,8 @@ void TestProfileAndLayoutBounds() {
             "modals must use dark rim so black fades and native metal bezels never show an orange frame");
     Require(profile.UpperHudRegionCount == 16U,
             "profile should register 10 relocated/suppressed + 4 pause-suppress + 2 2P-underline UpperHudRegions");
-    Require(profile.UpperDrawProbeCount == 4U,
-            "profile should register 4 UpperDrawProbes (PauseTop_00 dim scrim + MapSceneTop_00 StarCoinIcon + Course Timer + PackSelect/Shop L-bar)");
+    Require(profile.UpperDrawProbeCount == 5U,
+            "profile should register 5 UpperDrawProbes (PauseTop_00 + MapSceneTop_00 + Course Timer + PackSelect/Shop L-bar + Coin Rush P_CoinTitleC_00)");
     Require(profile.UpperHudRegions[2].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 profile.UpperHudRegions[2].SrcTop <= 196.0F &&
                 profile.UpperHudRegions[2].SrcBottom >= 292.0F &&
@@ -507,8 +507,8 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[12].SrcTop <= 196.0F &&
                 profile.UpperHudRegions[12].SrcBottom >= 292.0F &&
                 !profile.UpperHudRegions[12].RequireLowerHudPresent &&
-                profile.UpperHudRegions[12].ExcludeUpperProbeMask == (1U << 1U),
-            "Native PlayScenePMeterTop_00 (Regions 2 & 12) must widen suppression past y=292 for slide-in & Pause while excluding World Map");
+                profile.UpperHudRegions[12].ExcludeUpperProbeMask == ((1U << 1U) | (1U << 4U)),
+            "Native PlayScenePMeterTop_00 (Regions 2 & 12) must widen suppression past y=292 for slide-in & Pause while excluding World Map and Coin Rush");
     Require(std::fabs(profile.UpperHudRegions[6].Scale - 0.55F) < 0.01F &&
                 std::fabs(profile.UpperHudRegions[6].TargetX - 400.0F) < 0.01F &&
                 std::fabs(profile.UpperHudRegions[6].TargetY - 240.0F) < 0.01F &&
@@ -530,12 +530,23 @@ void TestProfileAndLayoutBounds() {
                 profile.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Suppress,
             "PauseTop_00 suppresses Pause HUD, Probe 3 excludes PackSelect/Shop [R] from Region 6, and Regions 14/15 handle 2P Coin underline cleanly");
     // Verify PackSelectTop_00 / ShopTop_00 bottom-right [R] (P_RInfo_00 [338..402, 208..240])
-    // is NOT captured by Region 6 (TotalCoin_00) when UpperDrawProbe 3 (P_LInfo_00) is active!
-    Require(MatchUpperRegion(profile, DrawRect{338.0F, 208.0F, 402.0F, 240.0F, 64U, 32U},
-                             false, static_cast<uint8_t>(1U << 3U)) == -1 &&
+    // is NOT captured by Region 6 (TotalCoin_00) when UpperDrawProbe 3 (P_TitleBaseL/R_00
+    // [-24..424, 208..240], 32x32) is active (including Page 1/3 where [L] is hidden!), AND
+    // verify UpperDrawProbe 4 (P_CoinTitleC_00 [18..382, -6..42], PICA 8x128) protects
+    // CoinRushABtnTop_00 (P_FukidashiL/C + T_Challenge) from Region 12!
+    Require(profile.UpperDrawProbes[3].RequiredTextureWidth == 32U &&
+                profile.UpperDrawProbes[3].RequiredTextureHeight == 32U &&
+                profile.UpperDrawProbes[4].RequiredTextureWidth == 8U &&
+                profile.UpperDrawProbes[4].RequiredTextureHeight == 128U &&
+                MatchUpperRegion(profile, DrawRect{338.0F, 208.0F, 402.0F, 240.0F, 64U, 32U},
+                                 false, static_cast<uint8_t>(1U << 3U)) == -1 &&
                 MatchUpperRegion(profile, DrawRect{224.0F, 208.0F, 400.0F, 240.0F, 8U, 8U},
-                                 false, 0U) == 6,
-            "UpperDrawProbe 3 must prevent Region 6 from shrinking PackSelect/Shop [R] while keeping TotalCoin_00 intact");
+                                 false, 0U) == 6 &&
+                MatchUpperRegion(profile, DrawRect{59.0F, 203.0F, 139.0F, 235.0F, 8U, 32U},
+                                 false, static_cast<uint8_t>(1U << 4U)) == -1 &&
+                MatchUpperRegion(profile, DrawRect{59.0F, 203.0F, 139.0F, 235.0F, 8U, 32U},
+                                 false, 0U) == 12,
+            "UpperDrawProbe 3 (32x32 bar) must protect PackSelect/Shop [R] on all pages and UpperDrawProbe 4 (8x128) must protect CoinRush Challenge prompt from Region 12");
     Require(profile.LowerHudRegionCount == 5U,
             "profile should register 5 verified LowerHudRegions (1P/2P Score, Lives, Bottom-Flush World Map Strip + P_TotalCoin gate)");
     Require(!profile.LowerHudRegions[0].AnchorToMeasuredLeft &&
@@ -665,11 +676,18 @@ void TestProfileAndLayoutBounds() {
             "MapCursorTop P_YajirushiL_00 must match UpperHudRegion 7 (Map Left Arrow)");
     Require(MatchUpperRegion(profile, {365.2F, 96.8F, 390.8F, 143.2F, 32U, 64U}, false, kWorldMapProbeMask) == 8,
             "MapCursorTop P_YajirushiR_00 must match UpperHudRegion 8 (Map Right Arrow)");
-    // 16x16 CoinRushMiiListBGTop corner dots must NOT match map/title corner regions.
-    Require(MatchUpperRegion(profile, {26.0F, 23.7F, 42.0F, 39.7F, 16U, 16U}, false) == -1,
+    // 16x16 CoinRushMiiListBGTop corner dots & CoinRushABtnTop_00 Challenge speech bubble
+    // must NOT be eaten by Region 12 when UpperDrawProbe 4 (P_CoinTitleC_00, 4x96) is active!
+    constexpr uint8_t kCoinRushTopProbeMask = (1U << 4U);
+    Require(MatchUpperRegion(profile, {26.0F, 23.7F, 42.0F, 39.7F, 16U, 16U}, false, kCoinRushTopProbeMask) == -1,
             "16x16 CoinRushMiiListBGTop corner dot LT must not match UpperHudRegions");
-    Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F, 16U, 16U}, false) == -1,
+    Require(MatchUpperRegion(profile, {358.0F, 199.7F, 374.0F, 215.7F, 16U, 16U}, false, kCoinRushTopProbeMask) == -1,
             "16x16 CoinRushMiiListBGTop corner dot RB must not match UpperHudRegions");
+    Require(MatchUpperRegion(profile, {26.0F, 199.7F, 42.0F, 215.7F, 16U, 16U}, false, kCoinRushTopProbeMask) == -1 &&
+                MatchUpperRegion(profile, {43.0F, 203.0F, 59.0F, 235.0F, 16U, 32U}, false, kCoinRushTopProbeMask) == -1 &&
+                MatchUpperRegion(profile, {59.0F, 203.0F, 139.0F, 235.0F, 4U, 32U}, false, kCoinRushTopProbeMask) == -1 &&
+                MatchUpperRegion(profile, {56.0F, 205.0F, 152.0F, 231.0F, 256U, 512U}, false, kCoinRushTopProbeMask) == -1,
+            "UpperDrawProbe 4 (P_CoinTitleC_00) must protect CoinRushMiiListBGTop P_DotLB_00 and CoinRushABtnTop P_FukidashiL/C + T_Challenge from Region 12");
 
     // During Pause (UpperDrawProbe 0 = PauseTop_00 P_Bg_00 active, lowerHudPresent=false),
     // Coins, Timer, P-Meter, and bottom-right Total Coins must ALL match Suppress regions 10..13!
@@ -2556,6 +2574,128 @@ void TestDynamicAtlasCoinSubTileRules() {
         }
         Require(redCount == 32U && blueCount == 32U,
                 "Red and Blue coin strips must emit 32 sub-tile rules each across both Pa0 destinations");
+
+        // 8. Sub-tile binary cache roundtrip, fingerprint invariance across
+        //    preloaded vs disk tiers, corruption rejection, and split async
+        //    backing-file parity + cancellation.
+        {
+            const std::vector<uint8_t> sarcA =
+                MakeSyntheticSarc("BG_tex/coin_red.ctpk", redCtpk);
+            const std::vector<uint8_t> sarcB =
+                MakeSyntheticSarc("BG_tex/coin_blue.ctpk", blueCtpk);
+            MultiRomFs splitRomFs;
+            splitRomFs.Add("/Unit/J_Kihon.sarc", sarcA);
+            splitRomFs.Add("/Unit/J_Chika.sarc", sarcB);
+
+            const auto unitsNonePreloaded = LocateNsmb2UnitSarcs(splitRomFs.FullReader());
+            std::vector<StarboardCtr::TitleVirtualRomFsFile> preloadedOne;
+            {
+                StarboardCtr::TitleVirtualRomFsFile vf{};
+                vf.Path = "Unit/J_Kihon.sarc";
+                vf.VirtualSize = sarcA.size();
+                vf.StaticData = sarcA;
+                preloadedOne.push_back(std::move(vf));
+            }
+            const auto unitsOnePreloaded =
+                LocateNsmb2UnitSarcs(splitRomFs.FullReader(), preloadedOne);
+            Require(unitsNonePreloaded.size() == 2U && unitsOnePreloaded.size() == 2U,
+                    "LocateNsmb2UnitSarcs must return both Unit SARCs");
+            const uint64_t fpNone = ComputeNsmb2UnitCatalogFingerprint(unitsNonePreloaded, true);
+            const uint64_t fpOne = ComputeNsmb2UnitCatalogFingerprint(unitsOnePreloaded, true);
+            const uint64_t fpHostMode = ComputeNsmb2UnitCatalogFingerprint(unitsOnePreloaded, false);
+            Require(fpNone != 0ULL && fpNone == fpOne,
+                    "Unit catalog fingerprint must be invariant across RAM preload tiers");
+            Require(fpHostMode != fpOne,
+                    "Unit catalog fingerprint must distinguish legacyHashMode true vs false");
+
+            // Mutating a unit size must invalidate the catalog fingerprint.
+            auto mutatedUnits = unitsOnePreloaded;
+            mutatedUnits[1].Size += 16U;
+            Require(ComputeNsmb2UnitCatalogFingerprint(mutatedUnits, true) != fpOne,
+                    "Unit catalog fingerprint must change when any Unit SARC size changes");
+
+            // Binary cache serialize/deserialize + atomic disk file roundtrip.
+            std::vector<uint8_t> serialized;
+            Require(SerializeNsmb2SubTileCache(fpOne, variantRules, serialized),
+                    "SerializeNsmb2SubTileCache must succeed on valid rules");
+            std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement> roundtripped;
+            Require(DeserializeNsmb2SubTileCache(serialized, fpOne, roundtripped) &&
+                        roundtripped == variantRules,
+                    "DeserializeNsmb2SubTileCache must roundtrip all rules bit-identically");
+            Require(!DeserializeNsmb2SubTileCache(serialized, fpOne ^ 1ULL, roundtripped),
+                    "DeserializeNsmb2SubTileCache must reject fingerprint mismatch");
+            {
+                auto corrupted = serialized;
+                corrupted.back() ^= 0x01U;
+                Require(!DeserializeNsmb2SubTileCache(corrupted, fpOne, roundtripped),
+                        "DeserializeNsmb2SubTileCache must reject single-bit payload corruption");
+            }
+            {
+                auto truncated = serialized;
+                truncated.pop_back();
+                Require(!DeserializeNsmb2SubTileCache(truncated, fpOne, roundtripped),
+                        "DeserializeNsmb2SubTileCache must reject truncated cache buffer");
+            }
+
+            const std::filesystem::path tmpDir =
+                std::filesystem::temp_directory_path() / "nsmb2_subtile_cache_test";
+            std::error_code ec;
+            std::filesystem::remove_all(tmpDir, ec);
+            const std::filesystem::path cachePath = tmpDir / "subtiles.v1.bin";
+            Require(SaveNsmb2SubTileCacheFile(cachePath, fpOne, variantRules),
+                    "SaveNsmb2SubTileCacheFile must write atomically");
+            Require(!std::filesystem::exists(tmpDir / "subtiles.v1.bin.tmp", ec),
+                    "SaveNsmb2SubTileCacheFile must leave no lingering .tmp file");
+            std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement> loadedFromDisk;
+            Require(LoadNsmb2SubTileCacheFile(cachePath, fpOne, loadedFromDisk) &&
+                        loadedFromDisk == variantRules,
+                    "LoadNsmb2SubTileCacheFile must reload identical rules");
+            Require(!LoadNsmb2SubTileCacheFile(cachePath, fpOne ^ 0x55ULL, loadedFromDisk),
+                    "LoadNsmb2SubTileCacheFile must reject mismatched fingerprint");
+
+            // Split preloaded + backing RomFS file build parity and cancellation.
+            const std::filesystem::path fakeRomFsPath = tmpDir / "romfs.bin";
+            {
+                std::ofstream out(fakeRomFsPath, std::ios::out | std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(splitRomFs.Backing.data()),
+                          static_cast<std::streamsize>(splitRomFs.Backing.size()));
+            }
+            std::vector<Nsmb2LocatedUnitSarc> pendingDisk;
+            std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement> splitRules;
+            std::unordered_map<uint64_t, uint64_t> splitPackCache;
+            std::unordered_set<uint64_t> splitSeenKeys;
+            for (const auto& u : unitsOnePreloaded) {
+                if (!u.Preloaded.empty()) {
+                    AppendNsmb2UnitSarcSubTileRules(
+                        u.Path, u.Preloaded, dummyHash, nullptr,
+                        splitPackCache, splitSeenKeys, splitRules);
+                } else {
+                    pendingDisk.push_back(u);
+                }
+            }
+            Require(pendingDisk.size() == 1U && splitRules.size() == 32U,
+                    "Preloaded fast pass must emit rules for preloaded unit and queue 1 disk unit");
+            Require(CanReadNsmb2PendingUnitsFromRomFsFile(fakeRomFsPath, pendingDisk),
+                    "CanReadNsmb2PendingUnitsFromRomFsFile must accept matching backing RomFS");
+            Require(!CanReadNsmb2PendingUnitsFromRomFsFile(cachePath, pendingDisk),
+                    "CanReadNsmb2PendingUnitsFromRomFsFile must reject non-RomFS file");
+
+            std::atomic<bool> stopTrue{true};
+            Require(!AppendNsmb2PendingDiskUnitRulesFromFile(
+                        fakeRomFsPath, pendingDisk, dummyHash, nullptr,
+                        splitPackCache, splitSeenKeys, splitRules, &stopTrue) &&
+                        splitRules.size() == 32U,
+                    "AppendNsmb2PendingDiskUnitRulesFromFile must cancel immediately when stopFlag is set");
+
+            std::atomic<bool> stopFalse{false};
+            Require(AppendNsmb2PendingDiskUnitRulesFromFile(
+                        fakeRomFsPath, pendingDisk, dummyHash, nullptr,
+                        splitPackCache, splitSeenKeys, splitRules, &stopFalse) &&
+                        splitRules == variantRules,
+                    "Split preloaded + backing-file sub-tile build must match synchronous build identically");
+
+            std::filesystem::remove_all(tmpDir, ec);
+        }
     }
 }
 
@@ -3801,17 +3941,17 @@ void TestCoinRushLayoutPatcher() {
     auto packDarc = buildDarc({{"PackSelectTop_00.bclyt", packClyt}}, packOff);
     const auto packRes = RewriteNsmb2CoinRushArc(kNsmb2PackSelectTopArcPath, packDarc);
     Require(packRes.Rewritten && packRes.PatchedPanes == 1U &&
-                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x28U) - 3.5F) < 1e-4F &&
-                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x3CU) - 0.60F) < 1e-4F,
-            "PackSelectTop patcher must scale N_Scroll_00 to 0.60 at ty=+3.5");
+                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x28U) - 2.5F) < 1e-4F &&
+                std::fabs(getLeF32(packDarc, packOff[0] + packRel[0] + 0x3CU) - 0.63F) < 1e-4F,
+            "PackSelectTop patcher must scale N_Scroll_00 to 0.63 at ty=+2.5 (clears 16:9 off-screen pack edge)");
 
-    // 3. CoinRushMiiListTop.arc (3 .bclyt files; N_BtnIcon_00 patches TX ONLY!)
+    // 3. CoinRushMiiListTop.arc (3 .bclyt files; N_BtnIcon_00 patches TX/TY ONLY!)
     std::vector<size_t> miiRel, myRel, abtnRel, miiOff;
     auto miiClyt = makeClyt({
         {"N_Open_00", 0.0F, 0.0F, 1.0F, 1.0F},
         {"N_Hatena_01", 0.0F, 0.0F, 1.0F, 1.0F},
     }, miiRel);
-    auto myClyt = makeClyt({{"N_MyInfo_00", 0.0F, 0.0F, 1.0F, 1.0F}}, myRel);
+    auto myClyt = makeClyt({{"N_Info_00", 0.0F, 24.0F, 1.0F, 1.0F}}, myRel);
     auto abtnClyt = makeClyt({{"N_BtnIcon_00", 0.0F, -103.0F, 1.0F, 1.0F}}, abtnRel);
     auto miiDarc = buildDarc({
         {"CoinRushMiiListMiiInfoTop_00.bclyt", miiClyt},
@@ -3824,11 +3964,14 @@ void TestCoinRushLayoutPatcher() {
                 std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[0] + 0x3CU) - 0.55F) < 1e-4F &&
                 std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[1] + 0x24U) - (-99.0F)) < 1e-4F &&
                 std::fabs(getLeF32(miiDarc, miiOff[0] + miiRel[1] + 0x3CU) - 0.60F) < 1e-4F &&
-                std::fabs(getLeF32(miiDarc, miiOff[1] + myRel[0] + 0x28U) - (-10.0F)) < 1e-4F &&
-                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x24U) - (-38.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[1] + myRel[0] + 0x24U) - (-99.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[1] + myRel[0] + 0x28U) - 24.0F) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[1] + myRel[0] + 0x3CU) - 0.55F) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x24U) - (-18.0F)) < 1e-4F &&
+                std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x28U) - (-100.0F)) < 1e-4F &&
                 std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x3CU) - 1.0F) < 1e-4F &&
                 std::fabs(getLeF32(miiDarc, miiOff[2] + abtnRel[0] + 0x40U) - 1.0F) < 1e-4F,
-            "CoinRushMiiListTop patcher must patch all 4 panes and keep N_BtnIcon_00 SX/SY=1.0 for bclan safety");
+            "CoinRushMiiListTop patcher must patch all 4 panes, keep N_Info_00 TY=+24, and keep N_BtnIcon_00 SX/SY=1.0 for bclan safety");
 
     // 4. ShopTop.arc (ShopTop_00.bclyt) + ApplyNsmb2CoinRushLayoutOverrides on preloaded outFiles
     std::vector<size_t> shopRel, shopOff;

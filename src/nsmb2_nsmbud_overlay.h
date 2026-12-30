@@ -915,8 +915,16 @@ class Nsmb2NsmbudOverlay {
             }
 
             // Coin Rush & Pack Select & StreetPass Records & Shop & Results:
-            //   - Wipes/fades -> CutsceneClean (SuppressAutoModal = true -> kills
+            //   - Wipes -> CutsceneClean (SuppressAutoModal = true -> kills
             //     double-faded dark-rim box & Rule 2 -> Rule 5 empty yellow box!).
+            //     Do NOT gate on input.UpperFadeAlpha here: CoinRushBgTop_00
+            //     P_BasePattern_02 (406x240, 8x8 tt_WindowPatternB_8_00, alpha=128)
+            //     and CoinRushMiiListBGTop_00 P_Back_00 (400x240, 8x8 tt_BgPatternA_00,
+            //     alpha=255) are steady-state patterned backdrops whose 8x8 textures
+            //     publish UpperFadeAlpha=0.50..1.0 on every settled frame, while
+            //     WipeMgr (TopWipe*/BottomWipe*) authoritatively tracks every real
+            //     Coin Rush transition wipe/fade (and CtrWidescreenFilter still
+            //     blocks LowerMenuLifts on dark/untextured fullscreen covers).
             //   - CommonWindowA dialogs ("Please wait...", "~Coin Rush~",
             //     "Activate StreetPass?", Save prompts) -> CoursePauseHideHud
             //     (clean rounded yellow modal + steady dim scrim, zero jump to Rule 5).
@@ -929,8 +937,7 @@ class Nsmb2NsmbudOverlay {
             //     float real 3DS buttons beside the repositioned .bclyt cards!).
             if (IsCoinRushScene(snap.Scene)) {
                 if (snap.TopWipeActive || snap.BottomWipeActive ||
-                    snap.TopWipeClosed || snap.BottomWipeClosed ||
-                    input.UpperFadeAlpha >= 0.05F) {
+                    snap.TopWipeClosed || snap.BottomWipeClosed) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
                 if (IsPanelVisible(snap.CommonWindowState)) {

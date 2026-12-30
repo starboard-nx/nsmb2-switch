@@ -450,30 +450,53 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         timerProbe.MaxDrawHeight = 34.0F;
         p.AddUpperDrawProbe(timerProbe);
     }
-    // UpperDrawProbe 3: PackSelectTop_00 / ShopTop_00 bottom-left [L] button
-    // (P_LInfo_00 / P_LInfoBase_00: [-2..62, 208..240], 64x32, tex 64x32).
-    // Unique to PackSelect & Shop; excludes Region 6 (TotalCoin_00) so bottom-right
-    // [R] (P_RInfo_00 [338..402, 208..240]) stays crisp 1.0x matching [L]!
+    // UpperDrawProbe 3: PackSelectTop_00 / ShopTop_00 bottom title bar
+    // (P_TitleBaseL_00 + P_TitleBaseR_00 batched: [-24..424, 208..240], 448x32,
+    // tex 32x32). Always drawn BEFORE [L]/[R] on EVERY PackSelect page (1/3,
+    // 2/3, 3/3) and Shop (even on Page 1/3 where [L] is hidden!), excluding
+    // Region 6 (TotalCoin_00) so bottom-right [R] (P_RInfo_00 [338..402, 208..240])
+    // stays crisp 1.0x on every page!
     {
         CtrTitleProfile::UpperDrawProbe lrBarProbe{};
-        lrBarProbe.SrcLeft = -6.0F;
+        lrBarProbe.SrcLeft = -28.0F;
         lrBarProbe.SrcTop = 204.0F;
-        lrBarProbe.SrcRight = 66.0F;
+        lrBarProbe.SrcRight = 428.0F;
         lrBarProbe.SrcBottom = 244.0F;
-        lrBarProbe.MinDrawWidth = 56.0F;
-        lrBarProbe.MaxDrawWidth = 68.0F;
+        lrBarProbe.MinDrawWidth = 400.0F;
+        lrBarProbe.MaxDrawWidth = 460.0F;
         lrBarProbe.MinDrawHeight = 26.0F;
         lrBarProbe.MaxDrawHeight = 36.0F;
-        lrBarProbe.RequiredTextureWidth = 64U;
+        lrBarProbe.RequiredTextureWidth = 32U;
         lrBarProbe.RequiredTextureHeight = 32U;
         p.AddUpperDrawProbe(lrBarProbe);
+    }
+    // UpperDrawProbe 4: Coin Rush top-header bar P_CoinTitleC_00
+    // ([18..382, -6..42], 364x48, raw 4x96 tr_CoinTitleC_00.bclim -> PICA200
+    // tile/power-of-2 TEXUNIT0_DIM = 8x128). Unique across all 58 layouts to
+    // SurechigaiTop, PackSelectTop, CoinRushMiiListTop, and ShopTop; excludes
+    // in-course HUD suppressors (Regions 10..12 & 15) so CoinRushABtnTop_00
+    // (P_FukidashiL/C + T_Challenge) and CoinRushMiiListBGTop_00 (P_DotLB_00)
+    // are never eaten!
+    {
+        CtrTitleProfile::UpperDrawProbe coinRushTopProbe{};
+        coinRushTopProbe.SrcLeft = 10.0F;
+        coinRushTopProbe.SrcTop = -12.0F;
+        coinRushTopProbe.SrcRight = 390.0F;
+        coinRushTopProbe.SrcBottom = 48.0F;
+        coinRushTopProbe.MinDrawWidth = 340.0F;
+        coinRushTopProbe.MaxDrawWidth = 380.0F;
+        coinRushTopProbe.MinDrawHeight = 36.0F;
+        coinRushTopProbe.MaxDrawHeight = 56.0F;
+        coinRushTopProbe.RequiredTextureWidth = 8U;
+        coinRushTopProbe.RequiredTextureHeight = 128U;
+        p.AddUpperDrawProbe(coinRushTopProbe);
     }
     // Region 10: Suppress stranded Course Coins whenever LowerHudPresent == false
     // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,
     // and post-clear exit) so native giant top-left Coins never flash at Row 1
     // before Mario x005 + Star Coins + relocated Coins appear in lockstep!
-    // Exact Region 0 bounds + 32x32 texture + ExcludeUpperProbeMask(1<<1) keep
-    // World Map (Region 3) and rising flagpole scores (27.5..29u > 25u) untouched.
+    // Exact Region 0 bounds + 32x32 texture + ExcludeUpperProbeMask(1<<1 | 1<<4)
+    // keep World Map (Region 3), Coin Rush, and rising flagpole scores untouched.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 2.0F;
@@ -486,7 +509,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequiredTextureHeight = 32U;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireLowerHudPresent = false;
-        r.ExcludeUpperProbeMask = (1U << 1U);
+        r.ExcludeUpperProbeMask = (1U << 1U) | (1U << 4U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
@@ -494,8 +517,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Region 11: Suppress stranded Course Timer whenever LowerHudPresent == false
     // (PauseTop_00, level-entry iris-open 1-frame LowerHud warmup, pipe enter,
     // and post-clear exit) so native/0.76x Timer never flashes giant at top-right
-    // before relocating cleanly to 0.56x alongside Score! ExcludeUpperProbeMask(1<<1)
-    // keeps World Map top-right (Region 4) completely untouched.
+    // before relocating cleanly to 0.56x alongside Score! ExcludeUpperProbeMask
+    // (1<<1 | 1<<4) keeps World Map (Region 4) and Coin Rush untouched.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 320.0F;
@@ -508,7 +531,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequiredTextureHeight = 32U;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireLowerHudPresent = false;
-        r.ExcludeUpperProbeMask = (1U << 1U);
+        r.ExcludeUpperProbeMask = (1U << 1U) | (1U << 4U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
@@ -517,7 +540,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // level-start slide-in before LowerHudPresent latches (fixing the 1-2 frame
     // PlayScenePMeterTop_00 bottom-left P bar flash after Bowser/iris wipes!).
     // Placed AFTER Region 5 (World Map Star Coins) and Region 9 (Title Copyright),
-    // with ExcludeUpperProbeMask = (1 << 1) so World Map & Title stay untouched.
+    // with ExcludeUpperProbeMask = (1 << 1) | (1 << 4) so World Map, Title, and
+    // Coin Rush (CoinRushABtnTop_00 Challenge bubble & P_DotLB_00) stay untouched.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 2.0F;
@@ -528,7 +552,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawHeight = 42.0F;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireLowerHudPresent = false;
-        r.ExcludeUpperProbeMask = (1U << 1U);
+        r.ExcludeUpperProbeMask = (1U << 1U) | (1U << 4U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);
@@ -597,6 +621,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.RequiredTextureHeight = 8U;
         r.Action = Sm3dlNativeGame::UpperHudAction::Suppress;
         r.RequireLowerHudPresent = false;
+        r.ExcludeUpperProbeMask = (1U << 4U);
         r.SuppressDuringWideOverlay = false;
         r.HideWithHud = true;
         p.AddUpperHudRegion(r);

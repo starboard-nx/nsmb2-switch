@@ -26,11 +26,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 
 namespace StarboardTitle {
 
@@ -553,13 +556,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
         IsPanelVisible(snap.CommonWindowState) &&
         snap.CommonWindowLayoutType <= 2U && !snap.CommonWindowWaitSpinner;
     StarboardCtr::TitleOverlayInput mergedInput = input;
-    if (desiredCoop && !input.Blocked && !input.SettingsMenuOpen) {
+    if (desiredCoop && worldMapPauseActive && !input.Blocked && !input.SettingsMenuOpen) {
         const uint32_t curP2Btns = CoopPortToOverlayPauseButtons(ReadNsmb2Port1Input(nullptr));
         const uint32_t prevP2Btns = PrevP2WorldMapPauseButtons().exchange(
             curP2Btns, std::memory_order_acq_rel);
         const bool wasWorldMapPause = WasWorldMapPauseOverlayActive().exchange(
-            worldMapPauseActive, std::memory_order_acq_rel);
-        if (worldMapPauseActive && wasWorldMapPause) {
+            true, std::memory_order_acq_rel);
+        if (wasWorldMapPause) {
             const uint32_t p2Pressed = curP2Btns & ~prevP2Btns;
             mergedInput.Pressed |= p2Pressed;
             if (mergedInput.GuestPadValid) {
@@ -568,7 +571,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
         }
     } else {
         PrevP2WorldMapPauseButtons().store(0U, std::memory_order_release);
-        WasWorldMapPauseOverlayActive().store(worldMapPauseActive, std::memory_order_release);
+        WasWorldMapPauseOverlayActive().store(false, std::memory_order_release);
     }
 
     auto res = NsmbudOverlay().HandleInput(mergedInput, snap);
@@ -648,7 +651,43 @@ StarboardCtr::TitleOverlayLowerPicture Nsmb2OverlayLowerPicture() noexcept {
     return NsmbudOverlay().LowerPictureMode();
 }
 
+#if defined(__SWITCH__)
+struct Nsmb2SubTileBackgroundWorker {
+    std::mutex Mutex;
+    std::thread Thread;
+    std::atomic<bool> StopRequested{false};
+
+    ~Nsmb2SubTileBackgroundWorker() noexcept {
+        StopAndJoin();
+    }
+
+    void StopAndJoin() noexcept {
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> lock(Mutex);
+            StopRequested.store(true, std::memory_order_release);
+            toJoin = std::move(Thread);
+        }
+        if (toJoin.joinable()) {
+            toJoin.join();
+        }
+    }
+};
+
+Nsmb2SubTileBackgroundWorker& SubTileBackgroundWorker() noexcept {
+    static Nsmb2SubTileBackgroundWorker worker;
+    return worker;
+}
+#endif
+
+void StopNsmb2SubTileBackgroundWorker() noexcept {
+#if defined(__SWITCH__)
+    SubTileBackgroundWorker().StopAndJoin();
+#endif
+}
+
 void Nsmb2OverlayShutdown() noexcept {
+    StopNsmb2SubTileBackgroundWorker();
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
@@ -1195,8 +1234,10 @@ void Nsmb2SeedExtraFragmentStatesOnSwitch() noexcept {
 uint64_t ComputeNsmb2SwitchCtpkLegacyHash(uint16_t width, uint16_t height,
                                           uint8_t format,
                                           std::span<const uint8_t> rawBlocks,
-                                          void*) noexcept {
-    std::vector<uint8_t> rgba;
+                                          void* ctx) noexcept {
+    std::vector<uint8_t> localRgba;
+    std::vector<uint8_t>& rgba =
+        (ctx != nullptr) ? *static_cast<std::vector<uint8_t>*>(ctx) : localRgba;
     if (!Sm3dl::Renderer::DecodePicaTextureRgba8(format, width, height, rawBlocks, rgba, nullptr)) {
         return 0ULL;
     }
@@ -1213,25 +1254,143 @@ uint64_t ComputeNsmb2SwitchCtpkLegacyHash(uint16_t width, uint16_t height,
 void BuildNsmb2VirtualRomFsAndSubTileRules(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
+    const auto t0 = std::chrono::steady_clock::now();
     const auto preloadStats = BuildNsmb2BootVirtualRomFsFiles(
         reader, outFiles, QueryNsmb2SyncBootPreloadBudgetBytes());
+    const auto t1 = std::chrono::steady_clock::now();
     const uint32_t doorIconsApplied = ApplyNsmb2DoorStickIconOverrides(reader, outFiles);
     const uint32_t fileSelectPanesPatched = ApplyNsmb2FileSelectLayoutOverrides(reader, outFiles);
     const uint32_t coinRushPanesPatched = ApplyNsmb2CoinRushLayoutOverrides(reader, outFiles);
+    const auto t2 = std::chrono::steady_clock::now();
+    const char* subTileMode = "host";
+    size_t syncRuleCount = 0U;
+    uint64_t unitFp = 0ULL;
 #if defined(__SWITCH__)
-    const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
-        reader, &ComputeNsmb2SwitchCtpkLegacyHash, nullptr, outFiles);
-    if (!rules.empty()) {
+    StopNsmb2SubTileBackgroundWorker();
+    const auto units = LocateNsmb2UnitSarcs(reader, outFiles);
+    unitFp = ComputeNsmb2UnitCatalogFingerprint(units, /*legacyHashMode=*/true);
+    const std::filesystem::path cachePath("sdmc:/switch/nsmb2/shadercache/subtiles.v1.bin");
+    const std::filesystem::path baseRomFsPath("sdmc:/switch/nsmb2/game/romfs.bin");
+
+    std::vector<Fast::Deko3d::DynamicAtlasSubTileReplacement> rules;
+    if (LoadNsmb2SubTileCacheFile(cachePath, unitFp, rules)) {
         Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+        syncRuleCount = rules.size();
+        subTileMode = "cache_hit";
+    } else {
+        std::unordered_map<uint64_t, uint64_t> packHashCache;
+        std::unordered_set<uint64_t> seenRuleKeys;
+        std::vector<uint8_t> rgbaScratch;
+        rgbaScratch.reserve(512U * 512U * 4U);
+        std::vector<Nsmb2LocatedUnitSarc> pendingDiskUnits;
+        pendingDiskUnits.reserve(units.size());
+
+        // Fast synchronous pass over Unit/*.sarc already in RAM from sync
+        // preload (J_* Pa0 core + M_Nohara Pa1 -> Title & W1 4x HD from Frame 0
+        // with zero extra microSD reads).
+        for (const auto& u : units) {
+            if (!u.Preloaded.empty()) {
+                AppendNsmb2UnitSarcSubTileRules(
+                    u.Path, u.Preloaded, &ComputeNsmb2SwitchCtpkLegacyHash, &rgbaScratch,
+                    packHashCache, seenRuleKeys, rules);
+            } else {
+                Nsmb2LocatedUnitSarc diskUnit = u;
+                diskUnit.Preloaded = {};
+                pendingDiskUnits.push_back(std::move(diskUnit));
+            }
+        }
+        if (!rules.empty()) {
+            Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+        }
+        syncRuleCount = rules.size();
+
+        if (pendingDiskUnits.empty()) {
+            if (rules.empty()) {
+                rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
+                if (!rules.empty()) {
+                    Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+                    syncRuleCount = rules.size();
+                }
+            }
+            if (!rules.empty()) {
+                (void)SaveNsmb2SubTileCacheFile(cachePath, unitFp, rules);
+            }
+            subTileMode = "sync_preloaded";
+        } else if (CanReadNsmb2PendingUnitsFromRomFsFile(baseRomFsPath, pendingDiskUnits)) {
+            subTileMode = "async_bg";
+            auto& worker = SubTileBackgroundWorker();
+            std::lock_guard<std::mutex> lock(worker.Mutex);
+            worker.StopRequested.store(false, std::memory_order_release);
+            worker.Thread = std::thread(
+                [baseRomFsPath, cachePath, unitFp,
+                 pendingDiskUnits = std::move(pendingDiskUnits),
+                 rules = std::move(rules),
+                 packHashCache = std::move(packHashCache),
+                 seenRuleKeys = std::move(seenRuleKeys)]() mutable noexcept {
+                    try {
+                        const Handle self = threadGetCurHandle();
+                        (void)svcSetThreadCoreMask(self, -1, 0x7U);
+                        (void)svcSetThreadPriority(self, 0x39);
+                        const auto bgStart = std::chrono::steady_clock::now();
+                        std::vector<uint8_t> bgRgbaScratch;
+                        bgRgbaScratch.reserve(512U * 512U * 4U);
+                        auto& w = SubTileBackgroundWorker();
+                        const bool ok = AppendNsmb2PendingDiskUnitRulesFromFile(
+                            baseRomFsPath, pendingDiskUnits,
+                            &ComputeNsmb2SwitchCtpkLegacyHash, &bgRgbaScratch,
+                            packHashCache, seenRuleKeys, rules, &w.StopRequested);
+                        if (ok && !w.StopRequested.load(std::memory_order_acquire) && !rules.empty()) {
+                            Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+                            const bool saved = SaveNsmb2SubTileCacheFile(cachePath, unitFp, rules);
+                            const double bgMs =
+                                std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - bgStart)
+                                    .count();
+                            std::fprintf(
+                                stderr,
+                                "NSMB2_DYNAMIC_ATLAS_SUBTILES_ASYNC rules=%zu ms=%.1f saved=%d\n",
+                                rules.size(), bgMs, saved ? 1 : 0);
+                        }
+                    } catch (...) {
+                    }
+                });
+        } else {
+            // Non-standard ROM layout/path fallback: compute synchronously via reader.
+            std::vector<uint8_t> readBuf;
+            for (const auto& u : pendingDiskUnits) {
+                readBuf.resize(static_cast<size_t>(u.Size));
+                if (!reader.ReadRange(reader.Context, u.Offset, readBuf)) {
+                    continue;
+                }
+                AppendNsmb2UnitSarcSubTileRules(
+                    u.Path, readBuf, &ComputeNsmb2SwitchCtpkLegacyHash, &rgbaScratch,
+                    packHashCache, seenRuleKeys, rules);
+            }
+            if (rules.empty()) {
+                rules = BuildNsmb2CoinSubTileRulesFromRomFs(reader);
+            }
+            if (!rules.empty()) {
+                Fast::Deko3d::SetDynamicAtlasSubTileReplacements(rules);
+                (void)SaveNsmb2SubTileCacheFile(cachePath, unitFp, rules);
+            }
+            syncRuleCount = rules.size();
+            subTileMode = "sync_fallback";
+        }
     }
 #else
     const auto rules = BuildNsmb2StageAtlasSubTileRulesFromRomFs(
         reader, nullptr, nullptr, outFiles);
+    syncRuleCount = rules.size();
 #endif
+    const auto t3 = std::chrono::steady_clock::now();
+    const double preloadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double patchesMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    const double subtilesMs = std::chrono::duration<double, std::milli>(t3 - t2).count();
     std::fprintf(
         stderr,
         "NSMB2_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) sync_budget=%llu (%.0f MiB) "
-        "skipped_budget=%zu failed=%zu door_icons=%u fs_lives=%u cr_panes=%u\n",
+        "skipped_budget=%zu failed=%zu door_icons=%u fs_lives=%u cr_panes=%u "
+        "preload_ms=%.1f patches_ms=%.1f\n",
         preloadStats.FilesLoaded,
         static_cast<unsigned long long>(preloadStats.BytesLoaded),
         static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
@@ -1241,8 +1400,13 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
         preloadStats.FilesFailedRead,
         doorIconsApplied,
         fileSelectPanesPatched,
-        coinRushPanesPatched);
-    std::fprintf(stderr, "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu\n", rules.size());
+        coinRushPanesPatched,
+        preloadMs,
+        patchesMs);
+    std::fprintf(
+        stderr,
+        "NSMB2_DYNAMIC_ATLAS_SUBTILES rules=%zu mode=%s subtiles_ms=%.1f fp=0x%016llx\n",
+        syncRuleCount, subTileMode, subtilesMs, static_cast<unsigned long long>(unitFp));
 }
 
 void PlanNsmb2BootRomFsWarm(
