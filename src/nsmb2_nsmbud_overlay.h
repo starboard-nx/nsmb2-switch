@@ -787,7 +787,7 @@ class Nsmb2NsmbudOverlay {
         lift.SrcTop = 166.0F;
         lift.SrcRight = is2PCourse ? 228.0F : 172.0F;
         lift.SrcBottom = 200.0F;
-        lift.MinDrawWidth = 108.0F;
+        lift.MinDrawWidth = is2PCourse ? 108.0F : 116.0F;
         lift.MinDrawHeight = 14.0F;
         lift.MaxDrawWidth = 140.0F;
         lift.MaxDrawHeight = 32.0F;

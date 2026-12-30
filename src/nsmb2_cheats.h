@@ -741,6 +741,13 @@ class Nsmb2Cheats {
         return mHideTimerEnabled.load(std::memory_order_acquire);
     }
 
+    // True only when Hide level timer is enabled AND the guest PlaySceneTop1P
+    // address resolved so Score never shifts onto a still-visible timer on an
+    // unsupported ROM.
+    [[nodiscard]] bool ShouldShiftScoreForHiddenTimer() const noexcept {
+        return HideTimerEnabled() && mTimerHideAddrReady.load(std::memory_order_acquire);
+    }
+
     void SetSelectPowerup(uint8_t optionIndex) noexcept {
         const uint8_t clamped =
             (optionIndex <= kNsmb2MaxPowerupCheatOption) ? optionIndex : uint8_t{0U};
@@ -751,6 +758,12 @@ class Nsmb2Cheats {
                 mStopStarmanRequested.store(true, std::memory_order_release);
             } else if (prev == static_cast<uint8_t>(Nsmb2PowerupCheat::GoldBlock)) {
                 mRemoveGoldBlockRequested.store(true, std::memory_order_release);
+            }
+            // Stepping left in Settings goes Mega(6)->5->4->3->2->1->Off(0) while paused,
+            // so request Mega cleanup whenever landing on Off (only acts on players in
+            // mMegaAppliedMask who currently have curPowerup == 5).
+            if (clamped == static_cast<uint8_t>(Nsmb2PowerupCheat::Off)) {
+                mStopMegaRequested.store(true, std::memory_order_release);
             }
         }
     }
@@ -773,10 +786,14 @@ class Nsmb2Cheats {
                mTimerRestorePending.load(std::memory_order_acquire) ||
                mStopStarmanRequested.load(std::memory_order_acquire) ||
                mRemoveGoldBlockRequested.load(std::memory_order_acquire) ||
+               mStopMegaRequested.load(std::memory_order_acquire) ||
+               mPostRestoreProbePending.load(std::memory_order_acquire) ||
                mPendingStopStarmanMask != 0U ||
                mPendingRemoveGoldBlockMask != 0U ||
+               mPendingStopMegaMask != 0U ||
                mMegaFallbackCount != 0U ||
-               mStats.FallbackHookPatched;
+               mStats.FallbackHookPatched ||
+               mStats.MegaFallbackHooksPatched;
     }
 
     void ResetIdleState() noexcept {
@@ -788,12 +805,24 @@ class Nsmb2Cheats {
         mStats.PatternScanFallback = false;
         mStats.FallbackHookPatched = false;
         mStats.MegaFallbackHooksPatched = false;
+        mTimerHideAddrReady.store(false, std::memory_order_release);
+        mPostRestoreProbePending.store(false, std::memory_order_release);
+        mWeHidTimerPane = false;
         ClearMegaFallbackModelMgrs();
     }
 
     void NoteStateRestored() noexcept {
-        ResetIdleState();
+        // Keep mAddrs/mResolvedRegion (loaded code.bin addresses never change across
+        // savestate loads) and schedule a one-shot probe of restored guest vtable
+        // slots so savestates taken during Mega Mushroom or fallback hooks stay safe
+        // even if all cheats are currently Off.
+        ClearTransientCourseState();
+        ClearMegaFallbackModelMgrs();
+        mWeHidTimerPane = HideTimerEnabled();
         mLastSeenWorldMapGen = 0U;
+        mStats.FallbackHookPatched = false;
+        mStats.MegaFallbackHooksPatched = false;
+        mPostRestoreProbePending.store(true, std::memory_order_release);
     }
 
     // Allows host unit tests to inject a verified or mock CheatAddresses table directly.
@@ -801,6 +830,8 @@ class Nsmb2Cheats {
         mAddrs = addrs;
         mStats.AddrsResolved = addrs.Valid;
         mStats.PatternScanFallback = addrs.FromPatternScan;
+        mTimerHideAddrReady.store(
+            addrs.Valid && addrs.PlaySceneTop1PInstance != 0U, std::memory_order_release);
         mPatternScanAttempted = true;
     }
 
@@ -813,7 +844,11 @@ class Nsmb2Cheats {
         }
         EnsureAddressesResolved(mem, build);
         if (!mAddrs.Valid) {
+            mPostRestoreProbePending.store(false, std::memory_order_release);
             return;
+        }
+        if (mPostRestoreProbePending.exchange(false, std::memory_order_acq_rel)) {
+            ProbeRestoredGuestHooks(mem);
         }
 
         // Pull any host-thread option-change cleanup flags onto the game thread.
@@ -824,6 +859,10 @@ class Nsmb2Cheats {
         if (mRemoveGoldBlockRequested.exchange(false, std::memory_order_acq_rel)) {
             mPendingRemoveGoldBlockMask |= mGoldBlockAppliedMask;
             mGoldBlockAppliedMask = 0U;
+        }
+        if (mStopMegaRequested.exchange(false, std::memory_order_acq_rel)) {
+            mPendingStopMegaMask |= mMegaAppliedMask;
+            mMegaAppliedMask = 0U;
         }
         if (mTimerResetRequested.exchange(false, std::memory_order_acq_rel)) {
             ResetTimerLatch();
@@ -868,18 +907,22 @@ class Nsmb2Cheats {
             ResetTimerLatch();
             mStarmanAppliedMask = 0U;
             mGoldBlockAppliedMask = 0U;
+            mMegaAppliedMask = 0U;
             mPendingStopStarmanMask = 0U;
             mPendingRemoveGoldBlockMask = 0U;
+            mPendingStopMegaMask = 0U;
+            mWeHidTimerPane = false;
             ClearMegaFallbackModelMgrs();
             mTimerRestorePending.store(false, std::memory_order_release);
+            SyncMegaModelFallbackHooks(mem, false);
             if (curScene == Nsmb2SceneId::CourseSelect) {
                 SyncWorldMapSafePowerup(mem, netCoopActive);
             }
         } else {
             UpdatePauseTimer(mem);
             UpdateHideTimer(mem, isToadHouse);
-            SyncMegaModelFallbackHooks(mem);
             ReconcileMegaFallbackPlayers(mem);
+            SyncMegaModelFallbackHooks(mem, true);
         }
 
         SyncFallbackHook(mem, coopWipePatched);
@@ -913,11 +956,16 @@ class Nsmb2Cheats {
             mPendingRemoveGoldBlockMask |= mGoldBlockAppliedMask;
             mGoldBlockAppliedMask = 0U;
         }
+        if (mStopMegaRequested.exchange(false, std::memory_order_acq_rel)) {
+            mPendingStopMegaMask |= mMegaAppliedMask;
+            mMegaAppliedMask = 0U;
+        }
 
         const uint8_t desiredOpt = SelectPowerup();
         if (desiredOpt == 0U &&
             mPendingStopStarmanMask == 0U &&
-            mPendingRemoveGoldBlockMask == 0U) {
+            mPendingRemoveGoldBlockMask == 0U &&
+            mPendingStopMegaMask == 0U) {
             return resumePc;
         }
         if (isPaused) {
@@ -1049,14 +1097,6 @@ class Nsmb2Cheats {
                 }
             }
 
-            if (desired == Nsmb2PowerupCheat::Off) {
-                continue;
-            }
-
-            const bool isSuitOption =
-                desiredOpt >= static_cast<uint8_t>(Nsmb2PowerupCheat::Small) &&
-                desiredOpt <= static_cast<uint8_t>(Nsmb2PowerupCheat::InvincibilityLeaf);
-
             // Helper: cleanly exit Mega Mario / Mega Luigi (stop Mega BGM, stop Mega
             // blink on ModelMgr, zero mMegaTimer, and request transition to targetSuit).
             const auto queueLeaveMega = [&](uint8_t targetSuit) noexcept {
@@ -1094,13 +1134,38 @@ class Nsmb2Cheats {
                 }
             };
 
+            // 3. Clean up prior cheat-granted Mega Mushroom when switched to Off.
+            if ((mPendingStopMegaMask & playerBit) != 0U) {
+                mPendingStopMegaMask = static_cast<uint8_t>(mPendingStopMegaMask & ~playerBit);
+                if (desired == Nsmb2PowerupCheat::Off && curPowerup == 5U) {
+                    queueLeaveMega(1U);
+                    continue;
+                }
+            }
+
+            if (desired == Nsmb2PowerupCheat::Off) {
+                continue;
+            }
+
+            const bool isSuitOption =
+                desiredOpt >= static_cast<uint8_t>(Nsmb2PowerupCheat::Small) &&
+                desiredOpt <= static_cast<uint8_t>(Nsmb2PowerupCheat::InvincibilityLeaf);
+
             if (isSuitOption) {
                 const uint8_t targetSuit = static_cast<uint8_t>(desiredOpt - 1U); // 0..7
                 if (targetSuit == 5U) {
-                    SyncMegaModelFallbackHooks(mem);
+                    SyncMegaModelFallbackHooks(mem, true);
                 }
                 if (curPowerup == 5U && targetSuit != 5U) {
-                    queueLeaveMega(targetSuit);
+                    // NSMB2's Mega Shrink state (transition 11, EUR 0x00274A30) always
+                    // ends by hardcoding mModelMgr->setPowerup(1) (Super). For Fire (2),
+                    // Super Leaf (4), Gold Flower (6), and Invincibility Leaf (7), shrink
+                    // cleanly to Super (1) first so TryRunPowerupHook immediately applies
+                    // targetSuit with the exact matching 3D model & material on the next
+                    // playable frame! Small (0) and Mini (3) use transition 0 directly.
+                    const uint8_t leaveTarget =
+                        (targetSuit == 0U || targetSuit == 3U) ? targetSuit : uint8_t{1U};
+                    queueLeaveMega(leaveTarget);
                 } else if (targetSuit == 5U && hasGoldBlock) {
                     // Mega Mushroom and Gold Block are mutually exclusive
                     // (canEquipGoldBlock forbids Mega); remove Gold Block first,
@@ -1111,8 +1176,12 @@ class Nsmb2Cheats {
                 } else if (curPowerup != targetSuit) {
                     if (mAddrs.RequestPowerupChangePc != 0U) {
                         EnqueueCall(mAddrs.RequestPowerupChangePc, playerPtr, targetSuit, 0U, 2U);
+                        if (targetSuit == 5U) {
+                            mMegaAppliedMask |= playerBit;
+                        }
                     }
                 } else if (targetSuit == 5U) {
+                    mMegaAppliedMask |= playerBit;
                     // Keep Mega Mushroom timer safely above the 200-frame blink warning
                     // while Mega Mushroom remains selected (stops automatically at Goal Pole).
                     uint32_t megaRaw = 0U;
@@ -1161,8 +1230,11 @@ class Nsmb2Cheats {
                     queueLeaveMega(1U);
                 } else if (!hasGoldBlock) {
                     if (mAddrs.EquipGoldBlockPc != 0U) {
-                        const uint32_t silent = (idx != 0U) ? 1U : 0U;
-                        EnqueueCall(mAddrs.EquipGoldBlockPc, playerPtr, silent, 0U, 3U);
+                        // r1 is isAreaCarryOver (NOT silent): passing 1 skips
+                        // initializing mGoldBlockCoins=100, ORs 0x10 into the
+                        // spawned Gold Block actor settings, and skips the
+                        // equip state! Always pass (0, 0) for both P1 and P2.
+                        EnqueueCall(mAddrs.EquipGoldBlockPc, playerPtr, 0U, 0U, 3U);
                         mGoldBlockAppliedMask |= playerBit;
                     }
                 } else {
@@ -1192,9 +1264,13 @@ class Nsmb2Cheats {
 
     template <typename GuestState, typename Memory>
     bool ExecuteHook(uint32_t pc, GuestState& state, Memory& mem,
-                     uint32_t* nextPc, bool isPaused = false) noexcept {
+                     uint32_t* nextPc, bool isPaused = false,
+                     const Nsmb2BuildInfo* build = nullptr) noexcept {
         if (!HandlesPc(pc) || state.r == nullptr) {
             return false;
+        }
+        if (!mAddrs.Valid) {
+            EnsureAddressesResolved(mem, build);
         }
         uint32_t target = 0U;
         if (pc == nsmb2_cheats::kCheatPowerupStepPc) {
@@ -1308,11 +1384,14 @@ class Nsmb2Cheats {
         mQueueIndex = 0U;
         mStarmanAppliedMask = 0U;
         mGoldBlockAppliedMask = 0U;
+        mMegaAppliedMask = 0U;
         mPendingStopStarmanMask = 0U;
         mPendingRemoveGoldBlockMask = 0U;
+        mPendingStopMegaMask = 0U;
         mTimerRestorePending.store(false, std::memory_order_release);
         mStopStarmanRequested.store(false, std::memory_order_release);
         mRemoveGoldBlockRequested.store(false, std::memory_order_release);
+        mStopMegaRequested.store(false, std::memory_order_release);
         mTimerResetRequested.store(false, std::memory_order_release);
     }
 
@@ -1328,6 +1407,9 @@ class Nsmb2Cheats {
                 mResolvedRegion = build->Region;
                 mStats.AddrsResolved = true;
                 mStats.PatternScanFallback = false;
+                mTimerHideAddrReady.store(
+                    mAddrs.Valid && mAddrs.PlaySceneTop1PInstance != 0U,
+                    std::memory_order_release);
                 return;
             }
         }
@@ -1343,6 +1425,9 @@ class Nsmb2Cheats {
         mAddrs = nsmb2_cheats::TryResolveCheatAddressesByPatternScan(mem);
         mStats.AddrsResolved = mAddrs.Valid;
         mStats.PatternScanFallback = mAddrs.Valid;
+        mTimerHideAddrReady.store(
+            mAddrs.Valid && mAddrs.PlaySceneTop1PInstance != 0U,
+            std::memory_order_release);
     }
 
     template <typename Memory>
@@ -1426,9 +1511,13 @@ class Nsmb2Cheats {
             return false;
         }
         if (showTimer) {
+            if (!mWeHidTimerPane) {
+                return false;
+            }
             uint32_t mode = 0U;
             if (isToadHouse ||
                 (mem.Read32(topHudPtr + Off::kPlaySceneTopMode, &mode) && mode == 2U)) {
+                mWeHidTimerPane = false;
                 return false;
             }
         }
@@ -1438,6 +1527,9 @@ class Nsmb2Cheats {
         }
         const bool isVisible = (flags & Off::kLytPaneVisibleBit) != 0U;
         if (showTimer == isVisible) {
+            if (showTimer) {
+                mWeHidTimerPane = false;
+            }
             return false;
         }
         const uint8_t nextFlags = showTimer
@@ -1447,8 +1539,10 @@ class Nsmb2Cheats {
             return false;
         }
         if (showTimer) {
+            mWeHidTimerPane = false;
             ++mStats.TimerRestoreWrites;
         } else {
+            mWeHidTimerPane = true;
             ++mStats.TimerHideWrites;
         }
         return true;
@@ -1476,9 +1570,11 @@ class Nsmb2Cheats {
         mLastSeenWorldMapGen = gen;
 
         const auto desired = static_cast<Nsmb2PowerupCheat>(SelectPowerup());
-        // Only write World-Map-safe suits (Small=0, Super=1, Fire=2, Mini=3,
-        // SuperLeaf=4, InvincibilityLeaf=7) to GameInfo; Mega/GoldFlower/SuperStar/
-        // GoldBlock are strictly course-only so World Map Mario never misses a model.
+        // Only write World-Map-safe vanilla suits (Small=0, Super=1, Fire=2, Mini=3,
+        // SuperLeaf=4) to GameInfo; InvincibilityLeaf (7) maps to SuperLeaf (4) on
+        // the map so World Map saves never persist a non-vanilla suit 7 (the Course
+        // hook immediately grants InvincibilityLeaf on entry). Mega/GoldFlower/
+        // SuperStar/GoldBlock are strictly course-only.
         uint8_t mapSuit = 0xFFU;
         switch (desired) {
         case Nsmb2PowerupCheat::Small:             mapSuit = 0U; break;
@@ -1486,7 +1582,7 @@ class Nsmb2Cheats {
         case Nsmb2PowerupCheat::FireFlower:        mapSuit = 2U; break;
         case Nsmb2PowerupCheat::MiniMushroom:      mapSuit = 3U; break;
         case Nsmb2PowerupCheat::SuperLeaf:         mapSuit = 4U; break;
-        case Nsmb2PowerupCheat::InvincibilityLeaf: mapSuit = 7U; break;
+        case Nsmb2PowerupCheat::InvincibilityLeaf: mapSuit = 4U; break;
         default:                                   return;
         }
 
@@ -1513,7 +1609,8 @@ class Nsmb2Cheats {
             mAddrs.FallbackWipeCalcSlot0 != 0U &&
             (SelectPowerup() != 0U ||
              mPendingStopStarmanMask != 0U ||
-             mPendingRemoveGoldBlockMask != 0U);
+             mPendingRemoveGoldBlockMask != 0U ||
+             mPendingStopMegaMask != 0U);
 
         if (wantFallback) {
             if (!mStats.FallbackHookPatched) {
@@ -1598,22 +1695,10 @@ class Nsmb2Cheats {
         return false;
     }
 
-    template <typename Memory>
-    void SyncMegaModelFallbackHooks(Memory& mem) noexcept {
-        const bool wantPatched =
-            mAddrs.ModelVtableAddr != 0U &&
-            mAddrs.ModelSetPowerupOrigPc != 0U &&
-            mAddrs.ModelStartMegaBlinkOrigPc != 0U &&
-            mAddrs.ModelStopMegaBlinkOrigPc != 0U &&
-            mAddrs.ModelGetWorldScaleOrigPc != 0U &&
-            (SelectPowerup() == static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom) ||
-             mMegaFallbackCount != 0U ||
-             mStats.MegaFallbackHooksPatched);
-        if (!wantPatched || mStats.MegaFallbackHooksPatched) {
-            return;
-        }
+    [[nodiscard]] std::array<starboard::coop::SlotPatchSpec, 4U>
+    MegaModelFallbackSpecs() const noexcept {
         using Off = nsmb2_cheats::Offsets;
-        const std::array<starboard::coop::SlotPatchSpec, 4U> specs{{
+        return {{
             {mAddrs.ModelVtableAddr + Off::kModelVtableSetPowerupOff,
              mAddrs.ModelSetPowerupOrigPc, nsmb2_cheats::kCheatModelSetPowerupHookPc},
             {mAddrs.ModelVtableAddr + Off::kModelVtableStartMegaBlinkOff,
@@ -1623,14 +1708,102 @@ class Nsmb2Cheats {
             {mAddrs.ModelVtableAddr + Off::kModelVtableGetWorldScaleOff,
              mAddrs.ModelGetWorldScaleOrigPc, nsmb2_cheats::kCheatModelGetWorldScaleHookPc},
         }};
-        bool allOk = true;
-        for (const auto& spec : specs) {
-            const auto st = starboard::coop::ApplySlotPatch(mem, spec);
-            if (st != starboard::coop::SlotState::Patched) {
-                allOk = false;
+    }
+
+    template <typename Memory>
+    void ProbeRestoredGuestHooks(const Memory& mem) noexcept {
+        if (mAddrs.FallbackWipeCalcSlot0 != 0U) {
+            uint32_t w0 = 0U;
+            if (mem.Read32(mAddrs.FallbackWipeCalcSlot0, &w0) &&
+                w0 == nsmb2_cheats::kCheatFallbackTickPreHookPc) {
+                mStats.FallbackHookPatched = true;
             }
         }
-        mStats.MegaFallbackHooksPatched = allOk;
+        if (mAddrs.ModelVtableAddr != 0U) {
+            for (const auto& spec : MegaModelFallbackSpecs()) {
+                uint32_t val = 0U;
+                if (mem.Read32(spec.Slot, &val) && val == spec.Synthetic) {
+                    mStats.MegaFallbackHooksPatched = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    template <typename Memory>
+    [[nodiscard]] bool AnyCoursePlayerMegaOrPending(const Memory& mem) const noexcept {
+        if (mAddrs.PlayerMgrInstance == 0U) {
+            return false;
+        }
+        using Off = nsmb2_cheats::Offsets;
+        uint32_t playerMgrPtr = 0U;
+        if (!mem.Read32(mAddrs.PlayerMgrInstance, &playerMgrPtr) ||
+            !nsmb2_cheats::detail::IsValidGuestPtr(playerMgrPtr)) {
+            return false;
+        }
+        for (uint32_t idx = 0U; idx < 2U; ++idx) {
+            uint32_t playerPtr = 0U;
+            if (!mem.Read32(playerMgrPtr + Off::kPlayerMgrPlayers + idx * 4U, &playerPtr) ||
+                !nsmb2_cheats::detail::IsValidGuestPtr(playerPtr)) {
+                continue;
+            }
+            uint8_t curPowerup = 0U;
+            uint8_t nextPowerup = 0U;
+            if ((mem.Read8(playerPtr + Off::kPlayerPowerup, &curPowerup) && curPowerup == 5U) ||
+                (mem.Read8(playerPtr + Off::kPlayerNextPowerup, &nextPowerup) && nextPowerup == 5U)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename Memory>
+    void SyncMegaModelFallbackHooks(Memory& mem, bool inCourse) noexcept {
+        const bool canPatch =
+            mAddrs.ModelVtableAddr != 0U &&
+            mAddrs.ModelSetPowerupOrigPc != 0U &&
+            mAddrs.ModelStartMegaBlinkOrigPc != 0U &&
+            mAddrs.ModelStopMegaBlinkOrigPc != 0U &&
+            mAddrs.ModelGetWorldScaleOrigPc != 0U;
+        if (!canPatch) {
+            return;
+        }
+        const bool megaSelected =
+            SelectPowerup() == static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom);
+        const bool wantPatched =
+            inCourse && (megaSelected || mMegaFallbackCount != 0U ||
+                         AnyCoursePlayerMegaOrPending(mem));
+        const auto specs = MegaModelFallbackSpecs();
+        if (wantPatched) {
+            if (mStats.MegaFallbackHooksPatched) {
+                return;
+            }
+            bool allOk = true;
+            for (const auto& spec : specs) {
+                if (starboard::coop::ApplySlotPatch(mem, spec) != starboard::coop::SlotState::Patched) {
+                    allOk = false;
+                }
+            }
+            if (!allOk) {
+                bool anyStillPatched = false;
+                for (const auto& spec : specs) {
+                    if (starboard::coop::RevertSlotPatch(mem, spec) == starboard::coop::SlotState::Patched) {
+                        anyStillPatched = true;
+                    }
+                }
+                mStats.MegaFallbackHooksPatched = anyStillPatched;
+                return;
+            }
+            mStats.MegaFallbackHooksPatched = true;
+        } else if (mStats.MegaFallbackHooksPatched && !mPowerupChain.Active()) {
+            bool anyStillPatched = false;
+            for (const auto& spec : specs) {
+                if (starboard::coop::RevertSlotPatch(mem, spec) == starboard::coop::SlotState::Patched) {
+                    anyStillPatched = true;
+                }
+            }
+            mStats.MegaFallbackHooksPatched = anyStillPatched;
+        }
     }
 
     template <typename Memory>
@@ -1673,9 +1846,12 @@ class Nsmb2Cheats {
                 } else {
                     RemoveMegaFallbackModelMgr(modelMgrPtr);
                 }
-            } else {
-                RemoveMegaFallbackModelMgr(modelMgrPtr);
             }
+            // Note: Do NOT remove modelMgrPtr here when curPowerup != 5U! During Mega
+            // Grow & Mega Shrink animations, PlayerObject flips mPowerup (+0x11F1)
+            // before/while mScale animates against 3.5x world scale; OnModelSetPowerupPre
+            // (dPlayerModel_c::setPowerup +0x5C) owns adding/removing modelMgrPtr in
+            // exact 1-frame lockstep with NSMB2's model & mScale reset!
         }
     }
 
@@ -1770,9 +1946,13 @@ class Nsmb2Cheats {
     std::atomic<bool> mTimerResetRequested{false};
     std::atomic<bool> mStopStarmanRequested{false};
     std::atomic<bool> mRemoveGoldBlockRequested{false};
+    std::atomic<bool> mStopMegaRequested{false};
+    std::atomic<bool> mTimerHideAddrReady{false};
+    std::atomic<bool> mPostRestoreProbePending{false};
 
     Nsmb2BuildRegion mResolvedRegion = Nsmb2BuildRegion::Unknown;
     bool mPatternScanAttempted = false;
+    bool mWeHidTimerPane = false;
     nsmb2_cheats::CheatAddresses mAddrs{};
 
     bool mHasLatchedTimer = false;
@@ -1782,8 +1962,10 @@ class Nsmb2Cheats {
 
     uint8_t mStarmanAppliedMask = 0U;
     uint8_t mGoldBlockAppliedMask = 0U;
+    uint8_t mMegaAppliedMask = 0U;
     uint8_t mPendingStopStarmanMask = 0U;
     uint8_t mPendingRemoveGoldBlockMask = 0U;
+    uint8_t mPendingStopMegaMask = 0U;
     std::array<uint32_t, 2U> mMegaFallbackModelMgrs{};
     size_t mMegaFallbackCount = 0U;
 

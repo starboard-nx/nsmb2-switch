@@ -231,15 +231,22 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kWorldMapMgrCurrentEvent = 0x1CU; // uint32_t
     static constexpr uint32_t kWorldMapEventIdle       = 39U;
 
+    // ScCourseSelect (*[uiAddrs->CourseSelectInstance], verified EUR 0x2F7F28..0x2F83E0):
+    //   +0x3C: u8 netWaitStep (0=init, 1=wait pkt[6]==0, 2=wait isSyncReady, 3=done/Main)
+    //   +0x3D: u8 netWaitActive (nonzero while Co-op State_NetWait is active)
+    static constexpr uint32_t kCourseSelectNetWaitStep   = 0x3CU; // uint8_t
+    static constexpr uint32_t kCourseSelectNetWaitActive = 0x3DU; // uint8_t
+
     // AreaTask camera/state fields (*[AreaTaskPtr], verified across all 10 builds)
+    static constexpr uint32_t kAreaTaskZoneBounds      = 0x14U; // float[4] {L, B, R, T} full zone bounds
     static constexpr uint32_t kAreaTaskFixedZoomFlag   = 0x34U; // uint8_t (1 = boss / fixed-zoom room)
     static constexpr uint32_t kAreaTaskState           = 0x35U; // uint8_t (0=play, 1=pause, 2=event, 3=closing)
 
     // StageCamera / CourseCamera (*[StageCameraPtr], size 0x3A0, verified across all 10 builds)
     static constexpr uint32_t kStageCamZoom            = 0x14U; // float (1.0 = 320x192)
     static constexpr uint32_t kStageCamPrevZoom        = 0x18U; // float
-    static constexpr uint32_t kStageCamZoneBounds      = 0x1CU; // float[4] {L, B, R, T}
-    static constexpr uint32_t kStageCamEffectiveBounds = 0x2CU; // float[4] {L, B, R, T}
+    static constexpr uint32_t kStageCamZoneBounds      = 0x1CU; // float[4] {L, B, R, T} UpperBoundCtrl ground-ceiling rect (NOT full zone!)
+    static constexpr uint32_t kStageCamEffectiveBounds = 0x2CU; // float[4] {L, B, R, T} ScrollLimitMgr effective bounds
     static constexpr uint32_t kStageCamRect            = 0x3CU; // float[4] {L, B, R, T}
     static constexpr uint32_t kStageCamPrevRect        = 0x4CU; // float[4] {L, B, R, T}
     static constexpr uint32_t kStageCamInnerRect       = 0x5CU; // float[4] {L, B, R, T}
@@ -255,10 +262,14 @@ struct Nsmb2CoopOffsets {
     static constexpr uint32_t kStageCamPrevScreenRect  = 0x9CU; // float[4] {L, -T, R, -B}
     static constexpr uint32_t kStageCamDistantViewX    = 0xACU; // float DistantView parallax centerX
     static constexpr uint32_t kStageCamDistantViewY    = 0xB0U; // float DistantView parallax centerY
+    static constexpr uint32_t kStageCamScrollLimitMgrPtr = 0xB8U; // ScrollLimitMgr* (+0x00..+0x0C = immutable full zone bounds)
     static constexpr uint32_t kStageCamZoneSettingsPtr = 0xC4U; // ZoneCameraSettings*
     static constexpr uint32_t kStageCamAutoScrollPtr   = 0xD0U; // AutoScrollCtrl*
     static constexpr uint32_t kStageCamOverrideOff     = 0xD8U; // embedded CameraOverride
     static constexpr uint32_t kStageCamActive          = 0x109U; // uint8_t (0 = inactive/frozen)
+
+    // ScrollLimitMgr (*[StageCamera + 0xB8])
+    static constexpr uint32_t kScrollLimitMgrBaseBounds = 0x00U; // float[4] {L, B, R, T} full zone bounds
 
     // ZoneCameraSettings (*[StageCamera + 0xC4])
     static constexpr uint32_t kZoneSettingsMaxZoom     = 0x10U; // float

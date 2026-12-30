@@ -2697,11 +2697,12 @@ void TestDynamicCoopCamera() {
         constexpr uint32_t kAreaTask     = 0x14003000U;
         constexpr uint32_t kEventMgr     = 0x14003200U;
         constexpr uint32_t kStageCam     = 0x14004000U;
-        constexpr uint32_t kZoneSettings = 0x14004800U;
-        constexpr uint32_t kGoalCtrl     = 0x14004900U;
-        constexpr uint32_t kAutoScroll   = 0x14004A00U;
-        constexpr uint32_t kP1           = 0x14010000U;
-        constexpr uint32_t kP2           = 0x14020000U;
+        constexpr uint32_t kZoneSettings    = 0x14004800U;
+        constexpr uint32_t kGoalCtrl        = 0x14004900U;
+        constexpr uint32_t kAutoScroll      = 0x14004A00U;
+        constexpr uint32_t kScrollLimitMgr  = 0x14004B00U;
+        constexpr uint32_t kP1              = 0x14010000U;
+        constexpr uint32_t kP2              = 0x14020000U;
 
         mem.MapRange(kNetMgr, 0x80U, 0U);
         mem.MapRange(kErrMgr, 0x80U, 0U);
@@ -2717,6 +2718,7 @@ void TestDynamicCoopCamera() {
         mem.MapRange(kZoneSettings, 0x40U, 0U);
         mem.MapRange(kGoalCtrl, 0x20U, 0U);
         mem.MapRange(kAutoScroll, 0x30U, 0U);
+        mem.MapRange(kScrollLimitMgr, 0x40U, 0U);
         mem.MapRange(kP1, 0x4800U, 0U);
         mem.MapRange(kP2, 0x4800U, 0U);
         mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
@@ -2759,10 +2761,21 @@ void TestDynamicCoopCamera() {
         putF(kP2 + Off::kPlayerPosYOff, 140.0F);
         mem.PutU8(kP2 + Off::kPlayerIsCamLeaderOff, 0U);
 
-        // Configure StageCamera + sub-controllers
+        // Configure StageCamera + sub-controllers (mirroring real NSMB2 RAM:
+        // ScrollLimitMgr at +0xB8 holds immutable full zone height 384u, while
+        // StageCamera +0x1C holds UpperBoundCtrl's 192u ground-ceiling lock!)
         mem.PutU8(kStageCam + Off::kStageCamActive, 1U);
+        mem.PutU32(kStageCam + Off::kStageCamScrollLimitMgrPtr, kScrollLimitMgr);
         mem.PutU32(kStageCam + Off::kStageCamZoneSettingsPtr, kZoneSettings);
         mem.PutU32(kStageCam + Off::kStageCamAutoScrollPtr, kAutoScroll);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x00U, 0.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x04U, 0.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x08U, 2400.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x0CU, 384.0F);
+        putF(kAreaTask + Off::kAreaTaskZoneBounds + 0x00U, 0.0F);
+        putF(kAreaTask + Off::kAreaTaskZoneBounds + 0x04U, 0.0F);
+        putF(kAreaTask + Off::kAreaTaskZoneBounds + 0x08U, 2400.0F);
+        putF(kAreaTask + Off::kAreaTaskZoneBounds + 0x0CU, 384.0F);
         putF(kZoneSettings + Off::kZoneSettingsMaxZoom, 1.0F);
         mem.PutU32(kZoneSettings + Off::kZoneSettingsGoalCtrlPtr, kGoalCtrl);
         // CameraOverride inactive sentinels
@@ -2775,10 +2788,11 @@ void TestDynamicCoopCamera() {
 
         auto writeNativeStageCam = [&]() {
             putF(kStageCam + Off::kStageCamZoom, 1.0F);
+            // UpperBoundCtrl ground-ceiling lock at +0x1C is ONLY 192u tall!
             putF(kStageCam + Off::kStageCamZoneBounds + 0x00U, 0.0F);
             putF(kStageCam + Off::kStageCamZoneBounds + 0x04U, 0.0F);
             putF(kStageCam + Off::kStageCamZoneBounds + 0x08U, 2400.0F);
-            putF(kStageCam + Off::kStageCamZoneBounds + 0x0CU, 384.0F);
+            putF(kStageCam + Off::kStageCamZoneBounds + 0x0CU, 192.0F);
             putF(kStageCam + Off::kStageCamEffectiveBounds + 0x00U, 0.0F);
             putF(kStageCam + Off::kStageCamEffectiveBounds + 0x04U, 0.0F);
             putF(kStageCam + Off::kStageCamEffectiveBounds + 0x08U, 2400.0F);
@@ -2895,6 +2909,117 @@ void TestDynamicCoopCamera() {
                     coop.GetStats().LastCameraSuspendReason == Suspend::AutoScroller &&
                     std::fabs(getF(kStageCam + Off::kStageCamZoom) - 1.0F) < 0.001F,
                 "Guest AutoScrollCtrl +0x0E must yield camera cleanly back to native 1.0x");
+    }
+
+    // 7b. Exact World 1-1 regression test: StageCamera +0x1C is locked to 192u by
+    // UpperBoundCtrl ({16, -496, 4640, -304}), while ScrollLimitMgr (+0xB8) and
+    // AreaTask (+0x14) hold the real 352u zone ({16, -496, 4640, -144}). With Mario
+    // on the blue block (409.97, -448) and Luigi at the left edge (16, -480), dynamic
+    // camera MUST zoom out to ~1.45x keeping BOTH players visible instead of locking 1.0x!
+    {
+        const auto& a = kNsmb2CoopBuilds[0].Addresses;
+        FakeGuestMemory mem;
+        constexpr uint32_t kStageCam       = 0x14004400U;
+        constexpr uint32_t kAreaTask       = 0x14004200U;
+        constexpr uint32_t kEventMgr       = 0x14004300U;
+        constexpr uint32_t kPlayerMgr      = 0x14004100U;
+        constexpr uint32_t kWipeTop        = 0x14003000U;
+        constexpr uint32_t kWipeBot        = 0x14003020U;
+        constexpr uint32_t kFaderIdle      = 0x14003100U;
+        constexpr uint32_t kZoneSettings   = 0x14004800U;
+        constexpr uint32_t kGoalCtrl       = 0x14004900U;
+        constexpr uint32_t kAutoScroll     = 0x14004A00U;
+        constexpr uint32_t kScrollLimitMgr = 0x14004B00U;
+        constexpr uint32_t kP1             = 0x14010000U;
+        constexpr uint32_t kP2             = 0x14020000U;
+        mem.MapRange(a.StageCameraPtr, 4U, 0U);
+        mem.MapRange(a.AreaTaskPtr, 4U, 0U);
+        mem.MapRange(a.EventMgrPtr, 4U, 0U);
+        mem.MapRange(a.PlayerMgrPtr, 4U, 0U);
+        mem.MapRange(a.WipeMgrTopPtr, 4U, 0U);
+        mem.MapRange(a.WipeMgrBottomPtr, 4U, 0U);
+        mem.MapRange(a.CameraSharedFlagAddr, 4U, 0U);
+        mem.MapRange(kStageCam, 0x140U, 0U);
+        mem.MapRange(kAreaTask, 0x80U, 0U);
+        mem.MapRange(kEventMgr, 0x40U, 0U);
+        mem.MapRange(kPlayerMgr, 0x80U, 0U);
+        mem.MapRange(kWipeTop, 0x20U, 0U);
+        mem.MapRange(kWipeBot, 0x20U, 0U);
+        mem.MapRange(kFaderIdle, 0x10U, 0U);
+        mem.MapRange(kZoneSettings, 0x40U, 0U);
+        mem.MapRange(kGoalCtrl, 0x20U, 0U);
+        mem.MapRange(kAutoScroll, 0x30U, 0U);
+        mem.MapRange(kScrollLimitMgr, 0x40U, 0U);
+        mem.MapRange(kP1, 0x4800U, 0U);
+        mem.MapRange(kP2, 0x4800U, 0U);
+        mem.PutU32(a.StageCameraPtr, kStageCam);
+        mem.PutU32(a.AreaTaskPtr, kAreaTask);
+        mem.PutU32(a.EventMgrPtr, kEventMgr);
+        mem.PutU32(a.PlayerMgrPtr, kPlayerMgr);
+        mem.PutU32(a.WipeMgrTopPtr, kWipeTop);
+        mem.PutU32(a.WipeMgrBottomPtr, kWipeBot);
+        mem.PutU32(kWipeTop + Off::kWipeMgrFader0Ptr, kFaderIdle);
+        mem.PutU32(kWipeBot + Off::kWipeMgrFader0Ptr, kFaderIdle);
+        mem.PutU8(kFaderIdle + Off::kWipeFaderState, Off::kWipeFaderIdle);
+        mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 0U, kP1);
+        mem.PutU32(kPlayerMgr + Off::kPlayerMgrPlayers + 4U, kP2);
+        mem.PutU16(kPlayerMgr + Off::kPlayerMgrActiveMask, 0x0003U);
+        const auto putF = [&](uint32_t addr, float v) {
+            mem.PutU32(addr, std::bit_cast<uint32_t>(v));
+        };
+        putF(kP1 + Off::kPlayerPosXOff, 409.97F);
+        putF(kP1 + Off::kPlayerPosYOff, -448.0F);
+        mem.PutU8(kP1 + Off::kPlayerIsCamLeaderOff, 1U);
+        putF(kP2 + Off::kPlayerPosXOff, 16.0F);
+        putF(kP2 + Off::kPlayerPosYOff, -480.0F);
+        mem.PutU8(kP2 + Off::kPlayerIsCamLeaderOff, 0U);
+        mem.PutU8(kStageCam + Off::kStageCamActive, 1U);
+        mem.PutU32(kStageCam + Off::kStageCamScrollLimitMgrPtr, kScrollLimitMgr);
+        mem.PutU32(kStageCam + Off::kStageCamZoneSettingsPtr, kZoneSettings);
+        mem.PutU32(kStageCam + Off::kStageCamAutoScrollPtr, kAutoScroll);
+        putF(kZoneSettings + Off::kZoneSettingsMaxZoom, 1.0F);
+        mem.PutU32(kZoneSettings + Off::kZoneSettingsGoalCtrlPtr, kGoalCtrl);
+        putF(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverrideZoomOff, 0.0F);
+        mem.PutU32(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverridePosXOff,
+                   Off::kCameraOverridePosSentinel);
+        mem.PutU32(kStageCam + Off::kStageCamOverrideOff + Off::kCamOverridePosYOff,
+                   Off::kCameraOverridePosSentinel);
+        putF(kStageCam + Off::kStageCamZoom, 1.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x00U, 16.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x04U, -496.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x08U, 4640.0F);
+        putF(kScrollLimitMgr + Off::kScrollLimitMgrBaseBounds + 0x0CU, -144.0F);
+        putF(kStageCam + Off::kStageCamZoneBounds + 0x00U, 16.0F);
+        putF(kStageCam + Off::kStageCamZoneBounds + 0x04U, -496.0F);
+        putF(kStageCam + Off::kStageCamZoneBounds + 0x08U, 4640.0F);
+        putF(kStageCam + Off::kStageCamZoneBounds + 0x0CU, -304.0F); // 192u UpperBoundCtrl!
+        putF(kStageCam + Off::kStageCamEffectiveBounds + 0x00U, 16.0F);
+        putF(kStageCam + Off::kStageCamEffectiveBounds + 0x04U, -496.0F);
+        putF(kStageCam + Off::kStageCamEffectiveBounds + 0x08U, 4640.0F);
+        putF(kStageCam + Off::kStageCamEffectiveBounds + 0x0CU, -144.0F);
+        putF(kStageCam + Off::kStageCamRect + 0x00U, 109.0F);
+        putF(kStageCam + Off::kStageCamRect + 0x04U, -496.0F);
+        putF(kStageCam + Off::kStageCamRect + 0x08U, 429.0F);
+        putF(kStageCam + Off::kStageCamRect + 0x0CU, -304.0F);
+
+        Nsmb2DynamicCoopCamera cam;
+        Nsmb2DynamicCameraOutput lastOut{};
+        for (int f = 0; f < 90; ++f) {
+            Nsmb2DynamicCameraInput camIn{};
+            Require(cam.ReadGuestCameraInput(mem, a, true, true, &camIn),
+                    "W1-1 ReadGuestCameraInput must succeed");
+            Require(std::fabs(camIn.ZoneBounds.Height() - 352.0F) < 0.01F,
+                    "W1-1 ZoneBounds must use ScrollLimitMgr 352u height, not 192u UpperBoundCtrl +0x1C");
+            lastOut = cam.Step(camIn);
+        }
+        const float halfWideW = 0.5F * Tuning::kWidescreenViewWidth * lastOut.Zoom;
+        const float visLeft = lastOut.Rect.CenterX() - halfWideW;
+        const float visRight = lastOut.Rect.CenterX() + halfWideW;
+        Require(lastOut.Active && lastOut.Zoom >= 1.40F &&
+                    lastOut.Zoom <= Tuning::kMaxDynamicZoom + 0.001F &&
+                    visLeft <= 16.5F && visRight >= 410.0F &&
+                    std::fabs(lastOut.Rect.Bottom - (-496.0F)) < 0.01F,
+                "W1-1 spread must zoom smoothly to ~1.45x keeping both Mario (410) and Luigi (16) inside 16:9 viewport with floor locked at -496");
     }
 
     // 8. Settings callback wiring check (OnNsmb2SettingChanged for coop_camera).
@@ -3206,6 +3331,129 @@ void TestGameplayQolToggles() {
                     qol.ExecuteHook(kQolAutosaveDonePc, st, mem, &nextPc) &&
                     nextPc == a.WipeMgrCalcOrigPc && qol.GetStats().AutosavesTriggered == 2U,
                 "Second permanent autosave after TotalCoin busy pulse must complete cleanly");
+    }
+
+    // 4. World Map Co-op post-clear protection tests:
+    //    a) Stuck-in-37 (kNetStateSyncPaused) recovery on live CourseSelect after 3 frames
+    //    b) Post-course-return 50 -> 0 teardown held during State_NetWait / WipeMgr / Event 2
+    //       settle window, then reloads ScCourseSelect cleanly once players are at 1.0f!
+    //    c) NoteStateRestored() auto-adopts guest NetGameMgr::mState == 50 with coop_enabled=0!
+    {
+        const auto& coopBuild = kNsmb2CoopBuilds[0];
+        const auto& a = coopBuild.Addresses;
+        const auto* uiAddrs = FindNsmb2UiAddresses(coopBuild.Region);
+        Require(uiAddrs != nullptr && uiAddrs->CourseSelectInstance != 0U,
+                "EUR UI addresses must expose CourseSelectInstance");
+
+        FakeGuestMemory mem;
+        PopulateCoopBuildSignatures(mem, coopBuild);
+        constexpr uint32_t kNetMgr   = 0x14001000U;
+        constexpr uint32_t kErrMgr   = 0x14001100U;
+        constexpr uint32_t kFlagMgr  = 0x14001200U;
+        constexpr uint32_t kWmMgr    = 0x14001300U;
+        constexpr uint32_t kWipeTop  = 0x14001400U;
+        constexpr uint32_t kFaderTop = 0x14001480U;
+        constexpr uint32_t kScCs     = 0x14001500U;
+        const uint32_t kSceneTriggerAddr = a.SceneMgrStateAddr - Off::kSceneMgrTriggerDelta;
+        mem.MapRange(kNetMgr, 0x80U, 0U);
+        mem.MapRange(kErrMgr, 0x80U, 0U);
+        mem.MapRange(kFlagMgr, 0x40U, 0U);
+        mem.MapRange(kWmMgr, 0x40U, 0U);
+        mem.MapRange(kWipeTop, 0x20U, 0U);
+        mem.MapRange(kFaderTop, 0x10U, 0U);
+        mem.MapRange(kScCs, 0x60U, 0U);
+        mem.MapRange(a.SceneMgrStateAddr, 0x20U, 0U);
+        mem.MapRange(kSceneTriggerAddr, 4U, 0U);
+        mem.MapRange(uiAddrs->CourseSelectInstance, 4U, 0U);
+        mem.PutU32(a.NetGameMgrPtr, kNetMgr);
+        mem.PutU32(a.NetGameErrMgrPtr, kErrMgr);
+        mem.PutU32(a.NetGameFlagMgrPtr, kFlagMgr);
+        mem.PutU32(a.WorldMapMgrPtr, kWmMgr);
+        mem.PutU32(a.WipeMgrTopPtr, kWipeTop);
+        mem.PutU32(kWipeTop + Off::kWipeMgrFader0Ptr, kFaderTop);
+        mem.PutU8(kFaderTop + Off::kWipeFaderState, Off::kWipeFaderIdle);
+        mem.PutU32(uiAddrs->CourseSelectInstance, kScCs);
+        mem.PutU32(kWmMgr + Off::kWorldMapMgrCurrentEvent, Off::kWorldMapEventIdle);
+
+        Nsmb2CoopHooks coop;
+        StarboardCtr::CoopPortInput mockP2{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+        bool p2Linked = true;
+        coop.SetEnabled(true);
+        coop.SetPort1Source([](void* ctx) noexcept {
+            return *static_cast<StarboardCtr::CoopPortInput*>(ctx);
+        }, &mockP2);
+        coop.SetTwoControllersLinkedSource([](void* ctx) noexcept {
+            return *static_cast<bool*>(ctx);
+        }, &p2Linked);
+        Require(coop.Update(mem) && coop.HooksPatched(),
+                "Coop hooks must patch for World Map recovery test");
+
+        uint32_t regs[16]{};
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+
+        // a) Stuck-in-37 recovery on live CourseSelect after 3 frames!
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        mem.PutU32(kNetMgr + Off::kNetMgrState, kNetStateSyncPaused);
+        (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        Require(mem.GetU32(kNetMgr + Off::kNetMgrState) == kNetStateSyncPaused,
+                "State 37 must give vanilla preCreate 37->39 priority on frame 1");
+        (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        Require(mem.GetU32(kNetMgr + Off::kNetMgrState) == kNetStateCoopActive,
+                "Stuck state 37 on live CourseSelect must recover to 50 by frame 3");
+
+        // b) Returning from a Co-op Course while P2 drops: MUST hold 50 during State_NetWait,
+        //    WipeMgr fade, and 45-frame Event 2 settle window, then tear down 50 -> 0 WITH reload!
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        mem.PutU32(kNetMgr + Off::kNetMgrState, kNetStateCoopActive);
+        (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+
+        // Drop P2 right before returning to World Map (Settings coop_enabled=1, no sticky session).
+        mockP2.Joined = false;
+        mockP2.Connected = false;
+        p2Linked = false;
+        mem.PutU16(a.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::CourseSelect));
+        mem.PutU8(kScCs + Off::kCourseSelectNetWaitActive, 1U);
+        mem.PutU8(kScCs + Off::kCourseSelectNetWaitStep, 1U); // inside State_NetWait!
+        for (int f = 0; f < 10; ++f) {
+            (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        }
+        Require(mem.GetU32(kNetMgr + Off::kNetMgrState) == kNetStateCoopActive,
+                "50 -> 0 teardown must NEVER fire during ScCourseSelect State_NetWait");
+
+        // Finish State_NetWait, fade in completes, hold through Event 2 settle window (< 45 idle frames).
+        mem.PutU8(kScCs + Off::kCourseSelectNetWaitStep, 3U);
+        for (int f = 0; f < 40; ++f) {
+            (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        }
+        Require(mem.GetU32(kNetMgr + Off::kNetMgrState) == kNetStateCoopActive,
+                "50 -> 0 teardown must hold through post-course Event 2 settle window");
+
+        // Once 45 consecutive safe-idle frames elapse, cleanly flip 50 -> 0 AND reload CourseSelect!
+        for (int f = 0; f < 10; ++f) {
+            (void)coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc);
+        }
+        Require(mem.GetU32(kNetMgr + Off::kNetMgrState) == kNetStateSolo &&
+                    mem.GetU16(kSceneTriggerAddr) == 18U &&
+                    coop.GetStats().WorldMapSceneReloads == 1U,
+                "After Event 2 settles, Settings P2-drop teardown must flip 50 -> 0 AND reload ScCourseSelect");
+
+        // c) NoteStateRestored() loading a mid-Co-op savestate with coop_enabled=0 must
+        //    auto-adopt guest NetGameMgr::mState == 50 and patch RootTask immediately!
+        Nsmb2CoopHooks restored;
+        restored.SetEnabled(false);
+        mem.PutU32(kNetMgr + Off::kNetMgrState, kNetStateCoopActive);
+        restored.NoteStateRestored();
+        Require(restored.ShouldUpdate(),
+                "NoteStateRestored must arm post-restore Co-op probe even with coop_enabled=0");
+        Require(restored.Update(mem) && restored.HooksPatched() && restored.Enabled(),
+                "Loading a mid-Co-op savestate with coop_enabled=0 must auto-adopt active Co-op hooks without crashing");
     }
 }
 

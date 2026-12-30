@@ -6,7 +6,7 @@
 
 cmake_minimum_required(VERSION 3.26.0 FATAL_ERROR)
 
-project(Nsmb2Switch VERSION 0.1.0 LANGUAGES C CXX)
+project(Nsmb2Switch VERSION 0.1.1 LANGUAGES C CXX)
 
 # Auto-stamp `<VERSION>-dev.<5sha>` (<= 15 chars for Switch NACP, valid SemVer)
 # unless a release build explicitly passes -DSM3DL_SWITCH_NRO_VERSION=<ver>.

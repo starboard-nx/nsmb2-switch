@@ -568,6 +568,7 @@ class Nsmb2CoopHooks {
                mStats.RootTaskPatched || mStats.CoursePausePatched ||
                mStats.MapPauseSavePatched || mStats.CourseSceneExecPatched ||
                mStats.PlayerObjExecPatched || mGuestCoopActive ||
+               mPostRestoreCoopProbePending ||
                !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
     }
 
@@ -622,6 +623,9 @@ class Nsmb2CoopHooks {
         mWasInNativePauseMenu = false;
         mP2PauseSuppressedHold = 0U;
         mPrevP2MenuHold = 0U;
+        mSyncPausedStuckFrames = 0U;
+        mReturnedFromCoopCourse = false;
+        mPostCourseIdleFrames = 0U;
         mCameraAppliedThisFrame = false;
         mDynamicCamera.Reset();
         mStats.DynamicCameraActive = false;
@@ -678,6 +682,10 @@ class Nsmb2CoopHooks {
         mPairingState.store(PairingState::Idle, std::memory_order_release);
         mSoloPairingState.store(PairingState::Idle, std::memory_order_release);
         mGuestCoopActive = false;
+        mSyncPausedStuckFrames = 0U;
+        mReturnedFromCoopCourse = false;
+        mPostCourseIdleFrames = 0U;
+        mPostRestoreCoopProbePending = true;
         mLiveCollisionPatched = false;
         mSyncedCollisionP1 = 0U;
         mSyncedCollisionP2 = 0U;
@@ -737,7 +745,24 @@ class Nsmb2CoopHooks {
         }
 
         if (mSupport != BuildSupport::Supported || mBuild == nullptr) {
+            mPostRestoreCoopProbePending = false;
             return mSupport != prevSupport;
+        }
+
+        // After loading a savestate taken during 2P Co-op (even with Settings
+        // coop_enabled=0, e.g. Title or World Map Co-op), detect guest
+        // NetGameMgr::mState != 0 and re-arm hooks before Frame 1 executes!
+        if (mPostRestoreCoopProbePending) {
+            mPostRestoreCoopProbePending = false;
+            uint32_t netMgr = 0U;
+            uint32_t restoredState = 0U;
+            if (ReadGuestPtr(memory, mBuild->Addresses.NetGameMgrPtr, &netMgr) &&
+                memory.Read32(netMgr + nsmb2_coop::Nsmb2CoopOffsets::kNetMgrState, &restoredState) &&
+                restoredState != nsmb2_coop::kNetStateSolo) {
+                mTitleCoopSelected.store(true, std::memory_order_release);
+                mGuestCoopActive = true;
+                mStats.Enabled = EffectiveEnabled();
+            }
         }
 
         // Always intercept Title Menu "Co-op Play" (ScTitleMenu::State_EnterMatching)
@@ -1611,11 +1636,7 @@ class Nsmb2CoopHooks {
             return resumePc;
         }
 
-        uint32_t wmMgr = 0U;
-        uint32_t currentEvent = 0U;
-        if (!ReadGuestPtr(mem, mBuild->Addresses.WorldMapMgrPtr, &wmMgr) ||
-            !mem.Read32(wmMgr + Off::kWorldMapMgrCurrentEvent, &currentEvent) ||
-            currentEvent != Off::kWorldMapEventIdle) {
+        if (!IsCourseSelectSafeIdle(mem)) {
             return resumePc;
         }
 
@@ -2285,6 +2306,58 @@ class Nsmb2CoopHooks {
         return true;
     }
 
+    // True only when ScCourseSelect has finished WipeMgr fade-in, completed
+    // Co-op State_NetWait (so Event 2 can scale Mario & Luigi from 0.01 -> 1.0),
+    // and WorldMapMgr is in Idle (event 39). Gracefully tolerates unmapped
+    // optional pointers in minimal synthetic unit test fixtures.
+    template <typename Memory>
+    [[nodiscard]] bool IsCourseSelectSafeIdle(const Memory& mem) const noexcept {
+        using Off = nsmb2_coop::Nsmb2CoopOffsets;
+        const auto& kAddr = mBuild->Addresses;
+        uint32_t wmMgr = 0U;
+        uint32_t currentEvent = Off::kWorldMapEventIdle;
+        if (ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &wmMgr) &&
+            mem.Read32(wmMgr + Off::kWorldMapMgrCurrentEvent, &currentEvent)) {
+            if (currentEvent != Off::kWorldMapEventIdle) {
+                return false;
+            }
+        }
+        // Check Top & Bottom WipeMgr faders: active fade means CourseSelect is
+        // still entering/exiting (Event 2 has not yet popped players out of node).
+        for (const uint32_t wipePtrAddr : {kAddr.WipeMgrTopPtr, kAddr.WipeMgrBottomPtr}) {
+            uint32_t wipeMgr = 0U;
+            if (!ReadGuestPtr(mem, wipePtrAddr, &wipeMgr)) {
+                continue;
+            }
+            for (const uint32_t faderOff : {Off::kWipeMgrFader0Ptr, Off::kWipeMgrFader1Ptr}) {
+                uint32_t fader = 0U;
+                uint8_t state = Off::kWipeFaderIdle;
+                if (mem.Read32(wipeMgr + faderOff, &fader) &&
+                    fader >= 0x08000000U && fader < 0x40000000U &&
+                    mem.Read8(fader + Off::kWipeFaderState, &state) &&
+                    state != Off::kWipeFaderIdle) {
+                    return false;
+                }
+            }
+        }
+        // Check ScCourseSelect::State_NetWait (+0x3C step < 3 while +0x3D active):
+        // tearing down 50 -> 0 or firing Autosave inside State_NetWait traps both
+        // CourseSelectPlayer actors permanently at scale = 0.01f (invisible)!
+        if (const Nsmb2UiAddressTable* uiAddrs = FindNsmb2UiAddresses(mBuild->Region);
+            uiAddrs != nullptr && uiAddrs->Supported && uiAddrs->CourseSelectInstance != 0U) {
+            uint32_t scCs = 0U;
+            uint8_t netWaitStep = 3U;
+            uint8_t netWaitActive = 0U;
+            if (ReadGuestPtr(mem, uiAddrs->CourseSelectInstance, &scCs) &&
+                mem.Read8(scCs + Off::kCourseSelectNetWaitStep, &netWaitStep) &&
+                mem.Read8(scCs + Off::kCourseSelectNetWaitActive, &netWaitActive) &&
+                netWaitActive != 0U && netWaitStep < 3U) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Triggers NSMB2's native SceneMgr::reloadCurrentScene (EUR 0x00483B38..0x00483B58)
     // for ScCourseSelect (18) so live 1P <-> 2P World Map switching spawns/despawns
     // Luigi and rebuilds the 1P/2P World Map HUD cleanly on the spot.
@@ -2364,21 +2437,87 @@ class Nsmb2CoopHooks {
             return kAddr.RootTaskCalcOrigPc;
         }
 
-        // On CourseSelect (World Map), defer 0 <-> 50 transitions until
-        // WorldMapMgr::currentEvent == 39 (idle) so an open Pause menu (Event 35)
-        // finishes in the exact solo/co-op MapPlayer handler that started it.
-        bool courseSelectIdle = true;
-        if (sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect) {
-            uint32_t wmMgr = 0U;
-            uint32_t currentEvent = Off::kWorldMapEventIdle;
-            if (ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &wmMgr) &&
-                mem.Read32(wmMgr + Off::kWorldMapMgrCurrentEvent, &currentEvent)) {
-                courseSelectIdle = (currentEvent == Off::kWorldMapEventIdle);
-            }
+        if (sceneId == nsmb2_coop::Nsmb2SceneId::Course &&
+            currentState == nsmb2_coop::kNetStateCoopActive) {
+            mReturnedFromCoopCourse = true;
+            mPostCourseIdleFrames = 0U;
+        } else if (sceneId != nsmb2_coop::Nsmb2SceneId::Course &&
+                   sceneId != nsmb2_coop::Nsmb2SceneId::CourseIn &&
+                   sceneId != nsmb2_coop::Nsmb2SceneId::CourseSelect &&
+                   sceneId != nsmb2_coop::Nsmb2SceneId::Congratulation &&
+                   sceneId != nsmb2_coop::Nsmb2SceneId::ExceedCoinNum) {
+            mReturnedFromCoopCourse = false;
+            mPostCourseIdleFrames = 0U;
         }
 
-        const uint32_t nextState = nsmb2_coop::AdvanceBypassedNetState(
+        // On CourseSelect (World Map), defer 0 <-> 50 transitions until
+        // WorldMapMgr::currentEvent == 39 (idle), WipeMgr fade-in is complete,
+        // and ScCourseSelect::State_NetWait has finished so Mario & Luigi never
+        // get trapped at scale = 0.01f (invisible inside the course dot).
+        // After returning from a Co-op course, also hold automatic Settings/P2-drop
+        // 50 -> 0 teardown for 45 consecutive idle frames (~0.75s) so Event 2 and
+        // first-clear popups finish scaling players back to 1.0f before teardown.
+        bool rawCourseSelectIdle = true;
+        bool courseSelectIdle = true;
+        if (sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect) {
+            uint32_t wmMgrProbe = 0U;
+            const bool hasLiveWorldMapMgr = ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &wmMgrProbe);
+            rawCourseSelectIdle = IsCourseSelectSafeIdle(mem);
+            if (mReturnedFromCoopCourse && hasLiveWorldMapMgr) {
+                if (rawCourseSelectIdle) {
+                    if (mPostCourseIdleFrames < 60U) {
+                        ++mPostCourseIdleFrames;
+                    }
+                    if (mPostCourseIdleFrames >= 45U) {
+                        mReturnedFromCoopCourse = false;
+                    }
+                } else {
+                    mPostCourseIdleFrames = 0U;
+                }
+            }
+            const bool explicitPauseToggle =
+                mPendingWorldMapReload.load(std::memory_order_acquire);
+            // Hold automatic P2-drop teardown (Settings coop still enabled, P2
+            // controller slept/disconnected mid-course) through the 45-frame
+            // Event 2 settle window so Mario & Luigi finish scaling 0.01 -> 1.0.
+            // Explicit user disable (EffectiveEnabled()==false) or Pause toggle
+            // still waits for WipeMgr idle, State_NetWait done, and Event == 39.
+            const bool holdForPostCourseSettle =
+                hasLiveWorldMapMgr && mReturnedFromCoopCourse &&
+                EffectiveEnabled() && !explicitPauseToggle;
+            courseSelectIdle = rawCourseSelectIdle && !holdForPostCourseSettle;
+        }
+
+        uint32_t nextState = nsmb2_coop::AdvanceBypassedNetState(
             currentState, wantCoopActive, sceneId, courseSelectIdle);
+
+        // Stuck-in-37 (kNetStateSyncPaused) recovery: if SceneBase::preCreate ran
+        // while mState was still 32 (skipping 37 -> 39), AdvanceBypassedNetState
+        // would leave 37 stuck forever, blocking isSyncReady() and State_NetWait
+        // (leaving Mario & Luigi at scale = 0.01f). Once the destination scene's
+        // manager singleton is live for 3 consecutive frames in state 37, promote
+        // cleanly to 50 (kNetStateCoopActive).
+        if (wantCoopActive && nextState == nsmb2_coop::kNetStateSyncPaused) {
+            uint32_t liveMgr = 0U;
+            const bool destSceneLive =
+                (sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect &&
+                 ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &liveMgr)) ||
+                (sceneId == nsmb2_coop::Nsmb2SceneId::Course &&
+                 ReadGuestPtr(mem, kAddr.PlayerMgrPtr, &liveMgr));
+            if (destSceneLive) {
+                if (mSyncPausedStuckFrames < 16U) {
+                    ++mSyncPausedStuckFrames;
+                }
+                if (mSyncPausedStuckFrames >= 3U) {
+                    nextState = nsmb2_coop::kNetStateCoopActive;
+                    mSyncPausedStuckFrames = 0U;
+                }
+            } else {
+                mSyncPausedStuckFrames = 0U;
+            }
+        } else {
+            mSyncPausedStuckFrames = 0U;
+        }
 
         uint32_t errMgr = 0U;
         if (ReadGuestPtr(mem, kAddr.NetGameErrMgrPtr, &errMgr)) {
@@ -2418,9 +2557,16 @@ class Nsmb2CoopHooks {
             mStats.PeakCameraZoom = 1.0F;
             if (!wantCoopActive &&
                 sceneId == nsmb2_coop::Nsmb2SceneId::CourseSelect &&
-                courseSelectIdle &&
-                mPendingWorldMapReload.exchange(false, std::memory_order_acq_rel)) {
-                TriggerCourseSelectReload(mem);
+                courseSelectIdle) {
+                const bool hadPendingReload =
+                    mPendingWorldMapReload.exchange(false, std::memory_order_acq_rel);
+                uint32_t wmMgrReloadProbe = 0U;
+                const bool toreDownFromCoopOnLiveMap =
+                    (currentState == nsmb2_coop::kNetStateCoopActive) &&
+                    ReadGuestPtr(mem, kAddr.WorldMapMgrPtr, &wmMgrReloadProbe);
+                if (hadPendingReload || toreDownFromCoopOnLiveMap) {
+                    TriggerCourseSelectReload(mem);
+                }
             }
             return kAddr.RootTaskCalcOrigPc;
         }
@@ -2987,6 +3133,10 @@ class Nsmb2CoopHooks {
     const nsmb2_coop::Nsmb2CoopBuild* mBuild = nullptr;
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
+    bool mPostRestoreCoopProbePending = false;
+    uint8_t mSyncPausedStuckFrames = 0U;
+    bool mReturnedFromCoopCourse = false;
+    uint8_t mPostCourseIdleFrames = 0U;
     bool mLiveCollisionPatched = false;
     uint32_t mSyncedCollisionP1 = 0U;
     uint32_t mSyncedCollisionP2 = 0U;

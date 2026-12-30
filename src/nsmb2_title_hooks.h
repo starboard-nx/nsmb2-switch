@@ -659,9 +659,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // blocks + 1P presence. No texture-dimension filter: MarioFontCn32.bcfnt
     // (zh-Hans) and MarioFontKr32.bcfnt (ko) use 512x128 sheets (and fan-translated
     // CJK fonts may use 512x256/512x512) instead of EUR/USA/JPN/TW 256x512.
-    // Tight MinDrawWidth=108 & MinRight=159 cleanly exclude FileSelect_00::T_LeftBtn_00
-    // (w<=102.4, right<=157.6), PlaySceneInfoMeterCoinStreetPass_00::T_RecordText_00
-    // (w<=98, right<=146), and World Map 34.1px labels across all 62 layouts!
+    // Tight MinDrawWidth=116 & MinRight=159 cleanly exclude FileSelect_00::T_LeftBtn_00
+    // (w<=102.4, right<=157.6), FileSelect_00::T_WorldName_02 (w<=114.0),
+    // PlaySceneInfoMeterCoinStreetPass_00::T_RecordText_00 (w<=98, right<=146), and
+    // World Map 34.1px labels across all 46 bottom-screen .bclyt layouts!
     {
         CtrTitleProfile::LowerHudRegion r{};
         r.SrcLeft = 26.0F;
@@ -669,7 +670,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcRight = 172.0F;
         r.SrcBottom = 200.0F;
         r.MinRight = 159.0F;
-        r.MinDrawWidth = 108.0F;
+        r.MinDrawWidth = 116.0F;
         r.MaxDrawWidth = 140.0F;
         r.MinDrawHeight = 14.0F;
         r.MaxDrawHeight = 32.0F;

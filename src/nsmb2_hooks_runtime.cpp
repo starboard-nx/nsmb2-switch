@@ -462,6 +462,11 @@ std::atomic<bool>& OpeningSkipPending() noexcept {
     return pending;
 }
 
+std::atomic<bool>& OpeningSkipAudioCleanupActive() noexcept {
+    static std::atomic<bool> active{false};
+    return active;
+}
+
 std::atomic<bool>& TitleAttractSkipPending() noexcept {
     static std::atomic<bool> pending{false};
     return pending;
@@ -552,7 +557,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const bool desiredCoop = CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive);
     NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
     NsmbudOverlay().SetAlwaysSaveOnMapForDisplay(CoopHooks().AlwaysSaveOnMapEnabled());
-    NsmbudOverlay().SetHideTimerForDisplay(GameplayCheats().HideTimerEnabled());
+    NsmbudOverlay().SetHideTimerForDisplay(GameplayCheats().ShouldShiftScoreForHiddenTimer());
 
     // Pure live pass-through of P2 D-pad/Stick/A/B/+ into the 4-option World Map
     // Pause overlay so P2 can navigate, confirm, cancel, and close Pause cleanly.
@@ -697,6 +702,7 @@ void Nsmb2OverlayShutdown() noexcept {
     StopNsmb2SubTileBackgroundWorker();
     NsmbudOverlay().Shutdown();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
     CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
@@ -774,19 +780,23 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
         (build != nullptr) ? FindNsmb2UiAddresses(build->Region) : nullptr;
     Nsmb2UiGuestSnapshot snap{};
     if (uiAddrs != nullptr && uiAddrs->Supported) {
+        const auto resolveSoundMgrPtr = [&]() noexcept -> uint32_t {
+            uint32_t soundMgrPtr = CachedOpeningBgmSoundMgrPtr().load(std::memory_order_acquire);
+            if (soundMgrPtr == 0U && build != nullptr &&
+                !OpeningBgmSoundMgrScanned().exchange(true, std::memory_order_acq_rel)) {
+                soundMgrPtr = TryResolveOpeningBgmSoundMgrPtr(memory, *build);
+                if (soundMgrPtr != 0U) {
+                    CachedOpeningBgmSoundMgrPtr().store(soundMgrPtr, std::memory_order_release);
+                }
+            }
+            return soundMgrPtr;
+        };
         if (OpeningSkipPending().load(std::memory_order_acquire)) {
             const bool triggered = TryTriggerNsmb2OpeningCutsceneSkip(memory, *uiAddrs);
             if (triggered) {
                 OpeningSkipPending().store(false, std::memory_order_release);
-                uint32_t soundMgrPtr = CachedOpeningBgmSoundMgrPtr().load(std::memory_order_acquire);
-                if (soundMgrPtr == 0U && build != nullptr &&
-                    !OpeningBgmSoundMgrScanned().exchange(true, std::memory_order_acq_rel)) {
-                    soundMgrPtr = TryResolveOpeningBgmSoundMgrPtr(memory, *build);
-                    if (soundMgrPtr != 0U) {
-                        CachedOpeningBgmSoundMgrPtr().store(soundMgrPtr, std::memory_order_release);
-                    }
-                }
-                if (soundMgrPtr != 0U) {
+                OpeningSkipAudioCleanupActive().store(true, std::memory_order_release);
+                if (const uint32_t soundMgrPtr = resolveSoundMgrPtr(); soundMgrPtr != 0U) {
                     (void)TryFadeOutNsmb2OpeningDemoBgm(memory, soundMgrPtr);
                 }
             }
@@ -795,9 +805,22 @@ void Nsmb2CheatsUpdate(const StarboardCtr::TitleCheatMemory& memory) noexcept {
             const bool triggered = TryTriggerNsmb2TitleAttractSkip(memory, *uiAddrs);
             if (triggered) {
                 TitleAttractSkipPending().store(false, std::memory_order_release);
+                if (const uint32_t soundMgrPtr = resolveSoundMgrPtr(); soundMgrPtr != 0U) {
+                    (void)TryFadeOutNsmb2TitleAttractSfx(memory, soundMgrPtr);
+                }
             }
         }
         snap = ReadNsmb2UiGuestSnapshot(memory, *uiAddrs);
+        if (OpeningSkipAudioCleanupActive().load(std::memory_order_acquire)) {
+            if (snap.Valid && snap.Scene == Nsmb2SceneId::OpeningDemo &&
+                snap.OpeningDemoEndPhase != 0U) {
+                if (const uint32_t soundMgrPtr = resolveSoundMgrPtr(); soundMgrPtr != 0U) {
+                    (void)TryFadeOutNsmb2OpeningDemoBgm(memory, soundMgrPtr);
+                }
+            } else {
+                OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
+            }
+        }
         if (const int32_t pauseBtnId = PendingPauseButtonId().load(std::memory_order_acquire);
             pauseBtnId >= 0) {
             if (!snap.Valid || snap.Scene != Nsmb2SceneId::CourseSelect ||
@@ -846,6 +869,7 @@ void Nsmb2CheatsResetIdleState() noexcept {
     CoopHooks().ResetIdleState();
     GameplayCheats().ResetIdleState();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
     CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
@@ -866,6 +890,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     CoopHooks().NoteStateRestored();
     GameplayCheats().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
     CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
@@ -892,6 +917,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     CoopHooks().NoteStateRestored();
     GameplayCheats().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
+    OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
     PendingPauseButtonId().store(-1, std::memory_order_release);
     CachedOpeningBgmSoundMgrPtr().store(0U, std::memory_order_release);
@@ -920,7 +946,8 @@ bool Nsmb2CheatsExecuteHook(uint32_t pc, StarboardCtr::TitleCheatGuestState& sta
     const bool coursePaused = P1CoursePaused().load(std::memory_order_acquire);
     if (GameplayCheats().HandlesPc(pc)) {
         auto mem = memory;
-        return GameplayCheats().ExecuteHook(pc, state, mem, nextPc, coursePaused);
+        return GameplayCheats().ExecuteHook(
+            pc, state, mem, nextPc, coursePaused, RuntimeHooks().Build());
     }
     if (CoopHooks().HandlesPc(pc)) {
         auto mem = memory;

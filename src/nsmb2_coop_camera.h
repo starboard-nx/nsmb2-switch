@@ -175,7 +175,7 @@ struct Nsmb2DynamicCameraInput {
     // Native StageCamera frame output (prior to our dynamic override).
     float NativeZoom = 1.0F;
     float ZoneMaxZoom = 1.0F;
-    Nsmb2CameraRect ZoneBounds{};      // StageCamera + 0x1C..+0x28
+    Nsmb2CameraRect ZoneBounds{};      // [StageCamera + 0xB8] + 0x00..+0x0C (ScrollLimitMgr full zone)
     Nsmb2CameraRect EffectiveBounds{}; // StageCamera + 0x2C..+0x38
     Nsmb2CameraRect NativeRect{};      // StageCamera + 0x3C..+0x48
 
@@ -809,14 +809,13 @@ class Nsmb2DynamicCoopCamera {
         out->CameraActive = (activeByte != 0U);
 
         if (!readFloat(stageCam + Off::kStageCamZoom, &out->NativeZoom) ||
-            !readRect(stageCam + Off::kStageCamZoneBounds, &out->ZoneBounds) ||
             !readRect(stageCam + Off::kStageCamEffectiveBounds, &out->EffectiveBounds) ||
             !readRect(stageCam + Off::kStageCamRect, &out->NativeRect)) {
             return false;
         }
         out->ZoneMaxZoom = out->NativeZoom;
 
-        // AreaTask state (Pause, Event/Closing, Boss/Fixed-zoom room flag).
+        // AreaTask state (Pause, Event/Closing, Boss/Fixed-zoom room flag, and full zone bounds).
         uint32_t areaTask = 0U;
         if (readPtr(kAddr.AreaTaskPtr, &areaTask)) {
             uint8_t fixedZoom = 0U;
@@ -828,6 +827,27 @@ class Nsmb2DynamicCoopCamera {
                 out->Paused = (areaState == 1U);
                 out->AreaClosingOrEvent = (areaState >= 2U);
             }
+        }
+
+        // True immutable full zone bounds live in ScrollLimitMgr::mBaseZoneBounds
+        // ([StageCamera + 0xB8] + 0x00..+0x0C), mirrored at AreaTask + 0x14..+0x20.
+        // StageCamera + 0x1C..+0x28 is UpperBoundCtrl's ground-ceiling-locked 192u rect
+        // (1.0x tall on ground stages where upper_bound == 0) and MUST NOT be used to
+        // clamp dynamic zoom! Fall back to EffectiveBounds (+0x2C) only if both pointers
+        // are unpopulated (e.g. minimal synthetic test fixtures).
+        Nsmb2CameraRect fullZone{};
+        uint32_t scrollLimitMgr = 0U;
+        if (mem.Read32(stageCam + Off::kStageCamScrollLimitMgrPtr, &scrollLimitMgr) &&
+            validPtr(scrollLimitMgr) &&
+            readRect(scrollLimitMgr + Off::kScrollLimitMgrBaseBounds, &fullZone) &&
+            fullZone.IsFiniteAndValid()) {
+            out->ZoneBounds = fullZone;
+        } else if (validPtr(areaTask) &&
+                   readRect(areaTask + Off::kAreaTaskZoneBounds, &fullZone) &&
+                   fullZone.IsFiniteAndValid()) {
+            out->ZoneBounds = fullZone;
+        } else {
+            out->ZoneBounds = out->EffectiveBounds;
         }
 
         // ZoneCameraSettings: maxZoom, zone transition countdown, Goal/Boss/Special zoom.

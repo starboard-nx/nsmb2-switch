@@ -725,8 +725,9 @@ void TestProfileAndLayoutBounds() {
                 MatchLowerRegion(profile, {98.0F, 171.2F, 222.0F, 194.8F, 512U, 512U}, false) == 1,
             "2P T_ScoreNumber_00 ([98..222]) must match LowerHudRegion 1 across 256x512, 512x128 (CN/KR), and 512x512 font sheets");
     Require(MatchLowerRegion(profile, {55.2F, 168.8F, 157.6F, 194.8F, 512U, 128U}, false) == -1 &&
+                MatchLowerRegion(profile, {57.0F, 166.5F, 171.0F, 189.0F, 512U, 128U}, false) == -1 &&
                 MatchLowerRegion(profile, {47.0F, 167.0F, 146.0F, 188.0F, 512U, 128U}, false) == -1,
-            "FileSelect_00::T_LeftBtn_00 and CoinStreetPass::T_RecordText_00 must NOT false-positive on Score LowerHudRegion 0");
+            "FileSelect_00::T_LeftBtn_00, FileSelect_00::T_WorldName_02, and CoinStreetPass::T_RecordText_00 must NOT false-positive on Score LowerHudRegion 0");
     Require(MatchLowerRegion(profile, {190.0F, 89.0F, 306.0F, 173.0F, 32U, 32U}, true, (1U << 0U)) == -1,
             "Rough 32x32 StockIcon W_Item_00 box must NOT be lifted into gameplay HUD");
     Require(MatchLowerRegion(profile, {192.5F, 93.5F, 303.5F, 172.5F, 64U, 64U}, true, (1U << 0U)) == -1,
@@ -3719,8 +3720,13 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
     const uint32_t sigPc = Nsmb2UiOffsets::kOpeningBgmSigFastPc;
     const uint32_t soundMgrPtrAddr = eurBuild.Segments.DataAddress + 0x80B0U;
     constexpr uint32_t kSoundMgrObj = 0x14200000U;
-    constexpr uint32_t kBasicSound0 = 0x14210000U;
-    constexpr uint32_t kBasicSound1 = 0x14220000U;
+    constexpr uint32_t kAudioWrapper = 0x14201000U;
+    constexpr uint32_t kPlayersArray = 0x14202000U;
+    constexpr uint32_t kBasicSoundActive = 0x14210000U;    // handle0: actively playing BGM
+    constexpr uint32_t kBasicSoundPrepared = 0x14220000U;  // handle1: pre-prepared unstarted BGM
+    constexpr uint32_t kBasicSoundSeDemo = 0x14230000U;    // PLAYER_SE_DEMO (index 4) cutscene voice/SFX
+    constexpr uint32_t kBasicSoundSeSystem = 0x14240000U;  // PLAYER_SE_SYSTEM (index 5) must stay untouched!
+    constexpr uint32_t kBasicSoundSePlayer = 0x14250000U;  // PLAYER_SE_PLAYER (index 6)
     bgmMem.PutU32(sigPc + 0x00U, Nsmb2UiOffsets::kOpeningBgmSigWord0);
     bgmMem.PutU32(sigPc + 0x04U, Nsmb2UiOffsets::kOpeningBgmSigWord1);
     bgmMem.PutU32(sigPc + 0x08U, Nsmb2UiOffsets::kOpeningBgmSigWord2);
@@ -3730,39 +3736,118 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
     bgmMem.PutU32(sigPc + Nsmb2UiOffsets::kOpeningBgmId2Off, Nsmb2UiOffsets::kOpeningBgmId2);
     bgmMem.PutU32(sigPc + Nsmb2UiOffsets::kOpeningBgmId3Off, Nsmb2UiOffsets::kOpeningBgmId3);
     bgmMem.PutU32(soundMgrPtrAddr, kSoundMgrObj);
-    bgmMem.PutU32(kSoundMgrObj + Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle0Off, kBasicSound0);
-    bgmMem.PutU32(kSoundMgrObj + Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle1Off, kBasicSound1);
-    // Handle 0 active (guards == 0); Handle 1 already stopping (guardB == 1).
-    bgmMem.PutU8(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundStopGuardAOff, 0U);
-    bgmMem.PutU32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundStopGuardBOff, 0U);
-    bgmMem.PutU32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, 99U);
-    bgmMem.PutU8(kBasicSound1 + Nsmb2UiOffsets::kBasicSoundStopGuardAOff, 0U);
-    bgmMem.PutU32(kBasicSound1 + Nsmb2UiOffsets::kBasicSoundStopGuardBOff, 1U);
-    bgmMem.PutU32(kBasicSound1 + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, 77U);
+    bgmMem.PutU32(kSoundMgrObj + Nsmb2UiOffsets::kSoundArchiveMgrPlayerWrapperOff, kAudioWrapper);
+    bgmMem.PutU32(kSoundMgrObj + Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle0Off, kBasicSoundActive);
+    bgmMem.PutU32(kSoundMgrObj + Nsmb2UiOffsets::kSoundArchiveMgrOpeningHandle1Off, kBasicSoundPrepared);
+    bgmMem.PutU32(kAudioWrapper + Nsmb2UiOffsets::kSoundPlayerWrapperCountOff, 18U);
+    bgmMem.PutU32(kAudioWrapper + Nsmb2UiOffsets::kSoundPlayerWrapperArrayOff, kPlayersArray);
+    // Initialize empty intrusive sentinel heads for all 18 SoundPlayers
+    for (uint32_t i = 0U; i < 18U; ++i) {
+        const uint32_t head = kPlayersArray + i * Nsmb2UiOffsets::kSoundPlayerStride +
+                              Nsmb2UiOffsets::kSoundPlayerListHeadOff;
+        bgmMem.PutU32(head, head);
+    }
+    auto linkSoundToPlayer = [&](uint32_t playerIdx, uint32_t basicSound) {
+        const uint32_t head = kPlayersArray + playerIdx * Nsmb2UiOffsets::kSoundPlayerStride +
+                              Nsmb2UiOffsets::kSoundPlayerListHeadOff;
+        const uint32_t node = basicSound + Nsmb2UiOffsets::kBasicSoundPlayerLinkOff;
+        bgmMem.PutU32(head, node);
+        bgmMem.PutU32(node, head);
+    };
+    auto initPlayingSound = [&](uint32_t basicSound) {
+        bgmMem.PutU32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOriginOff, 0x3F800000U); // 1.0f
+        bgmMem.PutU32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeTargetOff, 0x3F800000U); // 1.0f
+        bgmMem.PutU32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, 0U);
+        bgmMem.PutU32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, 0U);
+        bgmMem.PutU8(basicSound + Nsmb2UiOffsets::kBasicSoundStartFlagOff, 1U);
+        bgmMem.PutU8(basicSound + Nsmb2UiOffsets::kBasicSoundStartedFlagOff, 1U);
+        bgmMem.PutU8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 0U);
+        bgmMem.PutU8(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, 0U);
+        bgmMem.PutU8(basicSound + Nsmb2UiOffsets::kBasicSoundPauseStateOff, 0U);
+        bgmMem.PutU32(basicSound + Nsmb2UiOffsets::kBasicSoundUpdateCounterOff, 120U);
+    };
+    // Handle 0: actively playing BGM (mStartedFlag=1, mUpdateCounter=120)
+    initPlayingSound(kBasicSoundActive);
+    // Handle 1: pre-prepared UNSTARTED next cutscene track (mStartedFlag=0, mStartFlag=0)
+    bgmMem.PutU32(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundFadeOriginOff, 0x3F800000U);
+    bgmMem.PutU32(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundFadeTargetOff, 0x3F800000U);
+    bgmMem.PutU8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundStartFlagOff, 0U);
+    bgmMem.PutU8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundStartedFlagOff, 0U);
+    bgmMem.PutU8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 0U);
+    bgmMem.PutU8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, 0U);
+    bgmMem.PutU8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundPauseStateOff, 0U);
+    bgmMem.PutU32(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundAutoStopCounterOff, 99U);
+    // Cutscene SFX on PLAYER_SE_DEMO (4), PLAYER_SE_PLAYER (6), plus PLAYER_SE_SYSTEM (5)
+    initPlayingSound(kBasicSoundSeDemo);
+    initPlayingSound(kBasicSoundSePlayer);
+    initPlayingSound(kBasicSoundSeSystem);
+    linkSoundToPlayer(Nsmb2UiOffsets::kSoundPlayerIdxSeDemo, kBasicSoundSeDemo);
+    linkSoundToPlayer(Nsmb2UiOffsets::kSoundPlayerIdxSePlayer, kBasicSoundSePlayer);
+    linkSoundToPlayer(5U, kBasicSoundSeSystem);
 
     const uint32_t resolvedPtr = TryResolveOpeningBgmSoundMgrPtr(bgmMem, eurBuild);
     Require(resolvedPtr == soundMgrPtrAddr,
             "TryResolveOpeningBgmSoundMgrPtr must resolve SoundArchiveMgr::sInstance from ARM32 signature");
-    Require(TryFadeOutNsmb2OpeningDemoBgm(bgmMem, resolvedPtr, 20U),
-            "TryFadeOutNsmb2OpeningDemoBgm must fade active OpeningDemo SoundHandle(s)");
+    Require(TryFadeOutNsmb2OpeningDemoBgm(bgmMem, resolvedPtr, 16U),
+            "TryFadeOutNsmb2OpeningDemoBgm must fade active BGM/SFX and auto-stop pre-prepared streams");
 
-    uint8_t autoStop0 = 0U, autoStop1 = 0U;
-    uint32_t volTgt0 = 1U, volStart0 = 0U, fade0 = 0U, elapsed0 = 1U, fade1 = 0U;
-    Require(bgmMem.Read8(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, &autoStop0) &&
-                autoStop0 == 1U &&
-                bgmMem.Read32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundVolumeTargetOff, &volTgt0) &&
-                volTgt0 == 0x00000000U &&
-                bgmMem.Read32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundVolumeStartOff, &volStart0) &&
-                volStart0 == 0x3F800000U &&
-                bgmMem.Read32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, &fade0) &&
-                fade0 == 20U &&
-                bgmMem.Read32(kBasicSound0 + Nsmb2UiOffsets::kBasicSoundFadeElapsedOff, &elapsed0) &&
-                elapsed0 == 0U &&
-                bgmMem.Read8(kBasicSound1 + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, &autoStop1) &&
-                autoStop1 == 1U &&
-                bgmMem.Read32(kBasicSound1 + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, &fade1) &&
-                fade1 == 77U,
-            "TryFadeOutNsmb2OpeningDemoBgm must mirror SoundHandle::Stop writes and respect stop guards");
+    // 1. Active BGM must fade 1.0f -> 0.0f over 16 frames with mFadeOutFlag = 1!
+    uint32_t orig0 = 0U, tgt0 = 1U, frames0 = 0U, ctr0 = 1U;
+    uint8_t fadeOut0 = 0U, autoStop0 = 1U;
+    Require(bgmMem.Read32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeOriginOff, &orig0) &&
+                orig0 == 0x3F800000U &&
+                bgmMem.Read32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeTargetOff, &tgt0) &&
+                tgt0 == 0x00000000U &&
+                bgmMem.Read32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, &frames0) &&
+                frames0 == 16U &&
+                bgmMem.Read32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, &ctr0) &&
+                ctr0 == 0U &&
+                bgmMem.Read8(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeOut0) &&
+                fadeOut0 == 1U &&
+                bgmMem.Read8(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, &autoStop0) &&
+                autoStop0 == 0U,
+            "Actively playing OpeningDemo BGM must fade 1.0->0.0 over 16 frames and set mFadeOutFlag=1");
+
+    // 2. Pre-prepared UNSTARTED next track must NEVER set mStartFlag=1; must arm AutoStop Shutdown!
+    uint8_t startPrep = 1U, autoStopPrep = 0U;
+    uint32_t autoCtrPrep = 99U;
+    Require(bgmMem.Read8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundStartFlagOff, &startPrep) &&
+                startPrep == 0U &&
+                bgmMem.Read8(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, &autoStopPrep) &&
+                autoStopPrep == 1U &&
+                bgmMem.Read32(kBasicSoundPrepared + Nsmb2UiOffsets::kBasicSoundAutoStopCounterOff, &autoCtrPrep) &&
+                autoCtrPrep == 0U,
+            "Pre-prepared unstarted OpeningDemo BGM must arm mAutoStopFlag=1/counter=0 without starting playback");
+
+    // 3. Idempotency: advancing fade counter to 6 and re-calling must NOT restart the fade!
+    bgmMem.PutU32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, 6U);
+    Require(TryFadeOutNsmb2OpeningDemoBgm(bgmMem, resolvedPtr, 16U),
+            "Repeated OpeningDemo audio fade call must remain idempotent");
+    bgmMem.Read32(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, &ctr0);
+    Require(ctr0 == 6U, "Idempotent fade-out must not reset an already-running fade counter");
+
+    // 4. Cutscene SFX on PLAYER_SE_DEMO (4) & PLAYER_SE_PLAYER (6) must fade; PLAYER_SE_SYSTEM (5) untouched!
+    uint8_t fadeDemo = 0U, fadePlayer = 0U, fadeSystem = 1U;
+    Require(bgmMem.Read8(kBasicSoundSeDemo + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeDemo) &&
+                fadeDemo == 1U &&
+                bgmMem.Read8(kBasicSoundSePlayer + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadePlayer) &&
+                fadePlayer == 1U &&
+                bgmMem.Read8(kBasicSoundSeSystem + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeSystem) &&
+                fadeSystem == 0U,
+            "OpeningDemo skip must fade PLAYER_SE_DEMO & PLAYER_SE_PLAYER while leaving PLAYER_SE_SYSTEM untouched");
+
+    // 5. Title Attract skip must fade PLAYER_SE_DEMO (4) ONLY while leaving PLAYER_BGM_MAIN (0) untouched!
+    initPlayingSound(kBasicSoundActive);
+    initPlayingSound(kBasicSoundSeDemo);
+    linkSoundToPlayer(Nsmb2UiOffsets::kSoundPlayerIdxBgmMain, kBasicSoundActive);
+    Require(TryFadeOutNsmb2TitleAttractSfx(bgmMem, resolvedPtr, 16U),
+            "TryFadeOutNsmb2TitleAttractSfx must fade PLAYER_SE_DEMO");
+    uint8_t fadeBgm = 1U;
+    Require(bgmMem.Read8(kBasicSoundSeDemo + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeDemo) &&
+                fadeDemo == 1U &&
+                bgmMem.Read8(kBasicSoundActive + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeBgm) &&
+                fadeBgm == 0U,
+            "Title Attract skip must fade PLAYER_SE_DEMO while keeping Title BGM playing");
 }
 
 void TestWave15DExtraFragmentStatesSeeding() {
@@ -4272,6 +4357,26 @@ void TestGameplayCheatsAllModesAndCoop() {
         cheats.Update(mem, eurBuild, snap, true);
         mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
         Require((flags & 0x01U) == 0U, "Hide Timer restore must NOT unhide timer inside Toad Houses");
+
+        // Cutscene guard: if game already hid N_TimerAll_00 (bit 0 == 0), toggling Hide Timer
+        // ON -> OFF must NOT falsely force bit 0 back to 1!
+        snap.IsToadHouse = false;
+        mem.Write8(kTimerPaneObj + Off::kLytPaneFlagsOff, 0x02U);
+        cheats.SetHideTimerEnabled(true);
+        cheats.Update(mem, eurBuild, snap, true);
+        Require(cheats.ShouldShiftScoreForHiddenTimer(),
+                "ShouldShiftScoreForHiddenTimer must be true when enabled and PlaySceneTop1P resolved");
+        cheats.SetHideTimerEnabled(false);
+        cheats.Update(mem, eurBuild, snap, true);
+        mem.Read8(kTimerPaneObj + Off::kLytPaneFlagsOff, &flags);
+        Require((flags & 0x01U) == 0U,
+                "Hide Timer restore must NOT unhide timer pane that was already hidden by a cutscene");
+
+        // Unresolved ROM guard: ShouldShiftScoreForHiddenTimer stays false when addresses are unresolved.
+        Nsmb2Cheats unresolvedCheats;
+        unresolvedCheats.SetHideTimerEnabled(true);
+        Require(!unresolvedCheats.ShouldShiftScoreForHiddenTimer(),
+                "ShouldShiftScoreForHiddenTimer must be false when PlaySceneTop1P has not resolved");
     }
 
     // Helper to execute a full GuestCallChain sequence triggered at WipeMgr::calc
@@ -4381,10 +4486,19 @@ void TestGameplayCheatsAllModesAndCoop() {
         Require(calls.size() == 5U &&
                     calls[0].Pc == eurAddrs->PlayerMgrStopMegaBgmPc && calls[0].R0 == kPlayerMgrObj &&
                     calls[1].Pc == kStopMegaBlink && calls[1].R0 == kP1ModelMgr &&
-                    calls[2].Pc == eurAddrs->RequestPowerupChangePc && calls[2].R0 == kP1Obj && calls[2].R1 == 2U &&
+                    calls[2].Pc == eurAddrs->RequestPowerupChangePc && calls[2].R0 == kP1Obj && calls[2].R1 == 1U &&
                     calls[3].Pc == kStopMegaBlink && calls[3].R0 == kP2ModelMgr &&
-                    calls[4].Pc == eurAddrs->RequestPowerupChangePc && calls[4].R0 == kP2Obj && calls[4].R1 == 2U,
-                "Leaving Mega Mushroom in 2P Co-op must stop Mega BGM once, stop Mega blink on both models, and transition both players to Fire Flower");
+                    calls[4].Pc == eurAddrs->RequestPowerupChangePc && calls[4].R0 == kP2Obj && calls[4].R1 == 1U,
+                "Leaving Mega Mushroom toward Fire Flower in 2P Co-op must stop Mega BGM once, stop Mega blink on both models, and shrink cleanly to Super (1) first");
+        mem.Write8(kP1Obj + Off::kPlayerPowerup, 1U);
+        mem.Write8(kP1Obj + Off::kPlayerNextPowerup, 1U);
+        mem.Write8(kP2Obj + Off::kPlayerPowerup, 1U);
+        mem.Write8(kP2Obj + Off::kPlayerNextPowerup, 1U);
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 2U &&
+                    calls[0].Pc == eurAddrs->RequestPowerupChangePc && calls[0].R0 == kP1Obj && calls[0].R1 == 2U &&
+                    calls[1].Pc == eurAddrs->RequestPowerupChangePc && calls[1].R0 == kP2Obj && calls[1].R1 == 2U,
+                "After Mega Shrink completes to Super (1), both P1 and P2 must immediately transition to Fire Flower (2)");
 
         // Super Star (9): both P1 (silent=0) & P2 (silent=1) startStarman(660), refresh < 240 -> 600,
         // and cleanly stopStarman on both when switched to Off!
@@ -4420,9 +4534,9 @@ void TestGameplayCheatsAllModesAndCoop() {
         cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::GoldBlock));
         calls = runHookFrame(cheats, kWipeTopObj, false);
         Require(calls.size() == 2U &&
-                    calls[0].Pc == eurAddrs->EquipGoldBlockPc && calls[0].R0 == kP1Obj && calls[0].R1 == 0U &&
-                    calls[1].Pc == eurAddrs->EquipGoldBlockPc && calls[1].R0 == kP2Obj && calls[1].R1 == 1U,
-                "Gold Block must call equipGoldBlock on both P1 (SFX on) and P2 (silent=1)");
+                    calls[0].Pc == eurAddrs->EquipGoldBlockPc && calls[0].R0 == kP1Obj && calls[0].R1 == 0U && calls[0].R2 == 0U &&
+                    calls[1].Pc == eurAddrs->EquipGoldBlockPc && calls[1].R0 == kP2Obj && calls[1].R1 == 0U && calls[1].R2 == 0U,
+                "Gold Block must call equipGoldBlock(0, 0) on both P1 and P2 so P2 initializes mGoldBlockCoins=100 and equip state");
         mem.Write32(kP1Obj + Off::kPlayerFlags5, Off::kPlayerFlag5GoldBlock);
         mem.Write16(kP1Obj + Off::kPlayerGoldBlockCoins, 20U);
         mem.Write32(kP2Obj + Off::kPlayerFlags5, Off::kPlayerFlag5GoldBlock);
@@ -4450,7 +4564,22 @@ void TestGameplayCheatsAllModesAndCoop() {
                     calls[1].Pc == eurAddrs->RequestPowerupChangePc && calls[1].R0 == kP2Obj && calls[1].R1 == 5U,
                 "Once Gold Block clears, both P1 and P2 must grow to Mega Mushroom (5)");
 
-        // World Map safe sync: writes Small..SuperLeaf & InvincibilityLeaf to GameInfo P1 & P2,
+        // Switching Mega Mushroom -> Off must cleanly shrink both P1 & P2 back to Super (1)!
+        mem.Write8(kP1Obj + Off::kPlayerPowerup, 5U);
+        mem.Write8(kP1Obj + Off::kPlayerNextPowerup, 5U);
+        mem.Write8(kP2Obj + Off::kPlayerPowerup, 5U);
+        mem.Write8(kP2Obj + Off::kPlayerNextPowerup, 5U);
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::MegaMushroom));
+        (void)runHookFrame(cheats, kWipeTopObj, false);
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::Off));
+        calls = runHookFrame(cheats, kWipeTopObj, false);
+        Require(calls.size() == 5U &&
+                    calls[0].Pc == eurAddrs->PlayerMgrStopMegaBgmPc &&
+                    calls[2].Pc == eurAddrs->RequestPowerupChangePc && calls[2].R0 == kP1Obj && calls[2].R1 == 1U &&
+                    calls[4].Pc == eurAddrs->RequestPowerupChangePc && calls[4].R0 == kP2Obj && calls[4].R1 == 1U,
+                "Switching Mega Mushroom -> Off must cleanly shrink both P1 and P2 back to Super (1)");
+
+        // World Map safe sync: writes Small..SuperLeaf (and maps InvincibilityLeaf -> SuperLeaf) to GameInfo P1 & P2,
         // NEVER writes Mega / GoldFlower / SuperStar / GoldBlock on World Map!
         Nsmb2UiGuestSnapshot mapSnap{};
         mapSnap.Valid = true;
@@ -4469,6 +4598,12 @@ void TestGameplayCheatsAllModesAndCoop() {
         mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP2, &giP2);
         Require(giP1 == 4U && giP2 == 4U,
                 "World Map safe sync must NEVER write course-only Mega Mushroom (5) to GameInfo");
+        cheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::InvincibilityLeaf));
+        cheats.Update(mem, eurBuild, mapSnap, true);
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP1, &giP1);
+        mem.Read8(kGameInfoObj + Off::kGameInfoPowerupP2, &giP2);
+        Require(giP1 == 4U && giP2 == 4U,
+                "World Map safe sync must map Invincibility Leaf to vanilla Super Leaf (4) on World Map");
     }
 
     // 2d. Verify ARM32 pattern-scan fallback for patched/fan-translated ROMs!
@@ -4650,6 +4785,79 @@ void TestGameplayCheatsAllModesAndCoop() {
         Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelSetPowerupHookPc, st, patMem, &nextPc) &&
                     regs[1] == 5U && megaCheats.GetStats().MegaModelFallbacks == 1U,
                 "Courses with loaded Mario_Big must use authentic BodyModels[4] untouched");
+
+        // Turning Select Power-Up OFF while player is still Mega must keep all 4 vtable hooks
+        // alive (ShouldUpdate == true!) until Mega finishes, then cleanly revert all 4 slots!
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrMegaArchive, 0U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrBodySlot4, 0U);
+        patMem.Write32(kM1Obj + nsmb2_cheats::Offsets::kModelMgrHeadSlot4, 0U);
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerPowerup, 5U);
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerNextPowerup, 5U);
+        megaCheats.SetSelectPowerup(static_cast<uint8_t>(Nsmb2PowerupCheat::Off));
+        Require(megaCheats.ShouldUpdate(),
+                "ShouldUpdate must stay true while Mega fallback vtable hooks are patched");
+        megaCheats.Update(patMem, nullptr, courseSnap, true);
+        patMem.Read32(0x0056A200U + 0x5CU, &patched5c);
+        Require(megaCheats.GetStats().MegaFallbackHooksPatched &&
+                    patched5c == nsmb2_cheats::kCheatModelSetPowerupHookPc,
+                "Mega vtable hooks must stay patched while player is still Mega after cheat turns Off");
+
+        // Once Mega finishes (setPowerup(1) + curPowerup=1, nextPowerup=1), all 4 slots revert!
+        regs[0] = kM1Obj;
+        regs[1] = 1U;
+        Require(megaCheats.ExecuteHook(nsmb2_cheats::kCheatModelSetPowerupHookPc, st, patMem, &nextPc),
+                "Final Mega shrink setPowerup(1) must execute cleanly");
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerPowerup, 1U);
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerNextPowerup, 1U);
+        megaCheats.Update(patMem, nullptr, courseSnap, true);
+        patMem.Read32(0x0056A200U + 0x5CU, &patched5c);
+        patMem.Read32(0x0056A200U + 0x7CU, &patched7c);
+        patMem.Read32(0x0056A200U + 0x80U, &patched80);
+        patMem.Read32(0x0056A200U + 0x94U, &patched94);
+        Require(!megaCheats.GetStats().MegaFallbackHooksPatched &&
+                    !megaCheats.ShouldUpdate() &&
+                    patched5c == 0x00100E00U &&
+                    patched7c == 0x00100E80U &&
+                    patched80 == 0x00100EC0U &&
+                    patched94 == 0x00100E40U,
+                "Once Mega ends with cheats Off, all 4 dPlayerModel_c vtable slots must cleanly revert and ShouldUpdate become false");
+
+        // Savestate restore safety: simulate loading a Mega savestate (with 0xFFFF02B8..C4
+        // baked into guest vtable and curPowerup=5, NULL BodyModels[4]) into a fresh Nsmb2Cheats
+        // instance with ALL cheats Off! Must survive immediate ExecuteHook, re-track 3.5x scale,
+        // and revert all 4 slots cleanly upon exiting Course!
+        patMem.Write32(0x0056A200U + 0x5CU, nsmb2_cheats::kCheatModelSetPowerupHookPc);
+        patMem.Write32(0x0056A200U + 0x7CU, nsmb2_cheats::kCheatModelStartMegaBlinkHookPc);
+        patMem.Write32(0x0056A200U + 0x80U, nsmb2_cheats::kCheatModelStopMegaBlinkHookPc);
+        patMem.Write32(0x0056A200U + 0x94U, nsmb2_cheats::kCheatModelGetWorldScaleHookPc);
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerPowerup, 5U);
+        patMem.Write8(kP1Obj + nsmb2_cheats::Offsets::kPlayerNextPowerup, 5U);
+        Nsmb2Cheats restoredCheats;
+        restoredCheats.SetAddressesForTest(scanned);
+        restoredCheats.NoteStateRestored();
+        Require(restoredCheats.ShouldUpdate(),
+                "NoteStateRestored must arm one-shot post-restore hook probe even with all cheats Off");
+        regs[0] = kM1Obj;
+        Require(restoredCheats.ExecuteHook(nsmb2_cheats::kCheatModelGetWorldScaleHookPc, st, patMem, &nextPc) &&
+                    nextPc == 0x00100E40U,
+                "ExecuteHook immediately after savestate restore must never return 0 / crash");
+        restoredCheats.Update(patMem, nullptr, courseSnap, true);
+        Require(restoredCheats.GetStats().MegaFallbackHooksPatched && restoredCheats.ShouldUpdate(),
+                "Post-restore probe must adopt patched Mega vtable slots and keep them alive during Mega");
+        regs[0] = kM1Obj;
+        Require(restoredCheats.ExecuteHook(nsmb2_cheats::kCheatModelGetWorldScaleHookPc, st, patMem, &nextPc) &&
+                    regs[0] == (0x00100E40U - 0x0CU),
+                "Restored Mega savestate must re-track modelMgr and preserve 3.5x world scale");
+        Nsmb2UiGuestSnapshot mapSnap2{};
+        mapSnap2.Valid = true;
+        mapSnap2.Scene = Nsmb2SceneId::CourseSelect;
+        restoredCheats.Update(patMem, nullptr, mapSnap2, true);
+        patMem.Read32(0x0056A200U + 0x5CU, &patched5c);
+        patMem.Read32(0x0056A200U + 0x94U, &patched94);
+        Require(!restoredCheats.GetStats().MegaFallbackHooksPatched &&
+                    !restoredCheats.ShouldUpdate() &&
+                    patched5c == 0x00100E00U && patched94 == 0x00100E40U,
+                "Exiting Course after restored Mega savestate must revert all 4 vtable slots and return to idle");
     }
 }
 

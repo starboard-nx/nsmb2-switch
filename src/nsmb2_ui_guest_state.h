@@ -468,12 +468,14 @@ inline constexpr uint32_t kSaveSlotExistsOff = 0x0421U;
 
 // OpeningDemoMgr offsets (verified at 0x003A1390, 0x003A24A8..0x003A2B70, 0x003A5530..0x003A5758):
 //   +0x0010: u8 mode (0 = ScOpeningDemo cutscene, 1 = ScTitleMenu backdrop)
+//   +0x0013: u8 soundMute (nonzero suppresses OpeningDemoMgr::updateSounds)
 //   +0x3158: u32 total demo frame counter
 //   +0x6578: u8 endPhase (0 = playing, 1 = countdown to fadeout, 2 = fading out)
 //   +0x6579: u8 titleDemoState (0 = normal Title menu, 1..5 = Peach's Castle attract cutscene)
 //   +0x6590: u32 endDelay countdown before fadeout begins
 //   +0x6594: s32 titleTimer countdown (900 idle frames in state 0; 120 end-hold frames in state 4)
 inline constexpr uint32_t kOpeningDemoModeOff = 0x0010U;
+inline constexpr uint32_t kOpeningDemoSoundMuteOff = 0x0013U;
 inline constexpr uint32_t kOpeningDemoFrameOff = 0x3158U;
 inline constexpr uint32_t kOpeningDemoEndPhaseOff = 0x6578U;
 inline constexpr uint32_t kOpeningDemoTitleStateOff = 0x6579U;
@@ -481,18 +483,42 @@ inline constexpr uint32_t kOpeningDemoEndDelayOff = 0x6590U;
 inline constexpr uint32_t kOpeningDemoTitleTimerOff = 0x6594U;
 inline constexpr uint32_t kOpeningDemoSkipReadyMinFrame = 30U;
 
-// Verified EUR BgmMgr::handleOpeningDemoBgm (0x0028B644) + SoundHandle::Stop
-// (0x001390C0 -> 0x00199CE0 + 0x0019A1CC): OpeningDemo alternates its 4 BGM
-// streams (0x0100005E..0x01000061) across SoundArchiveMgr +0x2C and +0x30.
+// Verified across all 10 worldwide retail builds (EUR BgmMgr::handleOpeningDemoBgm
+// 0x0028B644, nw::snd::internal::BasicSound::Stop 0x00199EFC, Update 0x0019A214,
+// SoundArchivePlayer::GetSoundPlayer 0x00196FB8):
+//   - SoundArchiveMgr +0x24 = sead::AudioMgr wrapper* (+0x24 = u32 playerCount,
+//     +0x28 = SoundPlayer* array, stride 0x48, +0x04 = intrusive mSoundList head,
+//     BasicSound* = node - 0xDC).
+//   - SoundArchiveMgr +0x2C / +0x30 = double-buffered OpeningDemo BGM handles.
+//   - BasicSound +0x64 mFadeVolume.mOrigin (f32), +0x68 mTarget (f32),
+//     +0x6C mFrame (s32), +0x70 mCounter (s32), +0x85 mStartFlag (u8),
+//     +0x86 mStartedFlag (u8), +0x87 mAutoStopFlag (u8), +0x88 mFadeOutFlag (u8),
+//     +0x8B mPauseState (u8), +0x8C mUnpauseFlag (u8), +0x90 mAutoStopCounter (s32),
+//     +0x94 mUpdateCounter (u32).
+inline constexpr uint32_t kSoundArchiveMgrPlayerWrapperOff = 0x24U;
 inline constexpr uint32_t kSoundArchiveMgrOpeningHandle0Off = 0x2CU;
 inline constexpr uint32_t kSoundArchiveMgrOpeningHandle1Off = 0x30U;
-inline constexpr uint32_t kBasicSoundVolumeTargetOff = 0x64U;
-inline constexpr uint32_t kBasicSoundVolumeStartOff = 0x68U;
+inline constexpr uint32_t kSoundPlayerWrapperCountOff = 0x24U;
+inline constexpr uint32_t kSoundPlayerWrapperArrayOff = 0x28U;
+inline constexpr uint32_t kSoundPlayerStride = 0x48U;
+inline constexpr uint32_t kSoundPlayerListHeadOff = 0x04U;
+inline constexpr uint32_t kBasicSoundPlayerLinkOff = 0xDCU;
+inline constexpr uint32_t kSoundPlayerIdxBgmMain = 0U;
+inline constexpr uint32_t kSoundPlayerIdxSeDemo = 4U;
+inline constexpr uint32_t kSoundPlayerIdxSePlayer = 6U;
+inline constexpr uint32_t kSoundPlayerIdxSePlayerJump = 7U;
+inline constexpr uint32_t kBasicSoundFadeOriginOff = 0x64U;
+inline constexpr uint32_t kBasicSoundFadeTargetOff = 0x68U;
 inline constexpr uint32_t kBasicSoundFadeFramesOff = 0x6CU;
-inline constexpr uint32_t kBasicSoundFadeElapsedOff = 0x70U;
-inline constexpr uint32_t kBasicSoundAutoStopFlagOff = 0x85U;
-inline constexpr uint32_t kBasicSoundStopGuardAOff = 0x88U;
-inline constexpr uint32_t kBasicSoundStopGuardBOff = 0x94U;
+inline constexpr uint32_t kBasicSoundFadeCounterOff = 0x70U;
+inline constexpr uint32_t kBasicSoundStartFlagOff = 0x85U;
+inline constexpr uint32_t kBasicSoundStartedFlagOff = 0x86U;
+inline constexpr uint32_t kBasicSoundAutoStopFlagOff = 0x87U;
+inline constexpr uint32_t kBasicSoundFadeOutFlagOff = 0x88U;
+inline constexpr uint32_t kBasicSoundPauseStateOff = 0x8BU;
+inline constexpr uint32_t kBasicSoundUnpauseFlagOff = 0x8CU;
+inline constexpr uint32_t kBasicSoundAutoStopCounterOff = 0x90U;
+inline constexpr uint32_t kBasicSoundUpdateCounterOff = 0x94U;
 inline constexpr uint32_t kOpeningBgmSigFastPc = 0x0028B664U;
 inline constexpr uint32_t kOpeningBgmSigWord0 = 0xE280602CU; // add r6, r0, #0x2c
 inline constexpr uint32_t kOpeningBgmSigWord1 = 0xE2805030U; // add r5, r0, #0x30
@@ -506,7 +532,7 @@ inline constexpr uint32_t kOpeningBgmId0 = 0x0100005EU;
 inline constexpr uint32_t kOpeningBgmId1 = 0x0100005FU;
 inline constexpr uint32_t kOpeningBgmId2 = 0x01000060U;
 inline constexpr uint32_t kOpeningBgmId3 = 0x01000061U;
-inline constexpr uint32_t kOpeningBgmFadeFrames = 20U;
+inline constexpr uint32_t kOpeningBgmFadeFrames = 16U;
 
 // WipeMgr / FaderBase offsets (verified 0x002554D8..0x00255648, 0x0043759C..0x00437724,
 // 0x0038E944..0x0038E9A0, 0x004B2F9C):
@@ -1706,6 +1732,7 @@ template <typename Memory>
         endPhase != 0U) {
         return false;
     }
+    (void)memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoSoundMuteOff, 1U);
     if (!memory.Write32(demoPtr + Nsmb2UiOffsets::kOpeningDemoEndDelayOff, 0U)) {
         return false;
     }
@@ -1771,10 +1798,169 @@ template <typename Memory>
     return 0U;
 }
 
-// Smoothly fades out and auto-stops any active OpeningDemo BGM stream on
-// SoundArchiveMgr's two dedicated OpeningDemo handles (+0x2C and +0x30),
-// mirroring NSMB2's exact leaf SoundHandle::Stop writes (EUR 0x001390C0 ->
-// 0x00199CE0 + 0x0019A1CC) so World 1 Map BGM starts cleanly after a cutscene skip.
+// Cleanly fades out an active nw::snd::internal::BasicSound (or immediately
+// arms AutoStop shutdown for unstarted/pre-prepared or paused sounds without
+// ever triggering playback!), mirroring nw::snd::internal::BasicSound::Stop
+// (EUR 0x00199EFC) and BasicSound::Update (0x0019A214). Idempotent across frames.
+template <typename Memory>
+[[nodiscard]] inline bool TryFadeOutNsmb2BasicSound(
+    const Memory& memory, uint32_t basicSound, uint32_t fadeFrames) noexcept {
+    if (!ui_detail::IsValidGuestPtr(basicSound)) {
+        return false;
+    }
+    uint8_t startFlag = 0U;
+    uint8_t startedFlag = 0U;
+    uint8_t autoStopFlag = 0U;
+    uint8_t fadeOutFlag = 0U;
+    uint8_t pauseState = 0U;
+    if (!memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundStartFlagOff, &startFlag) ||
+        !memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundStartedFlagOff, &startedFlag) ||
+        !memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, &autoStopFlag) ||
+        !memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, &fadeOutFlag) ||
+        !memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundPauseStateOff, &pauseState)) {
+        return false;
+    }
+
+    const auto armImmediateShutdown = [&]() noexcept -> bool {
+        if (startFlag != 0U) {
+            (void)memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundStartFlagOff, 0U);
+        }
+        if (autoStopFlag != 0U && pauseState == 0U) {
+            uint32_t curAutoCtr = 1U;
+            if (memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopCounterOff, &curAutoCtr) &&
+                curAutoCtr == 0U) {
+                return true; // Already armed for immediate Shutdown()
+            }
+        }
+        (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopCounterOff, 0U);
+        (void)memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundPauseStateOff, 0U);
+        // Write mAutoStopFlag LAST so BasicSound::Update sees mAutoStopCounter==0.
+        return memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 1U);
+    };
+
+    // Unstarted / pre-prepared streams (mStartedFlag == 0) MUST NOT be faded in
+    // or started; arm mAutoStopFlag so BasicSound::Update calls Shutdown() cleanly
+    // on the next audio tick before playback ever begins.
+    if (startedFlag == 0U || fadeFrames == 0U || pauseState == 2U) {
+        return armImmediateShutdown();
+    }
+
+    uint32_t originRaw = 0x3F800000U;
+    uint32_t targetRaw = 0x3F800000U;
+    uint32_t frameRaw = 0U;
+    uint32_t counterRaw = 0U;
+    if (!memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOriginOff, &originRaw) ||
+        !memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeTargetOff, &targetRaw) ||
+        !memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, &frameRaw) ||
+        !memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, &counterRaw)) {
+        return false;
+    }
+    float origin = std::bit_cast<float>(originRaw);
+    float target = std::bit_cast<float>(targetRaw);
+    if (!std::isfinite(origin)) {
+        origin = 1.0F;
+    }
+    if (!std::isfinite(target)) {
+        target = 1.0F;
+    }
+    const int32_t frame = static_cast<int32_t>(frameRaw);
+    const int32_t counter = static_cast<int32_t>(counterRaw);
+
+    // Idempotency guard: already fading cleanly to 0 within fadeFrames.
+    if (fadeOutFlag != 0U && target <= 0.0001F && frame > 0 &&
+        (frame - counter) <= static_cast<int32_t>(fadeFrames)) {
+        return true;
+    }
+
+    float curVol = target;
+    if (frame > 0 && counter < frame) {
+        const float ratio = (counter > 0)
+                                ? (static_cast<float>(counter) / static_cast<float>(frame))
+                                : 0.0F;
+        curVol = origin + (target - origin) * ratio;
+    }
+    curVol = std::clamp(curVol, 0.0F, 1.0F);
+    const int32_t scaledFrames = static_cast<int32_t>(curVol * static_cast<float>(fadeFrames));
+    if (scaledFrames <= 0) {
+        return armImmediateShutdown();
+    }
+
+    (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOriginOff,
+                         std::bit_cast<uint32_t>(curVol));
+    (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeTargetOff, 0x00000000U);
+    (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeFramesOff,
+                         static_cast<uint32_t>(scaledFrames));
+    (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeCounterOff, 0U);
+    (void)memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 0U);
+    (void)memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundPauseStateOff, 0U);
+    (void)memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundUnpauseFlagOff, 0U);
+    // Write mFadeOutFlag LAST so BasicSound::Update sees the complete fade ramp.
+    return memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundFadeOutFlagOff, 1U);
+}
+
+// Walks SoundArchivePlayer's SoundPlayer intrusive lists for the requested
+// player indices and smoothly fades/stops every sound on them (excluding
+// PLAYER_SE_SYSTEM). Safe against concurrent audio-thread mutation via a
+// bounded hop cap and pointer validation.
+template <typename Memory>
+[[nodiscard]] inline bool TryFadeOutNsmb2SoundPlayers(
+    const Memory& memory, uint32_t soundArchiveMgrPtrAddr,
+    std::initializer_list<uint32_t> playerIndices,
+    uint32_t fadeFrames = Nsmb2UiOffsets::kOpeningBgmFadeFrames) noexcept {
+    if (!ui_detail::IsValidGuestPtr(soundArchiveMgrPtrAddr)) {
+        return false;
+    }
+    uint32_t soundMgr = 0U;
+    uint32_t wrapper = 0U;
+    uint32_t playerCount = 0U;
+    uint32_t playersBase = 0U;
+    if (!memory.Read32(soundArchiveMgrPtrAddr, &soundMgr) ||
+        !ui_detail::IsValidGuestPtr(soundMgr) ||
+        !memory.Read32(soundMgr + Nsmb2UiOffsets::kSoundArchiveMgrPlayerWrapperOff, &wrapper) ||
+        !ui_detail::IsValidGuestPtr(wrapper) ||
+        !memory.Read32(wrapper + Nsmb2UiOffsets::kSoundPlayerWrapperCountOff, &playerCount) ||
+        playerCount == 0U || playerCount > 32U ||
+        !memory.Read32(wrapper + Nsmb2UiOffsets::kSoundPlayerWrapperArrayOff, &playersBase) ||
+        !ui_detail::IsValidGuestPtr(playersBase)) {
+        return false;
+    }
+    bool fadedAny = false;
+    for (const uint32_t idx : playerIndices) {
+        if (idx >= playerCount) {
+            continue;
+        }
+        const uint32_t head = playersBase + idx * Nsmb2UiOffsets::kSoundPlayerStride +
+                              Nsmb2UiOffsets::kSoundPlayerListHeadOff;
+        uint32_t node = 0U;
+        if (!memory.Read32(head, &node)) {
+            continue;
+        }
+        for (uint32_t hops = 0U; hops < 24U && node != head; ++hops) {
+            if (!ui_detail::IsValidGuestPtr(node) ||
+                node <= Nsmb2UiOffsets::kBasicSoundPlayerLinkOff) {
+                break;
+            }
+            uint32_t nextNode = 0U;
+            if (!memory.Read32(node, &nextNode)) {
+                break;
+            }
+            const uint32_t basicSound = node - Nsmb2UiOffsets::kBasicSoundPlayerLinkOff;
+            if (TryFadeOutNsmb2BasicSound(memory, basicSound, fadeFrames)) {
+                fadedAny = true;
+            }
+            if (nextNode == node) {
+                break;
+            }
+            node = nextNode;
+        }
+    }
+    return fadedAny;
+}
+
+// Smoothly fades out active OpeningDemo BGM & cutscene SFX/voices and cleanly
+// cancels any pre-prepared unstarted BGM stream on SoundArchiveMgr +0x2C/+0x30
+// plus PLAYER_BGM_MAIN (0), PLAYER_SE_DEMO (4), PLAYER_SE_PLAYER (6), and
+// PLAYER_SE_PLAYER_JUMP (7) so zero cutscene audio bleeds onto World 1 Map.
 template <typename Memory>
 [[nodiscard]] inline bool TryFadeOutNsmb2OpeningDemoBgm(
     const Memory& memory, uint32_t soundArchiveMgrPtrAddr,
@@ -1795,23 +1981,33 @@ template <typename Memory>
             !ui_detail::IsValidGuestPtr(basicSound)) {
             continue;
         }
-        if (!memory.Write8(basicSound + Nsmb2UiOffsets::kBasicSoundAutoStopFlagOff, 1U)) {
-            continue;
-        }
-        fadedAny = true;
-        uint8_t guardA = 1U;
-        uint32_t guardB = 1U;
-        if (memory.Read8(basicSound + Nsmb2UiOffsets::kBasicSoundStopGuardAOff, &guardA) &&
-            guardA == 0U &&
-            memory.Read32(basicSound + Nsmb2UiOffsets::kBasicSoundStopGuardBOff, &guardB) &&
-            guardB == 0U) {
-            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundVolumeTargetOff, 0x00000000U);
-            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundVolumeStartOff, 0x3F800000U);
-            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeElapsedOff, 0U);
-            (void)memory.Write32(basicSound + Nsmb2UiOffsets::kBasicSoundFadeFramesOff, fadeFrames);
+        if (TryFadeOutNsmb2BasicSound(memory, basicSound, fadeFrames)) {
+            fadedAny = true;
         }
     }
+    if (TryFadeOutNsmb2SoundPlayers(
+            memory, soundArchiveMgrPtrAddr,
+            {Nsmb2UiOffsets::kSoundPlayerIdxBgmMain,
+             Nsmb2UiOffsets::kSoundPlayerIdxSeDemo,
+             Nsmb2UiOffsets::kSoundPlayerIdxSePlayer,
+             Nsmb2UiOffsets::kSoundPlayerIdxSePlayerJump},
+            fadeFrames)) {
+        fadedAny = true;
+    }
     return fadedAny;
+}
+
+// Fades out Title Attract cutscene SFX on PLAYER_SE_DEMO (index 4 ONLY, leaving
+// Title BGM on PLAYER_BGM_MAIN untouched), mirroring Nintendo's native skip at
+// EUR 0x0028BB98.
+template <typename Memory>
+[[nodiscard]] inline bool TryFadeOutNsmb2TitleAttractSfx(
+    const Memory& memory, uint32_t soundArchiveMgrPtrAddr,
+    uint32_t fadeFrames = Nsmb2UiOffsets::kOpeningBgmFadeFrames) noexcept {
+    return TryFadeOutNsmb2SoundPlayers(
+        memory, soundArchiveMgrPtrAddr,
+        {Nsmb2UiOffsets::kSoundPlayerIdxSeDemo},
+        fadeFrames);
 }
 
 // Safely transitions ScTitleMenu's Peach's Castle attract cutscene (state 3)
@@ -1841,6 +2037,7 @@ template <typename Memory>
         titleState != 3U) {
         return false;
     }
+    (void)memory.Write8(demoPtr + Nsmb2UiOffsets::kOpeningDemoSoundMuteOff, 1U);
     if (!memory.Write32(demoPtr + Nsmb2UiOffsets::kOpeningDemoTitleTimerOff, 0xFFFFFFFFU)) {
         return false;
     }
