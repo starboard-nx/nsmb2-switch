@@ -2200,10 +2200,10 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
         const std::string stageLabel = hasCourseName
             ? FormatCourseLabel(mSnap.CourseWorld, mSnap.CourseStage, lang)
             : std::string{};
-        float titleSz = (isThreeBtn ? 22.0F : 24.5F) * s;
+        float titleSz = (isThreeBtn ? 28.0F : 32.0F) * s;
         float titleW = 0.0F;
         if (hasCourseName && !stageLabel.empty()) {
-            const float maxTitleW = 240.0F * s;
+            const float maxTitleW = 320.0F * s;
             auto ts = canvas.MeasureText(Font::Title, titleSz, stageLabel);
             if (ts.W > maxTitleW && ts.W > 1.0F) {
                 titleSz *= (maxTitleW / ts.W);
@@ -2213,16 +2213,16 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
         }
 
         const bool hasStarCoins = mSnap.CourseStarCoinsValid || mCollected[0] || mCollected[1] || mCollected[2];
-        const float coinDiam = (isThreeBtn ? 30.0F : 34.0F) * s;
-        const float coinGap = 5.0F * s;
+        const float coinDiam = (isThreeBtn ? 40.0F : 46.0F) * s;
+        const float coinGap = 7.0F * s;
         const float coinsW = hasStarCoins ? (3.0F * coinDiam + 2.0F * coinGap) : 0.0F;
 
         const bool hasBest = mSnap.CourseInfoValid && !mSnap.CourseIsCoinRush;
         char bestBuf[48]{};
         std::string_view bestStr{};
-        float bestSz = (isThreeBtn ? 18.5F : 20.5F) * s;
-        const float bestIconSz = (isThreeBtn ? 21.0F : 24.0F) * s;
-        const float bestIconGap = 6.0F * s;
+        float bestSz = (isThreeBtn ? 24.0F : 27.5F) * s;
+        const float bestIconSz = (isThreeBtn ? 28.0F : 32.0F) * s;
+        const float bestIconGap = 8.0F * s;
         float bestW = 0.0F;
         if (hasBest) {
             const std::string_view bestLbl = tr("Best");
@@ -2235,7 +2235,7 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
                               static_cast<int>(bestLbl.size()), bestLbl.data());
             }
             bestStr = bestBuf;
-            const float maxBestTextW = 148.0F * s;
+            const float maxBestTextW = 210.0F * s;
             auto bts = canvas.MeasureText(Font::Title, bestSz, bestStr);
             if (bts.W > maxBestTextW && bts.W > 1.0F) {
                 bestSz *= (maxBestTextW / bts.W);
@@ -2246,8 +2246,8 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
 
         const bool hasReserve = mSnap.ReserveItemValid;
         const uint8_t reserveCount = (mIs2PCourse || mSnap.CourseIs2P) ? 2U : 1U;
-        const float resDiam = (isThreeBtn ? 36.0F : 40.0F) * s;
-        const float resGap = 8.0F * s;
+        const float resDiam = (isThreeBtn ? 46.0F : 54.0F) * s;
+        const float resGap = 10.0F * s;
         const float reserveW = hasReserve
             ? (static_cast<float>(reserveCount) * resDiam +
                static_cast<float>(reserveCount - 1U) * resGap)
@@ -2259,7 +2259,7 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
             (bestW > 0.0F ? 1U : 0U) +
             (reserveW > 0.0F ? 1U : 0U);
         const float contentSum = titleW + coinsW + bestW + reserveW;
-        float groupGap = (isThreeBtn ? 22.0F : 28.0F) * s;
+        float groupGap = (isThreeBtn ? 26.0F : 34.0F) * s;
         if (itemCount > 1U) {
             const float gaps = static_cast<float>(itemCount - 1U);
             if (contentSum + gaps * groupGap > maxRowW) {
@@ -2383,7 +2383,7 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
                                         std::max(1.8F, 2.6F * s));
                 }
                 if (p == 0U || is2P) {
-                    const float badgeR = 6.4F * s;
+                    const float badgeR = 8.0F * s;
                     DrawSwitchDpadUpBadge(canvas, rcx + outerR * 0.72F, rcy + outerR * 0.72F,
                                           badgeR, s, animAlpha * 0.96F);
                 }
@@ -2425,35 +2425,35 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
         // Start cap dot (left end)
         const float startX = trk.X;
         const float goalX = trk.X + trk.W;
-        canvas.FillCircle(startX, trkCy + shDy, 6.2F * s, ScaleAlpha(Rgba(6, 8, 14, 150), animAlpha));
-        canvas.FillCircle(startX, trkCy, 6.2F * s, ScaleAlpha(Rgba(250, 252, 255, 248), animAlpha));
-        canvas.StrokeCircle(startX, trkCy, 6.2F * s, ScaleAlpha(Rgba(26, 32, 48, 235), animAlpha),
-                            std::max(1.2F, 1.8F * s));
+        canvas.FillCircle(startX, trkCy + shDy, 8.5F * s, ScaleAlpha(Rgba(6, 8, 14, 150), animAlpha));
+        canvas.FillCircle(startX, trkCy, 8.5F * s, ScaleAlpha(Rgba(250, 252, 255, 248), animAlpha));
+        canvas.StrokeCircle(startX, trkCy, 8.5F * s, ScaleAlpha(Rgba(26, 32, 48, 235), animAlpha),
+                            std::max(1.4F, 2.2F * s));
 
         // Checkpoint Flag along the track (original 3DS Flag.arc sprite when available)
         if (mSnap.CourseHasMidFlag) {
             const float flagX = trk.X + std::clamp(mSnap.CourseMidFlagProgress, 0.06F, 0.94F) * trk.W;
             if (mTexRadarFlag != 0U) {
-                const float flagH = 40.0F * s;
+                const float flagH = (isThreeBtn ? 46.0F : 54.0F) * s;
                 const float flagW = flagH * 0.5F;
                 const Rect fr{flagX - flagW * 0.28F, trkCy - flagH * 0.86F, flagW, flagH};
-                canvas.Image(mTexRadarFlag, {fr.X + 1.2F * s, fr.Y + shDy, fr.W, fr.H},
+                canvas.Image(mTexRadarFlag, {fr.X + 1.4F * s, fr.Y + shDy, fr.W, fr.H},
                              0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(8, 10, 16, 145), animAlpha));
                 const uint32_t flagTint = mSnap.CourseMidFlagReached
                     ? ScaleAlpha(kColWhite, animAlpha)
                     : ScaleAlpha(Rgba(168, 178, 196, 215), animAlpha);
                 canvas.Image(mTexRadarFlag, fr, 0.0F, 0.0F, 1.0F, 1.0F, flagTint);
             } else {
-                const float fTop = trkCy - 18.0F * s;
-                const float fBot = trkCy + 5.0F * s;
-                canvas.FillRect({flagX - 1.2F * s, fTop, 2.4F * s, fBot - fTop},
-                                ScaleAlpha(Rgba(242, 246, 255, 240), animAlpha), 0.8F * s);
+                const float fTop = trkCy - 24.0F * s;
+                const float fBot = trkCy + 6.0F * s;
+                canvas.FillRect({flagX - 1.5F * s, fTop, 3.0F * s, fBot - fTop},
+                                ScaleAlpha(Rgba(242, 246, 255, 240), animAlpha), 1.0F * s);
                 const uint32_t flagCol = mSnap.CourseMidFlagReached
                     ? Rgba(244, 62, 52, 255)
                     : Rgba(175, 188, 210, 225);
-                canvas.FillTriangle(flagX + 1.0F * s, fTop + 0.5F * s,
-                                    flagX + 12.5F * s, fTop + 4.8F * s,
-                                    flagX + 1.0F * s, fTop + 9.5F * s,
+                canvas.FillTriangle(flagX + 1.2F * s, fTop + 0.5F * s,
+                                    flagX + 17.0F * s, fTop + 6.4F * s,
+                                    flagX + 1.2F * s, fTop + 12.6F * s,
                                     ScaleAlpha(flagCol, animAlpha));
             }
         }
@@ -2465,7 +2465,7 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
             (mSnap.CourseStage == 13U || mSnap.CourseStage == 15U ||
              (mSnap.CourseWorld == 5U && mSnap.CourseStage == 9U));
         if (isBossStage && mTexRadarBowser != 0U) {
-            const float bw = 34.0F * s;
+            const float bw = (isThreeBtn ? 40.0F : 46.0F) * s;
             const float bh = bw * (26.0F / 32.0F);
             const float bx = goalX - bw * 0.5F;
             const float by = trkCy - bh * 0.55F;
@@ -2476,16 +2476,16 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
             canvas.Image(mTexRadarBowser, {bx, by, bw * 0.5F, bh}, 0.0F, 0.0F, 1.0F, 1.0F, bCol);
             canvas.Image(mTexRadarBowser, {bx + bw * 0.5F, by, bw * 0.5F, bh}, 1.0F, 0.0F, 0.0F, 1.0F, bCol);
         } else {
-            const float poleTop = trkCy - 21.0F * s;
-            const float poleBot = trkCy + 6.0F * s;
-            canvas.FillRect({goalX - 1.5F * s, poleTop + shDy, 3.0F * s, poleBot - poleTop},
-                            ScaleAlpha(Rgba(8, 10, 16, 145), animAlpha), 1.0F * s);
-            canvas.FillRect({goalX - 1.5F * s, poleTop, 3.0F * s, poleBot - poleTop},
-                            ScaleAlpha(Rgba(248, 250, 255, 250), animAlpha), 1.0F * s);
-            canvas.FillCircle(goalX, poleTop, 3.6F * s, ScaleAlpha(Rgba(255, 218, 58, 255), animAlpha));
-            canvas.FillTriangle(goalX + 1.4F * s, poleTop + 1.2F * s,
-                                goalX + 15.5F * s, poleTop + 6.0F * s,
-                                goalX + 1.4F * s, poleTop + 11.2F * s,
+            const float poleTop = trkCy - 27.0F * s;
+            const float poleBot = trkCy + 8.0F * s;
+            canvas.FillRect({goalX - 2.0F * s, poleTop + shDy, 4.0F * s, poleBot - poleTop},
+                            ScaleAlpha(Rgba(8, 10, 16, 145), animAlpha), 1.2F * s);
+            canvas.FillRect({goalX - 2.0F * s, poleTop, 4.0F * s, poleBot - poleTop},
+                            ScaleAlpha(Rgba(248, 250, 255, 250), animAlpha), 1.2F * s);
+            canvas.FillCircle(goalX, poleTop, 4.8F * s, ScaleAlpha(Rgba(255, 218, 58, 255), animAlpha));
+            canvas.FillTriangle(goalX + 1.8F * s, poleTop + 1.6F * s,
+                                goalX + 21.0F * s, poleTop + 8.0F * s,
+                                goalX + 1.8F * s, poleTop + 14.8F * s,
                                 ScaleAlpha(Rgba(236, 52, 42, 250), animAlpha));
         }
 
@@ -2496,19 +2496,19 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
             const float px = trk.X + std::clamp(prog, 0.0F, 1.0F) * trk.W + dxOff;
             const float py = trkCy + dyOff;
             if (tex != 0U) {
-                const float iw = 34.0F * s;
+                const float iw = (isThreeBtn ? 40.0F : 46.0F) * s;
                 const float ih = iw * aspectH;
                 const Rect ir{px - iw * 0.5F, py - ih * 0.72F, iw, ih};
-                canvas.Image(tex, {ir.X + 1.4F * s, ir.Y + shDy, ir.W, ir.H},
+                canvas.Image(tex, {ir.X + 1.6F * s, ir.Y + shDy, ir.W, ir.H},
                              0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(Rgba(8, 10, 16, 165), animAlpha));
                 canvas.Image(tex, ir, 0.0F, 0.0F, 1.0F, 1.0F, ScaleAlpha(kColWhite, animAlpha));
             } else {
-                const float dotR = 9.5F * s;
+                const float dotR = 12.5F * s;
                 canvas.FillCircle(px, py + shDy, dotR, ScaleAlpha(Rgba(8, 10, 16, 150), animAlpha));
                 canvas.FillCircle(px, py, dotR, ScaleAlpha(fallbackFill, animAlpha));
                 canvas.StrokeCircle(px, py, dotR, ScaleAlpha(Rgba(255, 250, 235, 245), animAlpha),
-                                    std::max(1.2F, 1.8F * s));
-                canvas.TextCentered(Font::Title, 12.5F * s, px, py,
+                                    std::max(1.4F, 2.2F * s));
+                canvas.TextCentered(Font::Title, 16.0F * s, px, py,
                                     ScaleAlpha(kColWhite, animAlpha), fallbackTag);
             }
         };
@@ -2516,13 +2516,13 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
                                   std::fabs(mSnap.CourseP1Progress - mSnap.CourseP2Progress) < 0.055F;
         if (mSnap.CourseP2ProgressValid) {
             drawPlayerMarker(mSnap.CourseP2Progress,
-                             closePlayers ? 9.0F * s : 0.0F,
-                             closePlayers ? -3.0F * s : 0.0F,
+                             closePlayers ? 12.0F * s : 0.0F,
+                             closePlayers ? -4.0F * s : 0.0F,
                              mTexRadarLuigi, 40.0F / 32.0F,
                              Rgba(38, 178, 68, 255), "L");
         }
         drawPlayerMarker(mSnap.CourseP1Progress,
-                         closePlayers ? -9.0F * s : 0.0F,
+                         closePlayers ? -12.0F * s : 0.0F,
                          0.0F,
                          mTexRadarMario, 1.0F,
                          Rgba(226, 40, 34, 255), "M");

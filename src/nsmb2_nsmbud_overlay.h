@@ -524,19 +524,20 @@ class Nsmb2NsmbudOverlay {
         const bool isThreeBtn = (effectiveBtns == 3U);
         out.ShowProgress = showProgress;
 
-        // Row 1 (Meta strip): cleanly beneath the yellow Pause card.
-        const float metaH = (isThreeBtn ? 42.0F : 46.0F) * s;
-        const float metaGap = (isThreeBtn ? 18.0F : 26.0F) * s;
-        const float metaW = std::min(canvasWidth - 64.0F * s, 680.0F * s);
+        // Row 1 (Meta strip): cleanly beneath the yellow Pause card, generously
+        // sized for handheld 720p and docked 1080p legibility.
+        const float metaH = (isThreeBtn ? 50.0F : 58.0F) * s;
+        const float metaGap = (isThreeBtn ? 16.0F : 22.0F) * s;
+        const float metaW = std::min(canvasWidth - 64.0F * s, 960.0F * s);
         const float metaY = card.Y + card.H + metaGap;
         out.HeaderBand = {(canvasWidth - metaW) * 0.5F, metaY, metaW, metaH};
 
         // Row 2 (Course Progress Bar): cleanly beneath Row 1 with room for
-        // original 3DS Mario/Luigi head & Checkpoint Flag sprites above track.
+        // larger original 3DS Mario/Luigi head & Checkpoint Flag sprites above track.
         if (showProgress) {
-            const float trackW = std::min(canvasWidth - 140.0F * s, 560.0F * s);
-            const float trackH = 8.0F * s;
-            const float trackOffsetFromMetaBottom = (isThreeBtn ? 48.0F : 56.0F) * s;
+            const float trackW = std::min(canvasWidth - 140.0F * s, 720.0F * s);
+            const float trackH = 12.0F * s;
+            const float trackOffsetFromMetaBottom = (isThreeBtn ? 48.0F : 64.0F) * s;
             const float maxTrackCy = canvasHeight - 36.0F * s;
             const float trackCy = std::min(metaY + metaH + trackOffsetFromMetaBottom, maxTrackCy);
             out.ProgressTrack = {
@@ -545,12 +546,12 @@ class Nsmb2NsmbudOverlay {
                 trackW,
                 trackH,
             };
-            const float footerTop = trackCy - 36.0F * s;
-            const float footerH = 56.0F * s;
+            const float footerTop = trackCy - 44.0F * s;
+            const float footerH = 68.0F * s;
             out.FooterBand = {
-                out.ProgressTrack.X - 24.0F * s,
+                out.ProgressTrack.X - 28.0F * s,
                 footerTop,
-                out.ProgressTrack.W + 48.0F * s,
+                out.ProgressTrack.W + 56.0F * s,
                 footerH,
             };
         }
@@ -1006,6 +1007,13 @@ class Nsmb2NsmbudOverlay {
             if (snap.Scene == Nsmb2SceneId::Course) {
                 if (IsPanelVisible(snap.CoursePauseTopState) ||
                     IsPanelVisible(snap.CommonWindowState)) {
+                    // Drop pause card & rounded yellow border cleanly as soon as a
+                    // Return-to-Map iris wipe begins so mTexPauseCardFrame never floats
+                    // alone on the black wipe screen while the 3DS dialog fades out.
+                    if (snap.TopWipeActive || snap.TopWipeClosed ||
+                        snap.BottomWipeActive || snap.BottomWipeClosed) {
+                        return Nsmb2OverlayMode::CutsceneClean;
+                    }
                     return Nsmb2OverlayMode::CoursePauseHideHud;
                 }
                 if (snap.TopWipeActive || input.UpperFadeAlpha >= 0.05F) {

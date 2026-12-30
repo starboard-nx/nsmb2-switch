@@ -3460,6 +3460,34 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                         "Course Pause progress track must stay cleanly inside canvas bottom margin");
             }
         }
+        // 2a-3. Course Pause Return-to-Map iris wipe must switch immediately to CutsceneClean
+        //       so mTexPauseCardFrame never floats as a lone yellow border on the black wipe!
+        {
+            Nsmb2UiGuestSnapshot confirmWipe{};
+            confirmWipe.Valid = true;
+            confirmWipe.Scene = Nsmb2SceneId::Course;
+            confirmWipe.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+            confirmWipe.CommonWindowState = Nsmb2PanelLifecycle::Active;
+            confirmWipe.CommonWindowLayoutType = 3U; // Msg2Btn "Return to Map?" confirm dialog
+            StarboardCtr::TitleOverlayInput in{};
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CoursePauseHideHud,
+                    "Steady Course Pause confirm dialog must stay in CoursePauseHideHud");
+            confirmWipe.TopWipeActive = true;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CutsceneClean,
+                    "Return-to-Map TopWipeActive must drop CoursePauseHideHud to CutsceneClean");
+            confirmWipe.TopWipeActive = false;
+            confirmWipe.BottomWipeActive = true;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CutsceneClean,
+                    "Return-to-Map BottomWipeActive must drop CoursePauseHideHud to CutsceneClean");
+            confirmWipe.BottomWipeActive = false;
+            confirmWipe.BottomWipeClosed = true;
+            Require(Nsmb2NsmbudOverlay::ClassifyMode(in, confirmWipe, false, true, false) ==
+                        Nsmb2OverlayMode::CutsceneClean,
+                    "Return-to-Map BottomWipeClosed must drop CoursePauseHideHud to CutsceneClean");
+        }
 
         // 2b. FormatCourseLabel across normal, Tower(13), Castle(15), Ghost(11), A(7), C(9),
         //     W6 Bowser Castle(5,9), Cannon(23), Rainbow(28), Mushroom(6), Flower(7), Star(8) + i18n!
