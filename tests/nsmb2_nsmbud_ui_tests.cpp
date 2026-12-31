@@ -1799,21 +1799,38 @@ void TestOverlayModesAndRendering() {
             Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && ov.Visible(),
                     "WorldMapHud returns cleanly once World Map PauseTop_00 reaches Hidden");
 
-            // Settings modal background HUD preservation: CourseHud stays visible
-            // behind Settings while swallowing ZERO buttons and emitting ZERO GuestTouch.
+            // Paused Settings HUD-strip: SettingsMenuOpen hides gameplay HUD
+            // (upper Coins/Timer + lower Lives/Score + custom Star Coins/Reserve)
+            // cleanly without eating input, then restores CourseHud on close.
             auto settingsIn = in;
             settingsIn.SettingsMenuOpen = true;
             settingsIn.Blocked = true;
             settingsIn.Held = StarboardCtr::TitleOverlayButton::Up;
             settingsIn.DpadHeld = StarboardCtr::TitleOverlayButton::Up;
             const auto setRes = ov.HandleInput(settingsIn, pauseTopDoneSnap);
-            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+            Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                        setRes.HideHud && setRes.SuppressLowerHud &&
+                        setRes.SuppressAutoModal &&
                         setRes.SwallowButtons == 0U && !setRes.GuestTouch,
-                    "SettingsMenuOpen keeps CourseHud visible behind Settings without eating input");
+                    "SettingsMenuOpen strips CourseHud behind Settings without eating input");
             RecordingCanvas setCanvas(1280.0F, 720.0F);
             ov.Draw(setCanvas, 2.12);
-            Require(setCanvas.Circles > 0 && setCanvas.FillRects >= 3,
-                    "CourseHud draws intact chrome under Settings dim scrim");
+            Require(setCanvas.Circles == 0 && setCanvas.FillRects == 0 && setCanvas.Images == 0,
+                    "CourseHud emits zero custom HUD draws while Settings is open");
+            // Closing Settings immediately restores CourseHud and clears HideHud/SuppressLowerHud.
+            settingsIn.SettingsMenuOpen = false;
+            settingsIn.Blocked = false;
+            settingsIn.Held = 0U;
+            settingsIn.DpadHeld = 0U;
+            const auto closeRes = ov.HandleInput(settingsIn, pauseTopDoneSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                        !closeRes.HideHud && !closeRes.SuppressLowerHud &&
+                        closeRes.SuppressAutoModal,
+                    "Closing Settings immediately restores CourseHud and clears HUD suppression");
+            RecordingCanvas restoreCanvas(1280.0F, 720.0F);
+            ov.Draw(restoreCanvas, 2.14);
+            Require(restoreCanvas.Circles > 0 && restoreCanvas.FillRects >= 3,
+                    "CourseHud draws intact chrome immediately after Settings closes");
         }
 
         // 8. Instant, Recentered Unified 4-Option World Map Pause Menu:
@@ -4772,8 +4789,7 @@ void TestV013BugFixesAndPerElementHudToggles() {
             }
         }
 
-        // Verify live DrawCourseHud renders larger Star Coin circles when input.HudScale changes
-        // (including live preview while SettingsMenuOpen == true!).
+        // Verify live DrawCourseHud renders larger Star Coin circles when input.HudScale changes.
         Nsmb2NsmbudOverlay ov;
         ov.DisableAssetLoadForTest(true);
         Nsmb2UiGuestSnapshot snap{};
@@ -4785,8 +4801,8 @@ void TestV013BugFixesAndPerElementHudToggles() {
         StarboardCtr::TitleOverlayInput in{};
         in.Seconds = 200.0;
         in.LowerHudPresent = true;
-        in.SettingsMenuOpen = true;
-        in.Blocked = true;
+        in.SettingsMenuOpen = false;
+        in.Blocked = false;
 
         auto firstStarCoinRadius = [&](float hs) {
             in.HudScale = hs;
@@ -4802,7 +4818,7 @@ void TestV013BugFixesAndPerElementHudToggles() {
         Require(rCompact < rNormal && rNormal < rExtra &&
                     std::fabs(rCompact / rNormal - 0.85F) < 0.02F &&
                     std::fabs(rExtra / rNormal - 1.25F) < 0.02F,
-                "Bug 1: Rendered Star Coin radii must track live input.HudScale (including behind Settings)");
+                "Bug 1: Rendered Star Coin radii must track live input.HudScale");
     }
 
     // =========================================================================
@@ -5769,6 +5785,146 @@ void TestV013OpusAuditFixesAndTopLeftHudCompaction() {
         Require(h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
                 "Post-NoteStateRestoredWithBlob World Map frame must not stick in WorldMapFullView");
         h.Cheats.NoteStateRestored();
+    }
+
+    // 11. Paused Settings HUD-strip across 1P Course, 2P Co-op Course (with
+    //     Reserve, P-Meter, and Bubble badges), World Map strip, and !snap.Valid
+    //     fallback, plus deep Settings dim scrim (MenuTheme.Dim alpha == 212).
+    {
+        StarboardTitle::RegisterTitleHooks();
+        const auto& hooks = StarboardCtr::GetTitleHooks();
+        const uint8_t dimAlpha = static_cast<uint8_t>((hooks.MenuTheme.Dim >> 24U) & 0xFFU);
+        Require(dimAlpha == 212U,
+                "NSMB2 TitleHooks MenuTheme.Dim must use deep alpha 212 matching sibling ports");
+
+        // (a) 2P Co-op Course with Star Coins, Reserve Items, P-Meter, and Bubble badges
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetTestTexturesForTest(1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U);
+
+        Nsmb2UiGuestSnapshot coopSnap{};
+        coopSnap.Valid = true;
+        coopSnap.Scene = Nsmb2SceneId::Course;
+        coopSnap.CourseIs2P = true;
+        coopSnap.NetCoopActive = true;
+        coopSnap.CourseStarCoinsValid = true;
+        coopSnap.CourseStarCoinsLiveMask = 0x05U;
+        coopSnap.CourseStarCoinsSavedMask = 0x02U;
+        coopSnap.CourseStarCoinsMask = 0x07U;
+        coopSnap.ReserveItemValid = true;
+        coopSnap.ReserveItemP1 = 0U;
+        coopSnap.ReserveItemP2 = 1U;
+        coopSnap.PMeterValid = true;
+        coopSnap.PMeters[0] = {true, true, false, false, 6U, 108U};
+        coopSnap.PMeters[1] = {true, true, false, false, 5U, 90U};
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 500.0;
+        in.LowerHudPresent = true;
+        auto openPlayRes = ov.HandleInput(in, coopSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                    !openPlayRes.HideHud && !openPlayRes.SuppressLowerHud &&
+                    openPlayRes.SuppressAutoModal,
+                "Settings HUD-strip setup: 2P CourseHud active before Settings opens");
+        RecordingCanvas beforeCanvas(1920.0F, 1080.0F);
+        ov.Draw(beforeCanvas, 500.1);
+        Require(beforeCanvas.Circles > 0 && beforeCanvas.Images > 0,
+                "Settings HUD-strip setup: 2P CourseHud draws Star Coins/Reserve/Bubble before Settings");
+
+        // Open Settings -> strips ALL upper/lower PICA HUD + ALL custom overlay HUD draws.
+        in.SettingsMenuOpen = true;
+        in.Blocked = true;
+        in.Seconds = 501.0;
+        auto settingsOpenRes = ov.HandleInput(in, coopSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                    settingsOpenRes.HideHud && settingsOpenRes.SuppressLowerHud &&
+                    settingsOpenRes.SuppressAutoModal,
+                "SettingsMenuOpen on 2P Course strips HideHud + SuppressLowerHud + custom HUD");
+        RecordingCanvas duringCanvas(1920.0F, 1080.0F);
+        ov.Draw(duringCanvas, 501.1);
+        Require(duringCanvas.Circles == 0 && duringCanvas.FillRects == 0 &&
+                    duringCanvas.Images == 0 && duringCanvas.Texts.empty(),
+                "SettingsMenuOpen on 2P Course emits zero custom HUD draws");
+
+        // Close Settings -> immediately restores full 2P CourseHud.
+        in.SettingsMenuOpen = false;
+        in.Blocked = false;
+        in.Seconds = 502.0;
+        auto settingsCloseRes = ov.HandleInput(in, coopSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                    !settingsCloseRes.HideHud && !settingsCloseRes.SuppressLowerHud &&
+                    settingsCloseRes.SuppressAutoModal,
+                "Closing Settings on 2P Course immediately restores CourseHud");
+        RecordingCanvas afterCanvas(1920.0F, 1080.0F);
+        ov.Draw(afterCanvas, 502.1);
+        Require(afterCanvas.Circles > 0 && afterCanvas.Images > 0,
+                "Closing Settings on 2P Course immediately restores Star Coins/Reserve/Bubble draws");
+
+        // (b) World Map strip -> SettingsMenuOpen strips strip + (-) badge, close restores both.
+        Nsmb2UiGuestSnapshot wmSnap{};
+        wmSnap.Valid = true;
+        wmSnap.Scene = Nsmb2SceneId::CourseSelect;
+        wmSnap.CourseSelectValid = true;
+        wmSnap.CourseSelectCurrentWorld = 1;
+        wmSnap.UnlockedWorldsMask = 0x1FFU;
+
+        StarboardCtr::TitleOverlayInput wmIn{};
+        wmIn.Seconds = 510.0;
+        wmIn.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        wmIn.LowerHudComposedActive = true;
+        auto wmBefore = ov.HandleInput(wmIn, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && ov.Visible() &&
+                    !wmBefore.HideHud && !wmBefore.SuppressLowerHud,
+                "Settings HUD-strip setup: WorldMapHud active before Settings opens");
+
+        wmIn.SettingsMenuOpen = true;
+        wmIn.Blocked = true;
+        wmIn.Seconds = 511.0;
+        auto wmDuring = ov.HandleInput(wmIn, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                    wmDuring.HideHud && wmDuring.SuppressLowerHud && wmDuring.SuppressAutoModal,
+                "SettingsMenuOpen on World Map sets HideHud + SuppressLowerHud and hides WorldMapHud");
+        RecordingCanvas wmDuringCanvas(1920.0F, 1080.0F);
+        ov.Draw(wmDuringCanvas, 511.1);
+        Require(wmDuringCanvas.Circles == 0 && wmDuringCanvas.FillRects == 0 &&
+                    wmDuringCanvas.Images == 0 && wmDuringCanvas.Texts.empty(),
+                "SettingsMenuOpen on World Map emits zero (-) badge / overlay draws");
+
+        wmIn.SettingsMenuOpen = false;
+        wmIn.Blocked = false;
+        wmIn.Seconds = 512.0;
+        auto wmAfter = ov.HandleInput(wmIn, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && ov.Visible() &&
+                    !wmAfter.HideHud && !wmAfter.SuppressLowerHud && wmAfter.SuppressAutoModal,
+                "Closing Settings on World Map immediately restores WorldMapHud");
+
+        // (c) !snap.Valid fallback Course path -> SettingsMenuOpen still strips cleanly and restores.
+        Nsmb2UiGuestSnapshot invalidSnap{};
+        StarboardCtr::TitleOverlayInput fbIn{};
+        fbIn.Seconds = 520.0;
+        fbIn.LowerHudPresent = true;
+        fbIn.LowerMarkCount = 1U;
+        fbIn.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeMarioIcon, 217.0F, 5.0F, 245.0F, 35.0F};
+        auto fbBefore = ov.HandleInput(fbIn, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                    !fbBefore.HideHud && !fbBefore.SuppressLowerHud,
+                "Settings HUD-strip fallback: !snap.Valid CourseHud active before Settings");
+
+        fbIn.SettingsMenuOpen = true;
+        fbIn.Blocked = true;
+        fbIn.Seconds = 521.0;
+        auto fbDuring = ov.HandleInput(fbIn, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                    fbDuring.HideHud && fbDuring.SuppressLowerHud && fbDuring.SuppressAutoModal,
+                "SettingsMenuOpen on !snap.Valid Course strips HideHud + SuppressLowerHud + SuppressAutoModal");
+
+        fbIn.SettingsMenuOpen = false;
+        fbIn.Blocked = false;
+        fbIn.Seconds = 522.0;
+        auto fbAfter = ov.HandleInput(fbIn, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.Visible() &&
+                    !fbAfter.HideHud && !fbAfter.SuppressLowerHud,
+                "Closing Settings on !snap.Valid Course restores CourseHud");
     }
 }
 

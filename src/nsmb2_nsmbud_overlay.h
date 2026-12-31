@@ -1322,7 +1322,7 @@ class Nsmb2NsmbudOverlay {
                 if (fullWorldMapOpen) {
                     return Nsmb2OverlayMode::WorldMapFullView;
                 }
-                if (!input.HideHud) {
+                if (!input.HideHud && !input.SettingsMenuOpen) {
                     return Nsmb2OverlayMode::WorldMapHud;
                 }
                 return Nsmb2OverlayMode::None;
@@ -1357,7 +1357,7 @@ class Nsmb2NsmbudOverlay {
                 if (snap.TopWipeActive || snap.TopWipeClosed || input.UpperFadeAlpha >= 0.05F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
-                if (!input.HideHud) {
+                if (!input.HideHud && !input.SettingsMenuOpen) {
                     return Nsmb2OverlayMode::CourseHud;
                 }
                 return Nsmb2OverlayMode::None;
@@ -1370,8 +1370,9 @@ class Nsmb2NsmbudOverlay {
         if (input.UpperFadeAlpha >= 0.85F) {
             return Nsmb2OverlayMode::CutsceneClean;
         }
-        if (input.LowerHudPresent && !input.HideHud && !input.LowerScreenShown &&
-            !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen) {
+        if (input.LowerHudPresent && !input.HideHud && !input.SettingsMenuOpen &&
+            !input.LowerScreenShown && !input.DialogVisible &&
+            input.UpperFadeAlpha < 0.05F && courseActiveSeen) {
             return Nsmb2OverlayMode::CourseHud;
         }
         if (worldMapProbeSeen && !input.LowerHudPresent && !input.LowerScreenShown &&
@@ -1379,7 +1380,7 @@ class Nsmb2NsmbudOverlay {
             if (fullWorldMapOpen) {
                 return Nsmb2OverlayMode::WorldMapFullView;
             }
-            if (!input.HideHud) {
+            if (!input.HideHud && !input.SettingsMenuOpen) {
                 return Nsmb2OverlayMode::WorldMapHud;
             }
         }
@@ -1622,6 +1623,7 @@ class Nsmb2NsmbudOverlay {
     Nsmb2OverlayMode mPrevMode = Nsmb2OverlayMode::None;
     bool mCutsceneHidesHud = false;
     bool mPrevHidHud = false;
+    bool mSettingsMenuOpen = false;
     bool mCourseHudWarmupHide = false;
     bool mCourseHudSeenLowerHud = false;
     uint32_t mModeFrames = 0U;

@@ -642,6 +642,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     StarboardCtr::TitleOverlayInputResult res{};
     mSnap = snap;
     mHudScale = ClampHudScale(input.HudScale);
+    mSettingsMenuOpen = input.SettingsMenuOpen;
     mCoopToggleRequested = false;
     mTitleLowerScreenShown = input.LowerScreenShown;
     mTitleFadeAlpha = EffectiveTitleFadeAlpha(input, snap);
@@ -1274,17 +1275,18 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // (no static LowerHudRegion presence anchor) nor World Map return (during
         // the post-course Total Coin tally animation) can ever pop the raw 3DS
         // bottom screen on top of the screen!
+        const bool effectiveHideHud = input.HideHud || input.SettingsMenuOpen;
         const bool hiddenCourseGameplay =
             (snap.Valid && snap.Scene == Nsmb2SceneId::Course &&
              !IsPanelVisible(snap.CoursePauseTopState) &&
              !IsPanelVisible(snap.CommonWindowState)) ||
-            (!snap.Valid && input.HideHud && input.LowerHudPresent &&
+            (!snap.Valid && effectiveHideHud && input.LowerHudPresent &&
              !input.LowerScreenShown && !input.DialogVisible && courseActiveSeen);
         const bool hiddenWorldMapGameplay =
             (snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
              !IsPanelVisible(snap.CoursePauseTopState) &&
              !IsPanelVisible(snap.CommonWindowState)) ||
-            (!snap.Valid && input.HideHud && worldMapProbeSeen &&
+            (!snap.Valid && effectiveHideHud && worldMapProbeSeen &&
              !input.LowerHudPresent && !input.LowerScreenShown && !input.DialogVisible);
         if (hiddenCourseGameplay || hiddenWorldMapGameplay) {
             res.SuppressAutoModal = true;
@@ -1294,6 +1296,15 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         }
         break;
     }
+    }
+
+    if (input.SettingsMenuOpen) {
+        // Strip gameplay HUD (upper Coins/Timer/TotalCoins + lower Lives/Score/
+        // World Map strip) and custom overlay HUD draws cleanly behind the paused
+        // Settings panel so HUD elements never leak past or get sliced by panel
+        // edges; closing Settings immediately restores everything.
+        res.HideHud = true;
+        res.SuppressLowerHud = true;
     }
 
     // Active unpaused gameplay D-Pad Up Reserve Item trigger (decoupled from
@@ -1395,9 +1406,10 @@ void Nsmb2NsmbudOverlay::RoutePauseCardTouch(
 bool Nsmb2NsmbudOverlay::Visible() const noexcept {
     switch (mMode) {
     case Nsmb2OverlayMode::WorldMapHud:
+    case Nsmb2OverlayMode::CourseHud:
+        return !mSettingsMenuOpen;
     case Nsmb2OverlayMode::WorldMapFullView:
     case Nsmb2OverlayMode::WorldMapPause:
-    case Nsmb2OverlayMode::CourseHud:
     case Nsmb2OverlayMode::TitleFade:
         return true;
     case Nsmb2OverlayMode::CoursePauseHideHud:
@@ -1616,6 +1628,9 @@ void Nsmb2NsmbudOverlay::Draw(Canvas& canvas, double seconds) noexcept {
 }
 
 void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept {
+    if (mSettingsMenuOpen) {
+        return;
+    }
     // Single-frame lockstep with native LowerHud (Lives/Score/Coins/Timer).
     if (mCourseHudWarmupHide) {
         return;
@@ -1986,7 +2001,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noe
     // CourseSelect_00 P_MapBace card & nodes/paths are lifted directly by PICA
     // LowerHudRegions 3 & 4. Gate (-) strictly on strip probe presence, HUD toggle,
     // & open wipes so (-) never floats alone when the World Map strip is hidden!
-    if (!mHudVis.ShowWorldMap || !ShouldShowWorldMapHudBadge()) {
+    if (mSettingsMenuOpen || !mHudVis.ShowWorldMap || !ShouldShowWorldMapHudBadge()) {
         return;
     }
     const float w = canvas.Width();
@@ -3024,6 +3039,7 @@ void Nsmb2NsmbudOverlay::NoteStateRestored() noexcept {
     mPrevMode = Nsmb2OverlayMode::None;
     mCutsceneHidesHud = false;
     mPrevHidHud = false;
+    mSettingsMenuOpen = false;
     mCourseHudWarmupHide = false;
     mCourseHudSeenLowerHud = false;
     mModeFrames = 0U;

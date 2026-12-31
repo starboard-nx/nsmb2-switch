@@ -1240,7 +1240,8 @@ inline void RegisterTitleHooks() noexcept {
     h.Identity.SmallFontName = "Font/MessageFont14.bcfnt";
 
     // Warm Mario crimson, coin gold, and crisp parchment UI palette.
-    h.MenuTheme.Dim = StarboardCtr::PackRgba32(16, 10, 6, 150);
+    // Deep backdrop scrim (alpha 212) keeps paused gameplay calm behind Settings.
+    h.MenuTheme.Dim = StarboardCtr::PackRgba32(16, 10, 6, 212);
     h.MenuTheme.Shadow = StarboardCtr::PackRgba32(10, 8, 6, 168);
     h.MenuTheme.Rim = StarboardCtr::PackRgba32(246, 198, 48, 248);
     h.MenuTheme.Panel = StarboardCtr::PackRgba32(254, 249, 236, 253);
