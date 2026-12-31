@@ -22,6 +22,7 @@
 #include "nsmb2_star_coin_slots.h"
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
+#include "sm3dl_native_hid_edge_capture.h"
 
 #include <array>
 #include <bit>
@@ -3754,6 +3755,126 @@ void TestActive2pHotPathTrims() {
             "Player-vs-player collision must still be suppressed using cached P1/P2");
 }
 
+// End-to-end Switch single sideways Joy-Con (JoyLeft & JoyRight) verification
+// for 2P co-op: proves Horizon horizontal hold never skips sideways rotation,
+// every face button/stick direction/SL/SR/Bubble/Reserve/Pause maps cleanly,
+// Left '-' pauses without dropping a reserve item, and stick click drops a
+// reserve item without triggering door-up or pause-menu cursor up.
+void TestSingleJoyCon2pCoopEndToEnd() {
+    using Sm3dlNativeGame::GamepadMaskToRawSdlButtons;
+    using Sm3dlNativeGame::MapSwitchNpadStyleButtonsToGamepadMask;
+    using Sm3dlNativeGame::MapSwitchNpadStyleSticks;
+    using Sm3dlNativeGame::SwitchNpadStyleKind;
+
+    const auto gbToCtrHid = [](uint32_t gbMask) noexcept -> uint32_t {
+        uint32_t hid = 0U;
+        if ((gbMask & (1U << 0U)) != 0U)  hid |= (1U << 0U);
+        if ((gbMask & (1U << 1U)) != 0U)  hid |= (1U << 1U);
+        if ((gbMask & (1U << 2U)) != 0U)  hid |= (1U << 10U);
+        if ((gbMask & (1U << 3U)) != 0U)  hid |= (1U << 11U);
+        if ((gbMask & (1U << 4U)) != 0U)  hid |= (1U << 2U);
+        if ((gbMask & (1U << 6U)) != 0U)  hid |= (1U << 3U);
+        if ((gbMask & (1U << 9U)) != 0U)  hid |= (1U << 9U);
+        if ((gbMask & (1U << 10U)) != 0U) hid |= (1U << 8U);
+        if ((gbMask & (1U << 11U)) != 0U) hid |= (1U << 6U);
+        if ((gbMask & (1U << 12U)) != 0U) hid |= (1U << 7U);
+        if ((gbMask & (1U << 13U)) != 0U) hid |= (1U << 5U);
+        if ((gbMask & (1U << 14U)) != 0U) hid |= (1U << 4U);
+        return hid;
+    };
+
+    const auto makePort = [&](SwitchNpadStyleKind style, uint64_t rawBtns,
+                              int32_t lx, int32_t ly, int32_t rx, int32_t ry,
+                              bool horizHold) noexcept {
+        const uint32_t gb = MapSwitchNpadStyleButtonsToGamepadMask(
+            rawBtns, style, /*crossShoulders=*/false, horizHold);
+        const auto st = MapSwitchNpadStyleSticks(lx, ly, rx, ry, style, horizHold);
+        StarboardCtr::CoopPortInput cp{};
+        cp.Joined = true;
+        cp.Connected = true;
+        cp.Sideways = true;
+        cp.CirclePadX = static_cast<int16_t>((static_cast<int32_t>(st.LeftX) * 154) / 32767);
+        cp.CirclePadY = static_cast<int16_t>((static_cast<int32_t>(st.LeftY) * 154) / 32767);
+        cp.GuestButtons = gbToCtrHid(gb) |
+                          StarboardCtr::CoopCirclePadDirections(cp.CirclePadX, cp.CirclePadY);
+        cp.ReserveItemTriggered = (gb & (1U << 11U)) != 0U;
+        return cp;
+    };
+
+    // 1. Verify BOTH JoyLeft and JoyRight under Horizon Horizontal hold (horiz=true)
+    //    produce exact rotated A/B/X/Y, SL/SR -> L/R, Minus/Plus -> Start,
+    //    StickClick -> Reserve (never Pause or Pause-menu Up), and 4-way rotated stick.
+    for (const bool horiz : {false, true}) {
+        // JoyLeft: Down->A, Left->B, Right->X, Up->Y, LeftSL->L, LeftSR->R, Minus->Start, StickL->Reserve
+        const auto jlA = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 15U, 0, 0, 0, 0, horiz);
+        const auto jlB = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 12U, 0, 0, 0, 0, horiz);
+        const auto jlX = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 14U, 0, 0, 0, 0, horiz);
+        const auto jlY = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 13U, 0, 0, 0, 0, horiz);
+        const auto jlSlSr = makePort(SwitchNpadStyleKind::JoyLeft, (uint64_t{1U} << 24U) | (uint64_t{1U} << 25U), 0, 0, 0, 0, horiz);
+        const auto jlMinus = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 11U, 0, 0, 0, 0, horiz);
+        const auto jlStickClick = makePort(SwitchNpadStyleKind::JoyLeft, uint64_t{1U} << 4U, 0, 0, 0, 0, horiz);
+        // Sideways Right on Left Joy-Con = raw ly=-32767 -> LeftX=+32767; Sideways Up = raw lx=+32767 -> LeftY=+32767
+        const auto jlStickRight = makePort(SwitchNpadStyleKind::JoyLeft, 0U, 0, -32767, 0, 0, horiz);
+        const auto jlStickUp = makePort(SwitchNpadStyleKind::JoyLeft, 0U, 32767, 0, 0, 0, horiz);
+
+        Require(HidToSeadControllerBits(jlA.GuestButtons) == kSeadBtnA, "JoyLeft Down must map to sead A");
+        Require(HidToSeadControllerBits(jlB.GuestButtons) == kSeadBtnB, "JoyLeft Left must map to sead B");
+        Require(HidToSeadControllerBits(jlX.GuestButtons) == kSeadBtnX, "JoyLeft Right must map to sead X");
+        Require(HidToSeadControllerBits(jlY.GuestButtons) == kSeadBtnY, "JoyLeft Up must map to sead Y");
+        Require(HidToSeadControllerBits(jlSlSr.GuestButtons) == kSeadBubbleChord, "JoyLeft SL+SR must trigger Bubble chord");
+        Require(StarboardCtr::CoopPortTriggersPause(jlMinus) && !StarboardCtr::CoopPortTriggersReserveItem(jlMinus),
+                "JoyLeft Minus must trigger Pause ONLY (never Reserve Item)");
+        Require(StarboardCtr::CoopPortTriggersReserveItem(jlStickClick) && !StarboardCtr::CoopPortTriggersPause(jlStickClick),
+                "JoyLeft Stick click must trigger Reserve Item ONLY (never Pause)");
+        Require((CoopPortToOverlayPauseButtons(jlStickClick) & StarboardCtr::TitleOverlayButton::Up) == 0U,
+                "JoyLeft Stick click must not spuriously move World Map Pause cursor Up");
+        Require(jlStickRight.CirclePadX == 154 && jlStickRight.CirclePadY == 0 &&
+                    (HidToSeadControllerBits(jlStickRight.GuestButtons) & kSeadStickRight) != 0U,
+                "JoyLeft sideways Right stick must map to +CirclePadX / StickRight");
+        Require(jlStickUp.CirclePadX == 0 && jlStickUp.CirclePadY == 154 &&
+                    (HidToSeadControllerBits(jlStickUp.GuestButtons) & kSeadStickUp) != 0U,
+                "JoyLeft sideways Up stick must map to +CirclePadY / StickUp");
+
+        // JoyRight: X->A, A->B, Y->X, B->Y, RightSL->L, RightSR->R, Plus->Start, StickR->Reserve
+        const auto jrA = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 2U, 0, 0, 0, 0, horiz);
+        const auto jrB = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 0U, 0, 0, 0, 0, horiz);
+        const auto jrX = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 3U, 0, 0, 0, 0, horiz);
+        const auto jrY = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 1U, 0, 0, 0, 0, horiz);
+        const auto jrSlSr = makePort(SwitchNpadStyleKind::JoyRight, (uint64_t{1U} << 26U) | (uint64_t{1U} << 27U), 0, 0, 0, 0, horiz);
+        const auto jrPlus = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 10U, 0, 0, 0, 0, horiz);
+        const auto jrStickClick = makePort(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 5U, 0, 0, 0, 0, horiz);
+        // Sideways Right on Right Joy-Con = raw ry=+32767 -> LeftX=+32767; Sideways Up = raw rx=-32767 -> LeftY=+32767
+        const auto jrStickRight = makePort(SwitchNpadStyleKind::JoyRight, 0U, 0, 0, 0, 32767, horiz);
+        const auto jrStickUp = makePort(SwitchNpadStyleKind::JoyRight, 0U, 0, 0, -32767, 0, horiz);
+
+        Require(HidToSeadControllerBits(jrA.GuestButtons) == kSeadBtnA, "JoyRight X must map to sead A");
+        Require(HidToSeadControllerBits(jrB.GuestButtons) == kSeadBtnB, "JoyRight A must map to sead B");
+        Require(HidToSeadControllerBits(jrX.GuestButtons) == kSeadBtnX, "JoyRight Y must map to sead X");
+        Require(HidToSeadControllerBits(jrY.GuestButtons) == kSeadBtnY, "JoyRight B must map to sead Y");
+        Require(HidToSeadControllerBits(jrSlSr.GuestButtons) == kSeadBubbleChord, "JoyRight SL+SR must trigger Bubble chord");
+        Require(StarboardCtr::CoopPortTriggersPause(jrPlus) && !StarboardCtr::CoopPortTriggersReserveItem(jrPlus),
+                "JoyRight Plus must trigger Pause ONLY (never Reserve Item)");
+        Require(StarboardCtr::CoopPortTriggersReserveItem(jrStickClick) && !StarboardCtr::CoopPortTriggersPause(jrStickClick),
+                "JoyRight Stick click must trigger Reserve Item ONLY (never Pause)");
+        Require((CoopPortToOverlayPauseButtons(jrStickClick) & StarboardCtr::TitleOverlayButton::Up) == 0U,
+                "JoyRight Stick click must not spuriously move World Map Pause cursor Up");
+        Require(jrStickRight.CirclePadX == 154 && jrStickRight.CirclePadY == 0 &&
+                    (HidToSeadControllerBits(jrStickRight.GuestButtons) & kSeadStickRight) != 0U,
+                "JoyRight sideways Right stick must map to +CirclePadX / StickRight");
+        Require(jrStickUp.CirclePadX == 0 && jrStickUp.CirclePadY == 154 &&
+                    (HidToSeadControllerBits(jrStickUp.GuestButtons) & kSeadStickUp) != 0U,
+                "JoyRight sideways Up stick must map to +CirclePadY / StickUp");
+
+        // Verify P1 direct rawPadButtons layout matches JoyLeft / JoyRight too.
+        const uint32_t p1RawSlSr = GamepadMaskToRawSdlButtons(
+            MapSwitchNpadStyleButtonsToGamepadMask(
+                (uint64_t{1U} << 24U) | (uint64_t{1U} << 25U) | (uint64_t{1U} << 11U),
+                SwitchNpadStyleKind::JoyLeft, /*crossShoulders=*/false, horiz));
+        Require(p1RawSlSr == ((1U << 9U) | (1U << 10U) | (1U << 6U)),
+                "P1 JoyLeft rawPadButtons must map SL/SR -> Left/RightShoulder and Minus -> Start");
+    }
+}
+
 int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
@@ -3765,6 +3886,7 @@ int main() {
     TestRealRegionalCodeBinsIfConfigured();
     Test2pOverlayAndRgba8Decoder();
     TestActive2pHotPathTrims();
+    TestSingleJoyCon2pCoopEndToEnd();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_coop_tests: %d failure(s)\n", gFailures);

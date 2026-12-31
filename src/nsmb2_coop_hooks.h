@@ -61,7 +61,7 @@ namespace StarboardTitle {
     if ((hid & (1U << 0U)) != 0U) out |= B::A;
     if ((hid & (1U << 1U)) != 0U) out |= B::B;
     if (StarboardCtr::CoopPortTriggersPause(cp)) out |= B::Plus;
-    if ((hid & (1U << 6U)) != 0U) out |= B::Up;
+    if (!cp.Sideways && (hid & (1U << 6U)) != 0U) out |= B::Up;
     if ((hid & (1U << 7U)) != 0U) out |= B::Down;
     if ((hid & (1U << 5U)) != 0U) out |= B::Left;
     if ((hid & (1U << 4U)) != 0U) out |= B::Right;
@@ -3045,7 +3045,7 @@ class Nsmb2CoopHooks {
             if (p2ZlHeld && !coursePaused) {
                 p2RawHid |= kHidKeyDpadDown;
             }
-            if (!coursePaused) {
+            if (!coursePaused || mLastPort1.Sideways) {
                 // Strip ONLY physical D-Pad Up (bit 6); keep CirclePadY & bit 30 intact!
                 p2RawHid &= ~kHidKeyDpadUp;
             }

@@ -219,10 +219,7 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
         return false;
     }
     HidNpadHandheldState st{};
-    constexpr u32 kHandheldConnMask =
-        static_cast<u32>(HidNpadAttribute_IsConnected) |
-        static_cast<u32>(HidNpadAttribute_IsLeftConnected) |
-        static_cast<u32>(HidNpadAttribute_IsRightConnected);
+    constexpr u32 kHandheldConnMask = static_cast<u32>(HidNpadAttribute_IsConnected);
     return hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &st, 1U) > 0U &&
            (st.attributes & kHandheldConnMask) != 0U;
 }
@@ -279,16 +276,9 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
     HidLaControllerSupportResultInfo resultInfo{};
     const Result rc = hidLaShowControllerSupport(&resultInfo, &arg);
 
-    // Restore full 8-player supported Npad ID set so normal controller swapping works.
-    const std::array<HidNpadIdType, 9U> allPlayerIds = {
-        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
-        HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
-        HidNpadIdType_Handheld,
-    };
-    (void)hidSetSupportedNpadIdType(allPlayerIds.data(), allPlayerIds.size());
-    (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
-    (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
-
+    // Keep the 2-player Npad ID set (No1, No2, Handheld) intact after the
+    // applet returns so Horizon preserves paired single Joy-Con splits and
+    // HOME -> Change Grip/Order continues to show 2 player slots.
     const bool confirmed = R_SUCCEEDED(rc) && resultInfo.player_count >= 2;
     std::fprintf(stderr, "NSMB2_COOP_APPLET rc=0x%x players=%d confirmed=%d\n",
                  rc, static_cast<int>(resultInfo.player_count), confirmed ? 1 : 0);
@@ -325,13 +315,14 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
     HidLaControllerSupportResultInfo resultInfo{};
     const Result rc = hidLaShowControllerSupport(&resultInfo, &arg);
 
-    // Restore full 8-player supported Npad ID set so normal controller swapping works.
-    const std::array<HidNpadIdType, 9U> allPlayerIds = {
-        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
-        HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
+    // Restore the 2-player Npad ID set (No1, No2, Handheld) so switching back
+    // to Co-op works cleanly while capping HOME -> Change Grip/Order at 2 slots.
+    const std::array<HidNpadIdType, 3U> twoPlayerIds = {
+        HidNpadIdType_No1,
+        HidNpadIdType_No2,
         HidNpadIdType_Handheld,
     };
-    (void)hidSetSupportedNpadIdType(allPlayerIds.data(), allPlayerIds.size());
+    (void)hidSetSupportedNpadIdType(twoPlayerIds.data(), twoPlayerIds.size());
     (void)hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard);
     (void)hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
 
@@ -410,14 +401,11 @@ Nsmb2CoopHooks& CoopHooks() noexcept;
     }
 
     StarboardCtr::HdRumble::SetPlayer2NpadSlot(1U);
-    HidNpadJoyHoldType holdType = HidNpadJoyHoldType_Vertical;
-    (void)hidGetNpadJoyHoldType(&holdType);
-    const bool horiz = (holdType == HidNpadJoyHoldType_Horizontal);
     const bool sideways = Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style);
     const uint32_t gbMask = Sm3dlNativeGame::MapSwitchNpadStyleButtonsToGamepadMask(
-        rawButtons, style, /*crossShoulders=*/false, horiz);
+        rawButtons, style, /*crossShoulders=*/false);
     const auto sticks = Sm3dlNativeGame::MapSwitchNpadStyleSticks(
-        lx, ly, rx, ry, style, horiz);
+        lx, ly, rx, ry, style);
 
     const int32_t cpx = std::clamp((static_cast<int32_t>(sticks.LeftX) * 154) / 32767, -154, 154);
     const int32_t cpy = std::clamp((static_cast<int32_t>(sticks.LeftY) * 154) / 32767, -154, 154);
