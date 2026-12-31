@@ -928,6 +928,7 @@ void Nsmb2CheatsNoteStateRestored() noexcept {
     RuntimeHooks().NoteStateRestored();
     CoopHooks().NoteStateRestored();
     GameplayCheats().NoteStateRestored();
+    NsmbudOverlay().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);
@@ -956,6 +957,7 @@ void Nsmb2CheatsNoteStateRestoredWithBlob(const uint8_t* data, size_t size) noex
     RuntimeHooks().NoteStateRestoredWithBlob(data, size);
     CoopHooks().NoteStateRestored();
     GameplayCheats().NoteStateRestored();
+    NsmbudOverlay().NoteStateRestored();
     OpeningSkipPending().store(false, std::memory_order_release);
     OpeningSkipAudioCleanupActive().store(false, std::memory_order_release);
     TitleAttractSkipPending().store(false, std::memory_order_release);

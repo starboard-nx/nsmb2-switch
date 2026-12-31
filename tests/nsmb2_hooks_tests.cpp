@@ -4971,6 +4971,74 @@ void TestHudShowTimerAndI18nCoverage() {
         Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
                     (flags & Off::kLytPaneVisibleBit) == 0U,
                 "OnCourseDrawPreHook must re-hide N_TimerAll_00 before draw when HUD timer is Off");
+
+        // Audit 8: Verify Coin Rush mode (PlaySceneTop1P +0x450 == 1) uses the exact same
+        // N_TimerAll_00 pane and both hides AND restores cleanly (unlike Toad House mode == 2).
+        mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 1U); // Coin Rush mode
+        mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, Off::kLytPaneVisibleBit);
+        cheats.Update(mem, nullptr, snap, true);
+        Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) == 0U,
+                "Audit 8: HUD Level timer Off must hide N_TimerAll_00 in Coin Rush (mode==1)");
+        cheats.SetHudShowTimer(true);
+        cheats.Update(mem, nullptr, snap, true);
+        Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) != 0U,
+                "Audit 8: Re-enabling HUD Level timer must restore N_TimerAll_00 in Coin Rush (mode==1)");
+        mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 0U);
+
+        // Savestate / NSO Rewind restore: loading a state captured while timer was hidden
+        // (N_TimerAll_00 bit 0 == 0 in guest RAM) while timer is now enabled must restore
+        // bit 0 on the next Course frame and return idle (while safely skipping Toad House
+        // and PlaySceneTop1P::mMode == 2 no-timer layouts!).
+        {
+            Nsmb2Cheats restoredCheats;
+            restoredCheats.SetAddressesForTest(*eurAddrs);
+            mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 0U);
+            mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, 0x00U); // hidden in savestate!
+            restoredCheats.NoteStateRestored();
+            Require(restoredCheats.ShouldUpdate(),
+                    "NoteStateRestored with timer enabled must arm one-shot N_TimerAll_00 restore");
+            restoredCheats.Update(mem, nullptr, snap, true);
+            Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                        (flags & Off::kLytPaneVisibleBit) != 0U &&
+                        restoredCheats.GetStats().TimerRestoreWrites == 1U &&
+                        !restoredCheats.ShouldUpdate(),
+                    "Restoring a timer-hidden savestate when timer is On must restore N_TimerAll_00 bit 0 and go idle");
+
+            // Toad House savestate: must NOT touch bit 0!
+            mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, 0x00U);
+            Nsmb2UiGuestSnapshot toadSnap = snap;
+            toadSnap.IsToadHouse = true;
+            restoredCheats.NoteStateRestored();
+            restoredCheats.Update(mem, nullptr, toadSnap, true);
+            Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                        (flags & Off::kLytPaneVisibleBit) == 0U &&
+                        restoredCheats.GetStats().TimerRestoreWrites == 1U &&
+                        !restoredCheats.ShouldUpdate(),
+                    "Post-restore N_TimerAll_00 check must never force timer visible in Toad House");
+
+            // PlaySceneTop1P::mMode == 2 no-timer layout: must NOT touch bit 0!
+            mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 2U);
+            mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, 0x00U);
+            restoredCheats.NoteStateRestored();
+            restoredCheats.Update(mem, nullptr, snap, true);
+            Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                        (flags & Off::kLytPaneVisibleBit) == 0U &&
+                        restoredCheats.GetStats().TimerRestoreWrites == 1U &&
+                        !restoredCheats.ShouldUpdate(),
+                    "Post-restore N_TimerAll_00 check must skip PlaySceneTop1P::mMode == 2 layouts");
+
+            // World Map restore clears pending timer restore cleanly without any write.
+            mem.Write32(kTopHudObj + Off::kPlaySceneTopMode, 0U);
+            Nsmb2UiGuestSnapshot wmSnap{};
+            wmSnap.Valid = true;
+            wmSnap.Scene = Nsmb2SceneId::CourseSelect;
+            restoredCheats.NoteStateRestored();
+            restoredCheats.Update(mem, nullptr, wmSnap, true);
+            Require(!restoredCheats.ShouldUpdate(),
+                    "Restoring a World Map savestate must clear pending timer restore cleanly");
+        }
     }
 
     // 2. Verify all 7 per-element HUD toggles route cleanly into Display -> HUD

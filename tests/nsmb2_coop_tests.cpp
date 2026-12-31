@@ -2001,6 +2001,40 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
             "Holding sideways Joy-Con stick-click must not re-fire Reserve Item");
     mockP2.ReserveItemTriggered = false;
 
+    // 3e-bis. Toad's House guard (AreaTask + 0x4D != 0): neither P1 D-Pad Up nor P2
+    //         D-Pad Up / sideways stick-click may emit a Reserve Item packet inside a
+    //         Toad House (1:1 parity with 1P overlay's IsToadHouse guard)!
+    mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 1U);
+    mockP2.Sideways = false;
+    mockP2.GuestButtons = 0U;
+    runFrame(0U, 0U);
+    const uint64_t p1ResInToadBefore = coop.GetStats().P1ReserveItems;
+    const uint64_t p2ResInToadBefore = coop.GetStats().P2ReserveItems;
+    mockP2.GuestButtons = (1U << 6U); // HID D-Pad Up
+    runFrame(kSeadBtnUp, kSeadBtnUp);
+    Require(coop.GetStats().P1ReserveItems == p1ResInToadBefore &&
+                coop.GetStats().P2ReserveItems == p2ResInToadBefore &&
+                (mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) == 0U &&
+                (mem.GetU32(a.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) == 0U,
+            "Inside Toad House (AreaTask+0x4D!=0), neither P1 nor P2 D-Pad Up may emit Reserve Item");
+    // Sideways stick-click is also suppressed inside a Toad House.
+    mockP2.Sideways = true;
+    mockP2.ReserveItemTriggered = true;
+    runFrame(0U, 0U);
+    Require(coop.GetStats().P2ReserveItems == p2ResInToadBefore,
+            "Inside Toad House, P2 sideways stick-click must not emit Reserve Item");
+    // Leaving Toad House (AreaTask + 0x4D == 0) restores both P1 & P2 Reserve cleanly!
+    mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+    mockP2.Sideways = false;
+    mockP2.ReserveItemTriggered = false;
+    mockP2.GuestButtons = 0U;
+    runFrame(0U, 0U);
+    mockP2.GuestButtons = (1U << 6U);
+    runFrame(kSeadBtnUp, kSeadBtnUp);
+    Require(coop.GetStats().P1ReserveItems == p1ResInToadBefore + 1U &&
+                coop.GetStats().P2ReserveItems == p2ResInToadBefore + 1U,
+            "Leaving Toad House must restore both P1 and P2 Reserve Item triggers immediately");
+
     // 3f. World Map Pause: P2 + opens World Map Pause; while WorldMapOverlayPause is true,
     //     guest SyncedPadP1 is NOT poked (overlay owns P2 input); when native Save/Quit confirm
     //     sub-dialog opens (guestPauseMenu=true, worldMapOverlayPause=false), P2 controls it!
@@ -3246,6 +3280,137 @@ void TestGameplayQolToggles() {
         Require(!badQol.GetStats().MapPauseQolResolved && !badQol.GetStats().MapPauseSavePatched &&
                     badMem.GetU32(kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff) == kMainBeginPc,
                 "AlwaysSaveOnMap must fail closed without patching if ARM32 opcodes do not match");
+    }
+
+    // 2b. Savestate Load / NSO Rewind safety for AlwaysSaveOnMap (.rodata vtable hooks)
+    //     and PlayerCollision (.rodata + live ActivePhysics callbacks):
+    {
+        const uint32_t beginSlot = kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainBeginOff;
+        const uint32_t execSlot = kMapPauseVtable + Nsmb2UiOffsets::kMapPauseVtableMainExecOff;
+
+        // (a) Within-session Rewind with AlwaysSaveOnMap == On: NoteStateRestored() MUST
+        //     preserve mMapPauseQol so pressing + on World Map never crashes with origPc==0!
+        FakeGuestMemory rewMem = mem;
+        Nsmb2CoopHooks rewQol;
+        rewQol.SetEnabled(false);
+        rewQol.SetAlwaysSaveOnMapEnabled(true);
+        Require(rewQol.Update(rewMem) && rewQol.GetStats().MapPauseQolResolved &&
+                    rewQol.GetStats().MapPauseSavePatched &&
+                    rewMem.GetU32(beginSlot) == kQolMapPauseMainBeginPc &&
+                    rewMem.GetU32(execSlot) == kQolMapPauseMainExecPc,
+                "Rewind setup: AlwaysSaveOnMap must patch MapPauseMenu vtable slots");
+
+        // Snapshot guest RAM while patched, then simulate Rewind / Savestate Load!
+        FakeGuestMemory savedPatchedMem = rewMem;
+        rewQol.NoteStateRestored();
+        Require(rewQol.GetStats().MapPauseQolResolved && rewQol.ShouldUpdate(),
+                "NoteStateRestored must preserve resolved MapPauseQol targets and arm post-restore reconcile");
+        Require(rewQol.Update(rewMem) && rewQol.GetStats().MapPauseQolResolved &&
+                    rewQol.GetStats().MapPauseSavePatched,
+                "Post-Rewind Update with AlwaysSaveOnMap=On must keep MapPauseSavePatched active");
+
+        rewMem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0x10U);
+        uint32_t regs[16]{};
+        regs[0] = kMapPauseMenu;
+        regs[13] = 0x0FF00000U;
+        regs[14] = 0x00370100U;
+        StarboardCtr::TitleCheatGuestState st{regs};
+        uint32_t nextPc = 0U;
+        Require(rewQol.ExecuteHook(kQolMapPauseMainBeginPc, st, rewMem, &nextPc) &&
+                    nextPc == kMainBeginPc && regs[14] == kQolMapPauseMainBeginPostPc,
+                "Pressing + after within-session Rewind must jump cleanly to kMainBeginPc (never crash!)");
+        Require(rewQol.ExecuteHook(kQolMapPauseMainBeginPostPc, st, rewMem, &nextPc) &&
+                    nextPc == 0x00370100U,
+                "Post-hook after within-session Rewind must restore Bowser flag and return to LR");
+        uint8_t bowserByte = 0U;
+        Require(rewMem.Read8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, &bowserByte) &&
+                    bowserByte == 0x10U,
+                "Bowser flag must be restored exactly after post-Rewind Map Pause");
+
+        // (b) Within-session savestate load when AlwaysSaveOnMap was toggled Off:
+        //     must revert stale synthetic PCs in .rodata back to kMainBeginPc/kMainExecPc!
+        rewQol.SetAlwaysSaveOnMapEnabled(false);
+        rewQol.NoteStateRestored();
+        Require(rewQol.Update(rewMem) && !rewQol.GetStats().MapPauseSavePatched &&
+                    rewMem.GetU32(beginSlot) == kMainBeginPc &&
+                    rewMem.GetU32(execSlot) == kMainExecPc,
+                "Within-session restore with AlwaysSaveOnMap=Off must revert .rodata slots to OrigPcs");
+
+        // (c) Cross-restart cold savestate load (AlwaysSaveOnMap=On when saved -> Off after restart):
+        //     brand-new Nsmb2CoopHooks (mMapPauseQol.Resolved == false!) loads savedPatchedMem
+        //     whose .rodata ALREADY contains kQolMapPauseMainBeginPc/ExecPc!
+        FakeGuestMemory coldOffMem = savedPatchedMem;
+        Nsmb2CoopHooks coldOff;
+        coldOff.SetEnabled(false);
+        coldOff.SetAlwaysSaveOnMapEnabled(false);
+        coldOff.NoteStateRestored();
+        Require(coldOff.Update(coldOffMem) && coldOff.GetStats().MapPauseQolResolved &&
+                    !coldOff.GetStats().MapPauseSavePatched &&
+                    coldOffMem.GetU32(beginSlot) == kMainBeginPc &&
+                    coldOffMem.GetU32(execSlot) == kMainExecPc,
+                "Cross-restart restore (On -> Off) must recover OrigPcs from .text and revert .rodata slots");
+        // Even if kQolMapPauseMainBeginPc/ExecPc is dispatched while Off, it passes through safely!
+        regs[14] = 0x00370200U;
+        Require(coldOff.ExecuteHook(kQolMapPauseMainBeginPc, st, coldOffMem, &nextPc) &&
+                    nextPc == kMainBeginPc && regs[14] == 0x00370200U,
+                "Cross-restart AlwaysSaveOnMap=Off dispatch must pass through to kMainBeginPc without spoofing");
+        Require(coldOff.ExecuteHook(kQolMapPauseMainExecPc, st, coldOffMem, &nextPc) &&
+                    nextPc == kMainExecPc && regs[14] == 0x00370200U,
+                "Cross-restart AlwaysSaveOnMap=Off exec dispatch must pass through to kMainExecPc");
+
+        // (d) Cross-restart cold savestate load (AlwaysSaveOnMap=On when saved -> On after restart):
+        FakeGuestMemory coldOnMem = savedPatchedMem;
+        Nsmb2CoopHooks coldOn;
+        coldOn.SetEnabled(false);
+        coldOn.SetAlwaysSaveOnMapEnabled(true);
+        coldOn.NoteStateRestored();
+        Require(coldOn.Update(coldOnMem) && coldOn.GetStats().MapPauseQolResolved &&
+                    coldOn.GetStats().MapPauseSavePatched &&
+                    coldOnMem.GetU32(beginSlot) == kQolMapPauseMainBeginPc &&
+                    coldOnMem.GetU32(execSlot) == kQolMapPauseMainExecPc,
+                "Cross-restart restore (On -> On) must recover OrigPcs from .text and keep hooks armed");
+        coldOnMem.PutU8(kGameData + Nsmb2UiOffsets::kGameDataBowserClearFlags, 0x02U);
+        regs[14] = 0x00370300U;
+        Require(coldOn.ExecuteHook(kQolMapPauseMainBeginPc, st, coldOnMem, &nextPc) &&
+                    nextPc == kMainBeginPc && regs[14] == kQolMapPauseMainBeginPostPc,
+                "Cross-restart (On -> On) Map Pause must unlock Save cleanly via recovered kMainBeginPc");
+        Require(coldOn.ExecuteHook(kQolMapPauseMainBeginPostPc, st, coldOnMem, &nextPc) &&
+                    nextPc == 0x00370300U,
+                "Cross-restart (On -> On) Map Pause post-hook must restore flag cleanly");
+
+        // (e) PlayerCollision savestate restore (Off -> On/Vanilla):
+        //     must revert BOTH the 3 .rodata slots AND live PlayerObject ActivePhysics callbacks!
+        FakeGuestMemory colMem = mem;
+        constexpr uint32_t kColPlayerMgr = 0x14080000U;
+        constexpr uint32_t kColP1 = 0x14090000U;
+        colMem.MapRange(kColPlayerMgr, 0x60U, 0U);
+        colMem.MapRange(kColP1, 0x4600U, 0U);
+        colMem.PutU32(a.PlayerMgrPtr, kColPlayerMgr);
+        colMem.PutU32(kColPlayerMgr + Off::kPlayerMgrPlayers + 0U, kColP1);
+        colMem.PutU32(a.PlayerBodyCollideSlot, kCoopPlayerBodyCollideHookPc);
+        colMem.PutU32(a.PlayerAttackCollideSlot, kCoopPlayerAttackCollideHookPc);
+        colMem.PutU32(a.PlayerBubbleCollideSlot, kCoopPlayerBodyCollideHookPc);
+        colMem.PutU32(kColP1 + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                      kCoopPlayerBodyCollideHookPc);
+        colMem.PutU32(kColP1 + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff,
+                      kCoopPlayerAttackCollideHookPc);
+        colMem.PutU32(kColP1 + Off::kPlayerAttackActivePhysics1Off + Off::kActivePhysicsCallbackOff,
+                      kCoopPlayerAttackCollideHookPc);
+        colMem.PutU32(kColP1 + Off::kPlayerBubbleActivePhysicsOff + Off::kActivePhysicsCallbackOff,
+                      kCoopPlayerBodyCollideHookPc);
+        Nsmb2CoopHooks colRestored;
+        colRestored.SetEnabled(false);
+        colRestored.SetPlayerCollisionEnabled(true); // Vanilla!
+        colRestored.NoteStateRestored();
+        Require(colRestored.Update(colMem) && !colRestored.GetStats().PlayerCollisionHookPatched &&
+                    colMem.GetU32(a.PlayerBodyCollideSlot) == a.PlayerBodyCollideOrigPc &&
+                    colMem.GetU32(a.PlayerAttackCollideSlot) == a.PlayerAttackCollideOrigPc &&
+                    colMem.GetU32(a.PlayerBubbleCollideSlot) == a.PlayerBubbleCollideOrigPc &&
+                    colMem.GetU32(kColP1 + Off::kPlayerMainActivePhysicsOff + Off::kActivePhysicsCallbackOff) == a.PlayerBodyCollideOrigPc &&
+                    colMem.GetU32(kColP1 + Off::kPlayerAttackActivePhysics0Off + Off::kActivePhysicsCallbackOff) == a.PlayerAttackCollideOrigPc &&
+                    colMem.GetU32(kColP1 + Off::kPlayerAttackActivePhysics1Off + Off::kActivePhysicsCallbackOff) == a.PlayerAttackCollideOrigPc &&
+                    colMem.GetU32(kColP1 + Off::kPlayerBubbleActivePhysicsOff + Off::kActivePhysicsCallbackOff) == a.PlayerBubbleCollideOrigPc,
+                "Restoring a PlayerCollision=Off savestate when Vanilla is On must revert all .rodata and live ActivePhysics callbacks");
     }
 
     // 3. Autosave after every level (Main Game Course clear -> CourseSelect Idle -> 3-call save chain):

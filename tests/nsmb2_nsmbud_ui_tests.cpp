@@ -5251,6 +5251,527 @@ void TestV013BugFixesAndPerElementHudToggles() {
     }
 }
 
+void TestV013OpusAuditFixesAndTopLeftHudCompaction() {
+    using namespace StarboardTitle;
+    namespace B = StarboardCtr::TitleOverlayButton;
+
+    // 1. Audit 1: No-snapshot (!snap.Valid) fallback restores !input.LowerScreenShown
+    //    so unknown ROM builds never trap Pause/Save dialogs.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot invalidSnap{};
+        invalidSnap.Valid = false;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 300.0;
+        in.LowerHudPresent = true;
+        in.LowerScreenShown = true;
+        in.LowerMarkCount = 1U;
+        in.LowerMarks[0] = {1U, 217.0F, 5.0F, 245.0F, 35.0F}; // 1P Mario icon
+        const auto res = ov.HandleInput(in, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal,
+                "Audit 1: !snap.Valid fallback must yield to None when LowerScreenShown=true");
+
+        in.HideHud = true;
+        in.DpadHeld = B::Up;
+        const auto hideRes = ov.HandleInput(in, invalidSnap);
+        Require(!hideRes.SuppressAutoModal && !hideRes.GuestTouch,
+                "Audit 1: !snap.Valid + HideHud + LowerScreenShown must not suppress dialogs or fire Reserve touch");
+
+        // World Map !snap.Valid fallback with LowerScreenShown=true also yields cleanly.
+        StarboardCtr::TitleOverlayInput wmIn{};
+        wmIn.Seconds = 300.5;
+        wmIn.LowerHudPresent = false;
+        wmIn.LowerScreenShown = true;
+        wmIn.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        wmIn.LowerHudComposedActive = true;
+        const auto wmRes = ov.HandleInput(wmIn, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !wmRes.SuppressAutoModal,
+                "Audit 1: !snap.Valid World Map fallback must yield when LowerScreenShown=true");
+    }
+
+    // 2. Audit 2: World Map CommonWindowA (post-course Save/Confirm prompt) takes
+    //    priority over closed wipes on CourseSelect, never swallowed by CutsceneClean!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowLayoutType = 3U; // Save/Confirm prompt
+        snap.TopWipeClosed = true;
+        snap.BottomWipeClosed = true;
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 310.0;
+        const auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && res.SuppressAutoModal,
+                "Audit 2: World Map CommonWindowA prompt must stay CoursePauseHideHud even over closed wipes");
+
+        // When CommonWindowA has closed and only PauseTop lingers under a closed wipe -> CutsceneClean.
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        snap.CoursePauseTopState = Nsmb2PanelLifecycle::Closing;
+        const auto wipeRes = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && wipeRes.SuppressAutoModal,
+                "Audit 2: CourseSelect without CommonWindowA under closed wipe yields cleanly to CutsceneClean");
+    }
+
+    // 3. Audit 3: ExceedCoinNum (1M / 9,999,999 coin milestone) guards CommonWindowA dialogs.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::ExceedCoinNum;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 320.0;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean,
+                "Audit 3: ExceedCoinNum without CommonWindowA stays CutsceneClean");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud,
+                "Audit 3: ExceedCoinNum with CommonWindowA active must enter CoursePauseHideHud");
+    }
+
+    // 4. Audit 4: World Map strip layout & (-) badge stay locked 1:1 with host
+    //    LowerHudRegions[3..4] (Anchor=(160,88), Target=(200,240), Scale=0.42*hs)
+    //    across all hudScale [0.75..1.35] and aspect ratios (16:9 and 5:3).
+    {
+        for (const auto [cw, ch] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1200.0F, 720.0F}}}) {
+            const float pxScale = ch / 240.0F;
+            for (const float hs : {0.75F, 0.85F, 1.00F, 1.15F, 1.25F, 1.35F}) {
+                const auto card = Nsmb2NsmbudOverlay::ComputeWorldMapCardLayout(cw, ch, hs);
+                const float liftScale = 0.42F * hs;
+                const float expectedX = cw * 0.5F + (9.0F - 160.0F) * liftScale * pxScale;
+                const float expectedW = (311.5F - 9.0F) * liftScale * pxScale;
+                const float expectedH = 88.0F * liftScale * pxScale;
+                const float expectedY = (240.0F - 88.0F * liftScale) * pxScale;
+                Require(std::fabs(card.OuterCard.X - expectedX) < 0.01F &&
+                            std::fabs(card.OuterCard.Y - expectedY) < 0.01F &&
+                            std::fabs(card.OuterCard.W - expectedW) < 0.01F &&
+                            std::fabs(card.OuterCard.H - expectedH) < 0.01F &&
+                            std::fabs((card.OuterCard.Y + card.OuterCard.H) - ch) < 0.01F,
+                        "Audit 4: ComputeWorldMapCardLayout must match LowerHudRegions[3..4] exact Anchor/Target math at all scales");
+                const auto badge = Nsmb2NsmbudOverlay::ComputeWorldMapMinusBadgeCenter(card.OuterCard, ch, hs);
+                const float expectedInset = 6.0F * (ch / 720.0F) * hs;
+                Require(std::fabs(badge.X - (card.OuterCard.X + card.OuterCard.W - expectedInset)) < 0.01F &&
+                            std::fabs(badge.Y - (card.OuterCard.Y + expectedInset)) < 0.01F,
+                        "Audit 4: (-) badge center must track scaled top-right corner of World Map strip");
+            }
+        }
+    }
+
+    // 5. Audit 5: ComputeHiddenLivesLift(is2P) covers both 1P and 2P Co-op Lives
+    //    (Mario + Luigi icons + digits) while strictly excluding T_World_00.
+    {
+        const auto liftMatches = [](const StarboardCtr::TitleOverlayLowerLiftSpec& lift,
+                                    float l, float t, float r, float b) {
+            const float w = r - l;
+            const float h = b - t;
+            return lift.Active && l >= lift.SrcLeft && t >= lift.SrcTop &&
+                   r <= lift.SrcRight && b <= lift.SrcBottom &&
+                   w >= lift.MinDrawWidth && w <= lift.MaxDrawWidth &&
+                   h >= lift.MinDrawHeight && h <= lift.MaxDrawHeight;
+        };
+        const auto lift1P = Nsmb2NsmbudOverlay::ComputeHiddenLivesLift(false);
+        const auto lift2P = Nsmb2NsmbudOverlay::ComputeHiddenLivesLift(true);
+        Require(liftMatches(lift1P, 217.0F, 5.0F, 245.0F, 35.0F) &&     // 1P P_MarioA
+                    liftMatches(lift1P, 215.0F, 3.0F, 247.0F, 35.0F) && // 1P P_LuijiA
+                    liftMatches(lift1P, 244.2F, 4.0F, 317.8F, 42.0F) && // 1P T_MarioNumber
+                    !liftMatches(lift1P, 12.0F, 4.8F, 208.0F, 35.2F),   // 1P T_World_00 excluded
+                "Audit 5: 1P ComputeHiddenLivesLift must match Mario/Luigi/digits and exclude T_World_00");
+        Require(liftMatches(lift2P, 192.0F, 5.0F, 220.0F, 35.0F) &&     // 2P P_MarioA
+                    liftMatches(lift2P, 216.0F, 3.0F, 248.0F, 35.0F) && // 2P P_LuijiA
+                    liftMatches(lift2P, 245.0F, 4.0F, 318.5F, 42.0F) && // 2P T_MarioNumber
+                    !liftMatches(lift2P, 12.7F, 4.8F, 197.3F, 35.2F),   // 2P T_World_00 excluded
+                "Audit 5: 2P ComputeHiddenLivesLift must hide BOTH Mario and Luigi icons + digits and exclude T_World_00");
+
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2HudVisibility vis{};
+        vis.ShowLives = false;
+        ov.SetHudVisibility(vis);
+        Nsmb2UiGuestSnapshot snap2P{};
+        snap2P.Valid = true;
+        snap2P.Scene = Nsmb2SceneId::Course;
+        snap2P.CourseStarCoinsValid = true;
+        snap2P.CourseIs2P = true;
+        StarboardCtr::TitleOverlayInput in2P{};
+        in2P.Seconds = 330.0;
+        in2P.LowerHudPresent = true;
+        const auto res2P = ov.HandleInput(in2P, snap2P);
+        Require(res2P.LowerMenuLifts[0].Valid() && res2P.LowerMenuLifts[0].SrcLeft <= 190.0F &&
+                    res2P.LowerMenuLifts[0].TargetY <= -70.0F,
+                "Audit 5: 2P Course with ShowLives=false must emit 2P hidden lives lift (SrcLeft <= 190)");
+    }
+
+    // 6. Audit 6: mIs2PCourse refreshes on HideHud=true even when CourseStarCoinsValid=false
+    //    (and preserves 2P state when probes vanish on !snap.Valid) so D-Pad Up taps kReserve2P.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap2P{};
+        snap2P.Valid = true;
+        snap2P.Scene = Nsmb2SceneId::Course;
+        snap2P.CourseStarCoinsValid = false; // Frame 0 / before ScCourse ready
+        snap2P.NetCoopActive = true;
+        snap2P.CourseIs2P = true;
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 340.0;
+        in.HideHud = true;
+        in.DpadHeld = B::Up;
+        const auto res = ov.HandleInput(in, snap2P);
+        Require(res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
+                "Audit 6: HideHud=true + D-Pad Up in 2P co-op must refresh mIs2PCourse and tap kReserve2P");
+
+        // !snap.Valid fallback: once 2P Mario probe established mIs2PCourse=true, hiding HUD
+        // without lower marks preserves 2P touch target instead of clobbering back to 1P!
+        Nsmb2NsmbudOverlay ovFb;
+        ovFb.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot noSnap{};
+        noSnap.Valid = false;
+        StarboardCtr::TitleOverlayInput fbIn{};
+        fbIn.Seconds = 341.0;
+        fbIn.LowerHudPresent = true;
+        fbIn.LowerMarkCount = 1U;
+        fbIn.LowerMarks[0] = {1U, 192.0F, 5.0F, 220.0F, 35.0F}; // 2P Mario icon
+        (void)ovFb.HandleInput(fbIn, noSnap);
+        fbIn.HideHud = true;
+        fbIn.DpadHeld = B::Up;
+        const auto fbRes = ovFb.HandleInput(fbIn, noSnap);
+        Require(fbRes.GuestTouch &&
+                    fbRes.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
+                    fbRes.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
+                "Audit 6: !snap.Valid fallback must preserve 2P reserve touch target on HideHud");
+    }
+
+    // 7. Audit 7: input.Blocked=true blocks ALL interactive modal input (WorldMapFullView,
+    //    WorldMapPause, CoursePauseHideHud, CoinRushMenu, TitleMenu attract skip).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot wmSnap{};
+        wmSnap.Valid = true;
+        wmSnap.Scene = Nsmb2SceneId::CourseSelect;
+        wmSnap.UnlockedWorldsMask = 0x1FFU;
+
+        // WorldMapPause blocked -> no cursor move, no confirm, no swallow.
+        wmSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        wmSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        wmSnap.CommonWindowLayoutType = 1U;
+        StarboardCtr::TitleOverlayInput blkIn{};
+        blkIn.Seconds = 350.0;
+        blkIn.Blocked = true;
+        blkIn.Pressed = B::Down | B::A | B::B;
+        blkIn.PointerDown = true;
+        blkIn.PointerX = 0.5F;
+        blkIn.PointerY = 0.5F;
+        const auto wmPauseRes = ov.HandleInput(blkIn, wmSnap);
+        Require(wmPauseRes.SwallowButtons == 0U && !wmPauseRes.SwallowPointer &&
+                    !wmPauseRes.GuestTouch && ov.ConsumePendingPauseButtonId() == -1 &&
+                    !ov.ConsumeCoopToggleRequested(),
+                "Audit 7: input.Blocked=true must block all WorldMapPause input");
+
+        // CoursePauseHideHud blocked -> RoutePauseCardTouch emits zero GuestTouch.
+        Nsmb2UiGuestSnapshot cpSnap{};
+        cpSnap.Valid = true;
+        cpSnap.Scene = Nsmb2SceneId::Course;
+        cpSnap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        cpSnap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        cpSnap.CommonWindowLayoutType = 0U;
+        const auto cpRes = ov.HandleInput(blkIn, cpSnap);
+        Require(!cpRes.GuestTouch && !cpRes.SwallowPointer,
+                "Audit 7: input.Blocked=true must block CoursePauseHideHud touch routing");
+
+        // WorldMapFullView: open cleanly, then send Blocked=true with B/A/Right/Pointer ->
+        // must emit zero GuestTouch and zero button/pointer swallows!
+        Nsmb2UiGuestSnapshot wmOpenSnap{};
+        wmOpenSnap.Valid = true;
+        wmOpenSnap.Scene = Nsmb2SceneId::CourseSelect;
+        wmOpenSnap.UnlockedWorldsMask = 0x1FFU;
+        StarboardCtr::TitleOverlayInput openIn{};
+        openIn.Seconds = 351.0;
+        openIn.Pressed = B::Minus;
+        (void)ov.HandleInput(openIn, wmOpenSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView,
+                "Audit 7 setup: Minus opens WorldMapFullView");
+        StarboardCtr::TitleOverlayInput blkWmIn{};
+        blkWmIn.Seconds = 351.1;
+        blkWmIn.Blocked = true;
+        blkWmIn.Held = B::A;
+        blkWmIn.Pressed = B::Right | B::B;
+        blkWmIn.PointerDown = true;
+        blkWmIn.PointerX = 0.5F;
+        blkWmIn.PointerY = 0.5F;
+        const auto blkWmRes = ov.HandleInput(blkWmIn, wmOpenSnap);
+        Require(!blkWmRes.GuestTouch && blkWmRes.SwallowButtons == 0U && !blkWmRes.SwallowPointer,
+                "Audit 7: input.Blocked=true must never leak input from WorldMapFullView");
+    }
+
+    // 8. Top-Left HUD Compaction across all 4 (Lives, StarCoins) states & all 6 scales
+    //    [0.75, 0.85, 1.00, 1.15, 1.25, 1.35] for BOTH Main Course and Coin Rush!
+    {
+        for (const bool isCoinRush : {false, true}) {
+            const auto offAll = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(true, true, isCoinRush);
+            const auto offNoLives = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(false, true, isCoinRush);
+            const auto offNoSc = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(true, false, isCoinRush);
+            const auto offNeither = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(false, false, isCoinRush);
+            Require(offAll.StarCoinsOffsetY == 0.0F && offAll.CoinsOffsetY == 0.0F,
+                    "Top-Left compaction: Lives=ON, StarCoins=ON must keep zero offsets");
+
+            for (const float hs : {0.75F, 0.85F, 1.00F, 1.15F, 1.25F, 1.35F}) {
+                const float livesBottom = 6.5F + (isCoinRush ? 21.9F : 25.16F) * hs;
+                // Exact host ScaleCtrHudCornerTarget(10.0, 61.0 + offY, -1.0, hs).Y:
+                // targets >= 9.0 scale from top safe margin 9.0; targets < 9.0 stay pinned!
+                const auto coinsTopScaled = [&](float offY) noexcept {
+                    const float ty = 61.0F + offY;
+                    return (ty >= 9.0F) ? (9.0F + (ty - 9.0F) * hs) : ty;
+                };
+
+                // Case A: Lives=OFF, StarCoins=ON -> Star Coins flush at Row 1 Y=6.5, Coins cleanly below.
+                const auto scSlot = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(
+                    0U, 1280.0F, 720.0F, false, hs, offNoLives.StarCoinsOffsetY);
+                const float scTop = (scSlot.CenterY - scSlot.Diameter * 0.5F) / 3.0F;
+                const float scBot = (scSlot.CenterY + scSlot.Diameter * 0.5F) / 3.0F;
+                const float coinsYNoLives = coinsTopScaled(offNoLives.CoinsOffsetY);
+                Require(std::fabs(scTop - 6.5F) < 0.01F && (coinsYNoLives - scBot) >= 3.0F,
+                        "Top-Left compaction (Lives=OFF, StarCoins=ON): Star Coins flush at Y=6.5 and Coins clears Star Coins at all scales");
+
+                // Case B: Lives=ON, StarCoins=OFF -> Coins neatly beneath Lives with >= 3.5u clearance.
+                const float coinsYNoSc = coinsTopScaled(offNoSc.CoinsOffsetY);
+                Require((coinsYNoSc - livesBottom) >= 3.5F && coinsYNoSc < coinsTopScaled(0.0F) - 15.0F,
+                        "Top-Left compaction (Lives=ON, StarCoins=OFF): Coins shifts up cleanly beneath Lives at all scales");
+
+                // Case C: Lives=OFF, StarCoins=OFF -> Coins pinned at exact Row 1 Y=6.5 across ALL scales!
+                const float coinsYNeither = coinsTopScaled(offNeither.CoinsOffsetY);
+                Require(std::fabs(coinsYNeither - 6.5F) < 0.01F,
+                        "Top-Left compaction (Lives=OFF, StarCoins=OFF): Coins lands at exact Row 1 Y=6.5 at all scales");
+            }
+        }
+
+        // Verify HandleInput() wires BOTH UpperHudRegionOffsetY[0] (Coins) AND
+        // UpperHudRegionOffsetY[14] (2P P_Coin2PBase underline) across all 4
+        // (showLives, showStarCoins) states in Main 1P, 2P Co-op, and Coin Rush,
+        // leaving all other 14 UpperHudRegionOffsetY slots cleanly at 0.0F!
+        for (const int modeKind : {0, 1, 2}) { // 0=Main 1P, 1=2P Co-op, 2=Coin Rush
+            Nsmb2NsmbudOverlay ov;
+            ov.DisableAssetLoadForTest(true);
+            Nsmb2UiGuestSnapshot snap{};
+            snap.Valid = true;
+            snap.Scene = Nsmb2SceneId::Course;
+            snap.CourseStarCoinsValid = true;
+            snap.CourseIs2P = (modeKind == 1);
+            snap.NetCoopActive = (modeKind == 1);
+            snap.CourseIsCoinRush = (modeKind == 2);
+            StarboardCtr::TitleOverlayInput in{};
+            in.Seconds = 360.0;
+            in.LowerHudPresent = true;
+
+            for (const bool showLives : {true, false}) {
+                for (const bool showStarCoins : {true, false}) {
+                    Nsmb2HudVisibility vis{};
+                    vis.ShowLives = showLives;
+                    vis.ShowStarCoins = showStarCoins;
+                    ov.SetHudVisibility(vis);
+                    const auto res = ov.HandleInput(in, snap);
+                    const auto expected = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(
+                        showLives, showStarCoins, modeKind == 2);
+                    Require(std::fabs(res.UpperHudRegionOffsetY[0] - expected.CoinsOffsetY) < 0.001F &&
+                                std::fabs(res.UpperHudRegionOffsetY[14] - expected.CoinsOffsetY) < 0.001F,
+                            "HandleInput must wire exact compacted CoinsOffsetY into both UpperHudRegionOffsetY[0] and [14]");
+                    for (size_t idx = 0U; idx < res.UpperHudRegionOffsetY.size(); ++idx) {
+                        if (idx != 0U && idx != 14U) {
+                            Require(res.UpperHudRegionOffsetY[idx] == 0.0F,
+                                    "Non-Coin UpperHudRegionOffsetY slots must remain 0.0F");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. RC2 HideHud Sweep: Minus (-) opens and closes Full World Map cleanly even
+    //    when Show HUD = Off (input.HideHud == true), returning via BOTH B and Minus
+    //    directly to Mode::None with SuppressAutoModal=true & SuppressLowerHud=true
+    //    (zero 1-frame WorldMapHud badge flash and zero raw bottom-screen flash!).
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot wmSnap{};
+        wmSnap.Valid = true;
+        wmSnap.Scene = Nsmb2SceneId::CourseSelect;
+        wmSnap.UnlockedWorldsMask = 0x1FFU;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 370.0;
+        in.HideHud = true;
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        in.LowerHudComposedActive = true;
+
+        // Baseline HUD-off World Map: Mode=None, SuppressAutoModal=true, SuppressLowerHud=true.
+        auto res = ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && res.SuppressAutoModal && res.SuppressLowerHud,
+                "RC2 HideHud: HUD-off World Map starts cleanly in Mode=None with SuppressAutoModal & SuppressLowerHud");
+
+        // Press Minus (-) -> opens WorldMapFullView cleanly even with HideHud=true!
+        in.Pressed = B::Minus;
+        res = ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView &&
+                    (res.SwallowButtons & B::Minus) != 0U &&
+                    res.SuppressAutoModal && res.SuppressLowerHud,
+                "RC2 HideHud: Minus (-) must open Full World Map cleanly when Show HUD is Off");
+
+        // Press B -> closes directly to Mode=None (NOT WorldMapHud!) with zero flash!
+        in.Pressed = B::B;
+        res = ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None &&
+                    res.SuppressAutoModal && res.SuppressLowerHud && !ov.Visible(),
+                "RC2 HideHud: B must close Full World Map straight back to Mode=None (zero 1-frame WorldMapHud flash)");
+
+        // Re-open with Minus (-), then toggle closed with Minus (-) -> also Mode=None with zero flash!
+        in.Pressed = B::Minus;
+        (void)ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView,
+                "RC2 HideHud: Second Minus (-) re-opens Full World Map");
+        res = ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None &&
+                    res.SuppressAutoModal && res.SuppressLowerHud && !ov.Visible(),
+                "RC2 HideHud: Pressing Minus (-) again closes Full World Map cleanly with zero flash");
+
+        // No-snapshot (!snap.Valid) fallback with HideHud=true also supports Minus (-) Full World Map!
+        Nsmb2UiGuestSnapshot invalidSnap{};
+        invalidSnap.Valid = false;
+        in.LowerHudPresent = false;
+        in.LowerScreenShown = false;
+        in.Pressed = B::Minus;
+        res = ov.HandleInput(in, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView && res.SuppressAutoModal,
+                "RC2 HideHud: !snap.Valid fallback must also allow Minus (-) Full World Map when HideHud=true");
+        in.Pressed = B::B;
+        res = ov.HandleInput(in, invalidSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && res.SuppressAutoModal && res.SuppressLowerHud,
+                "RC2 HideHud: !snap.Valid B-close returns cleanly to Mode=None");
+    }
+
+    // 10. Savestate Load / NSO Rewind overlay reset: NoteStateRestored() must clear
+    //     Full World Map open latch, cursor, WorldMapProbeSeen, OpeningDemo->Title
+    //     mPrevSnapScene/mTitleInputSwallowLatch, and Pause latches while preserving
+    //     user display/HUD settings, AND Nsmb2CheatsNoteStateRestored*() must invoke it!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2HudVisibility customVis{};
+        customVis.ShowLives = false;
+        customVis.ShowScore = false;
+        ov.SetHudVisibility(customVis);
+        ov.SetHideTimerForDisplay(true);
+        ov.SetAlwaysSaveOnMapForDisplay(true);
+
+        Nsmb2UiGuestSnapshot wmSnap{};
+        wmSnap.Valid = true;
+        wmSnap.Scene = Nsmb2SceneId::CourseSelect;
+        wmSnap.CourseSelectValid = true;
+        wmSnap.CourseSelectCurrentWorld = 0;
+        wmSnap.UnlockedWorldsMask = 0x1FFU;
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 400.0;
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        in.LowerHudComposedActive = true;
+        (void)ov.HandleInput(in, wmSnap);
+        in.Pressed = B::Minus;
+        (void)ov.HandleInput(in, wmSnap);
+        in.Pressed = B::Right;
+        (void)ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView &&
+                    ov.FullWorldMapCursor() != 0U && ov.WorldMapProbeSeen(),
+                "Pre-restore setup: Full World Map must be open with moved cursor and probe seen");
+
+        ov.NoteStateRestored();
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                    ov.FullWorldMapCursor() == 0U && !ov.WorldMapProbeSeen() &&
+                    !ov.TitleInputSwallowLatched() && ov.PauseModalScrimAlpha() == 0.0F,
+                "NoteStateRestored must immediately clear Full World Map and transient UI latches");
+        Require(!ov.HudVisibility().ShowLives && !ov.HudVisibility().ShowScore &&
+                    ov.HideTimerForDisplay() && ov.AlwaysSaveOnMapForDisplay(),
+                "NoteStateRestored must preserve user HUD visibility and display settings");
+
+        // Next World Map frame after savestate load lands cleanly in WorldMapHud (NOT stuck in FullView!).
+        in.Pressed = 0U;
+        in.Seconds = 401.0;
+        (void)ov.HandleInput(in, wmSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                "Loading a World Map savestate while Full World Map was open must exit WorldMapFullView");
+
+        // OpeningDemo -> NoteStateRestored -> TitleMenu savestate load must NOT latch TitleInputSwallow!
+        Nsmb2UiGuestSnapshot openingSnap{};
+        openingSnap.Valid = true;
+        openingSnap.Scene = Nsmb2SceneId::OpeningDemo;
+        openingSnap.OpeningDemoActive = true;
+        in.Seconds = 402.0;
+        (void)ov.HandleInput(in, openingSnap);
+        ov.NoteStateRestored();
+
+        Nsmb2UiGuestSnapshot titleSnap{};
+        titleSnap.Valid = true;
+        titleSnap.Scene = Nsmb2SceneId::TitleMenu;
+        in.Seconds = 403.0;
+        in.Held = B::A;
+        in.Pressed = B::A;
+        const auto titleRes = ov.HandleInput(in, titleSnap);
+        Require(!ov.TitleInputSwallowLatched() && (titleRes.SwallowButtons & B::A) == 0U,
+                "Loading TitleMenu savestate from OpeningDemo must not falsely latch TitleInputSwallow");
+
+        // End-to-end provider wiring: BOTH NoteStateRestored() and NoteStateRestoredWithBlob()
+        // must reset the singleton NsmbudOverlay()!
+        StarboardTitle::RegisterTitleHooks();
+        const auto& h = StarboardCtr::GetTitleHooks();
+        h.NativeOverlay.Shutdown();
+        h.Cheats.NoteStateRestored();
+        PublishNsmb2UiGuestSnapshot(wmSnap);
+        in.Held = 0U;
+        in.Pressed = B::Minus;
+        in.Seconds = 410.0;
+        (void)h.NativeOverlay.HandleInput(in);
+        Require(h.NativeOverlay.Visible() &&
+                    h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                "Provider setup: Minus (-) opens WorldMapFullView (Fresh lower picture)");
+        h.Cheats.NoteStateRestored();
+        Require(!h.NativeOverlay.Visible() &&
+                    h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Nsmb2CheatsNoteStateRestored must reset singleton NsmbudOverlay immediately");
+        PublishNsmb2UiGuestSnapshot(wmSnap);
+        in.Pressed = 0U;
+        in.Seconds = 411.0;
+        (void)h.NativeOverlay.HandleInput(in);
+        Require(h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Post-NoteStateRestored World Map frame must stay out of WorldMapFullView");
+
+        // Repeat with NoteStateRestoredWithBlob()!
+        in.Pressed = B::Minus;
+        in.Seconds = 412.0;
+        (void)h.NativeOverlay.HandleInput(in);
+        Require(h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                "Second Minus (-) re-opens WorldMapFullView before blob restore");
+        h.Cheats.NoteStateRestoredWithBlob(nullptr, 0U);
+        Require(!h.NativeOverlay.Visible() &&
+                    h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Nsmb2CheatsNoteStateRestoredWithBlob must also reset singleton NsmbudOverlay");
+        PublishNsmb2UiGuestSnapshot(wmSnap);
+        in.Pressed = 0U;
+        in.Seconds = 413.0;
+        (void)h.NativeOverlay.HandleInput(in);
+        Require(h.NativeOverlay.LowerPicture() == StarboardCtr::TitleOverlayLowerPicture::AsShown,
+                "Post-NoteStateRestoredWithBlob World Map frame must not stick in WorldMapFullView");
+        h.Cheats.NoteStateRestored();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5268,6 +5789,7 @@ int main() {
     TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift();
     TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters();
     TestV013BugFixesAndPerElementHudToggles();
+    TestV013OpusAuditFixesAndTopLeftHudCompaction();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

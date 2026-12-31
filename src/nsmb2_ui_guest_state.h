@@ -598,7 +598,8 @@ inline constexpr uint32_t kLytPaneGlbAlphaOff = 0xB5U;
 inline constexpr uint32_t kMapPauseBannerLiftYBits = 0x42880000U;    // +68.0F (centered with 0.50H card)
 inline constexpr uint32_t kCoursePauseBannerLiftYBits = 0x42700000U; // +60.0F (balanced ~32-44 px above compact Course Pause card)
 
-// GameInfo reserve-item slots (9 = empty / none).
+// GameInfo mode (0 = Main, 1 = Coin Rush) and reserve-item slots (9 = empty / none).
+inline constexpr uint32_t kGameInfoMode = 0x10U;
 inline constexpr uint32_t kGameInfoReserveP1Off = 0x93U;
 inline constexpr uint32_t kGameInfoReserveP2Off = 0x94U;
 inline constexpr uint8_t kReserveItemNone = 9U;
@@ -1299,6 +1300,7 @@ template <typename Memory>
             }
         }
 
+        snap.CourseIs2P = netCoopActive;
         uint32_t scCoursePtr = 0U;
         if (addrs.ScCourseInstance != 0U &&
             memory.Read32(addrs.ScCourseInstance, &scCoursePtr) &&
@@ -1350,7 +1352,7 @@ template <typename Memory>
             uint8_t gameInfoMode = 0U;
             if (memory.Read32(addrs.GameInfoInstance, &gameInfoPtr) &&
                 ui_detail::IsValidGuestPtr(gameInfoPtr) &&
-                memory.Read8(gameInfoPtr + 0x10U, &gameInfoMode)) {
+                memory.Read8(gameInfoPtr + Nsmb2UiOffsets::kGameInfoMode, &gameInfoMode)) {
                 snap.CourseIsCoinRush = (gameInfoMode != 0U);
             }
         }

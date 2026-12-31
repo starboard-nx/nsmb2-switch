@@ -838,7 +838,14 @@ class Nsmb2Cheats {
         // even if all cheats are currently Off.
         ClearTransientCourseState();
         ClearMegaFallbackModelMgrs();
-        mWeHidTimerPane = EffectiveHideTimerEnabled();
+        // A restored savestate or NSO Rewind snapshot may have been captured while
+        // Level timer was hidden (N_TimerAll_00 bit 0 == 0 in guest RAM). When the
+        // timer is currently enabled, arm a one-shot restore so the next Course
+        // frame restores bit 0 (safely skipping Toad Houses and mMode == 2 layouts).
+        mWeHidTimerPane = true;
+        if (!EffectiveHideTimerEnabled()) {
+            mTimerRestorePending.store(true, std::memory_order_release);
+        }
         mLastSeenWorldMapGen = 0U;
         mStats.FallbackHookPatched = false;
         mStats.MegaFallbackHooksPatched = false;

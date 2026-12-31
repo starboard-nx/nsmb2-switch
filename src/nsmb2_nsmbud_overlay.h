@@ -70,6 +70,17 @@ struct Nsmb2StarCoinSlotRect {
     float Diameter = 0.0F;
 };
 
+struct Nsmb2TopLeftHudCompactOffsets {
+    // Vertical shifts in unscaled 3DS upper-screen pixels (scaled by hudScale):
+    //   - StarCoinsOffsetY shifts Row 2 Star/Moon Coins up into Row 1 (Y=6.5)
+    //     when Lives is hidden.
+    //   - CoinsOffsetY shifts UpperHudRegions[0] (Coins, TargetY=61.0) upward
+    //     into Row 2 (when either Lives or Star Coins is hidden) or Row 1
+    //     (when both Lives and Star Coins are hidden).
+    float StarCoinsOffsetY = 0.0F;
+    float CoinsOffsetY = 0.0F;
+};
+
 struct Nsmb2WorldMapCardLayout {
     StarboardCtr::TitleOverlayRect OuterCard{};
     StarboardCtr::TitleOverlayRect MapScreenRect{};
@@ -297,7 +308,9 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kWorldMapSrcRight = 311.5F;
     static constexpr float kWorldMapSrcBottom = 88.0F;
     static constexpr float kWorldMapLiftScale = 0.42F;
+    static constexpr float kWorldMapLiftAnchorX = 160.0F;
     static constexpr float kWorldMapLiftAnchorY = 88.0F;
+    static constexpr float kWorldMapLiftTargetX = 200.0F;
     static constexpr float kWorldMapLiftTargetY = 240.0F;
 
     // Pause card inner crop strictly inside CommonWindowA P_YellowBase_00
@@ -326,13 +339,35 @@ class Nsmb2NsmbudOverlay {
     }
 
     // Pure geometry helpers (unit-tested directly on host).
+    // Computes clean Top-Left HUD compaction offsets when Lives and/or Star Coins
+    // are toggled off so remaining rows tuck upward with zero dead vertical gap
+    // and identical clearance across hudScale in [0.75, 1.35]:
+    //   - Lives=ON,  StarCoins=ON  -> StarCoins +0.0u,  Coins +0.0u   (Y=61.0 at 1.0x)
+    //   - Lives=OFF, StarCoins=ON  -> StarCoins -25.2u, Coins -25.2u  (StarCoins top=6.5, Coins Y=35.8)
+    //   - Lives=ON,  StarCoins=OFF -> StarCoins +0.0u,  Coins -25.2u  (-28.0u Coin Rush)
+    //   - Lives=OFF, StarCoins=OFF -> StarCoins +0.0u,  Coins -54.5u  (Coins Row 1 Y=6.5 at 1.0x)
+    [[nodiscard]] static constexpr Nsmb2TopLeftHudCompactOffsets ComputeTopLeftHudCompactOffsets(
+        bool showLives, bool showStarCoins, bool isCoinRush = false) noexcept {
+        if (showLives && showStarCoins) {
+            return {0.0F, 0.0F};
+        }
+        if (!showLives && showStarCoins) {
+            return {-25.2F, -25.2F};
+        }
+        if (showLives && !showStarCoins) {
+            return {0.0F, isCoinRush ? -28.0F : -25.2F};
+        }
+        return {0.0F, -54.5F};
+    }
+
     // Scales Star/Moon Coin slots proportionally to hudScale while anchoring
     // flush to left margin X = 10.0u and vertically between PICA-scaled Lives
     // (Row 1: 6.5..6.5+25.16*hs) and Coins (Row 3: 9.0+52.0*hs) with zero overlap
     // across [0.75..1.35] and bit-for-bit parity at Normal (1.0F).
     [[nodiscard]] static constexpr Nsmb2StarCoinSlotRect ComputeStarCoinSlotRect(
         size_t slotIndex, float canvasWidth, float canvasHeight,
-        bool /*is2PMode*/ = false, float hudScale = 1.0F) noexcept {
+        bool /*is2PMode*/ = false, float hudScale = 1.0F,
+        float offsetYUpper = 0.0F) noexcept {
         if (slotIndex >= kStarCoinTargetCentersX.size() || canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
@@ -345,7 +380,8 @@ class Nsmb2NsmbudOverlay {
         const float cxLogical =
             baseLeft + diamLogical * 0.5F + static_cast<float>(slotIndex) * (basePitch * hs);
         constexpr float kTopLeftRow1Top = 6.5F;
-        const float cyLogical = kTopLeftRow1Top + (kStarCoinTargetCenterY - kTopLeftRow1Top) * hs;
+        const float cyLogical =
+            kTopLeftRow1Top + (kStarCoinTargetCenterY + offsetYUpper - kTopLeftRow1Top) * hs;
         return {
             cxLogical * scale,
             cyLogical * scale,
@@ -423,6 +459,9 @@ class Nsmb2NsmbudOverlay {
         return {x, cy - meterH * 0.5F, meterW, meterH};
     }
 
+    // Matches ctr_widescreen_filter.cpp LowerHudRegions[3..4] (ScaleCtrHudCornerTarget
+    // with WideSide=0.0, Target=(200,240), Anchor=(160,88), Scale=0.42*hs) to 0.00px
+    // across every HUD size preset [0.75..1.35] and aspect ratio (16:9 & 5:3).
     [[nodiscard]] static constexpr Nsmb2WorldMapCardLayout ComputeWorldMapCardLayout(
         float canvasWidth, float canvasHeight, float hudScale = 1.0F) noexcept {
         Nsmb2WorldMapCardLayout out{};
@@ -432,11 +471,20 @@ class Nsmb2NsmbudOverlay {
         const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
         const float liftScale = kWorldMapLiftScale * hs;
+        // Exact ScaleCtrHudCornerTarget(TargetX=200, TargetY=240, WideSide=0, hs):
+        //   center-anchored X: 200 + (TargetX - 200) * hs
+        //   bottom-anchored Y: TargetY > 231 (240 - 9 safe margin) stays pinned at 240.0
+        constexpr float kSafeBottomMargin = 240.0F - 9.0F;
+        const float targetX = 200.0F + (kWorldMapLiftTargetX - 200.0F) * hs;
+        const float targetY = (kWorldMapLiftTargetY <= kSafeBottomMargin)
+            ? (kSafeBottomMargin - (kSafeBottomMargin - kWorldMapLiftTargetY) * hs)
+            : kWorldMapLiftTargetY;
         const float mapW = (kWorldMapSrcRight - kWorldMapSrcLeft) * liftScale * scale;
         const float mapH = (kWorldMapSrcBottom - kWorldMapSrcTop) * liftScale * scale;
-        const float mapX = (canvasWidth - mapW) * 0.5F;
+        const float mapX = canvasWidth * 0.5F +
+            ((targetX - 200.0F) + (kWorldMapSrcLeft - kWorldMapLiftAnchorX) * liftScale) * scale;
         const float topLogical =
-            kWorldMapLiftTargetY - (kWorldMapLiftAnchorY - kWorldMapSrcTop) * liftScale;
+            targetY + (kWorldMapSrcTop - kWorldMapLiftAnchorY) * liftScale;
         const float mapY = topLogical * scale;
         out.OuterCard = {mapX, mapY, mapW, mapH};
         out.MapScreenRect = {mapX, mapY, mapW, mapH};
@@ -444,14 +492,15 @@ class Nsmb2NsmbudOverlay {
     }
 
     // Compact (-) Switch badge docked cleanly straddling the World Map strip's
-    // top-right corner (never floating outside the strip).
+    // top-right corner (inset scales with hudScale so it never drifts at 0.75..1.35).
     [[nodiscard]] static constexpr Nsmb2Point ComputeWorldMapMinusBadgeCenter(
-        const StarboardCtr::TitleOverlayRect& mapRect, float canvasHeight) noexcept {
+        const StarboardCtr::TitleOverlayRect& mapRect, float canvasHeight,
+        float hudScale = 1.0F) noexcept {
         if (!mapRect.Valid() || canvasHeight <= 0.0F) {
             return {};
         }
-        const float s = canvasHeight / 720.0F;
-        return {mapRect.X + mapRect.W - 6.0F * s, mapRect.Y + 6.0F * s};
+        const float sHud = (canvasHeight / 720.0F) * ClampHudScale(hudScale);
+        return {mapRect.X + mapRect.W - 6.0F * sHud, mapRect.Y + 6.0F * sHud};
     }
 
     // Combines upper-screen GPU fade alpha with guest WipeMgr::sTop/sBottom
@@ -953,11 +1002,16 @@ class Nsmb2NsmbudOverlay {
         return lift;
     }
 
+    // Hides Lives counter in both 1P (PlaySceneInfoMeter_00: P_MarioA [217..245],
+    // P_LuijiA [215..247], T_MarioNumber [244.2..317.8]) and 2P Co-op
+    // (PlaySceneInfoMeter_2P_00: P_MarioA [192..220], P_LuijiA [216..248],
+    // T_MarioNumber [245..318.5]), while MaxDrawWidth=80 strictly excludes
+    // T_World_00 (184.6..196.0px wide).
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
-    ComputeHiddenLivesLift() noexcept {
+    ComputeHiddenLivesLift(bool is2PCourse = false) noexcept {
         StarboardCtr::TitleOverlayLowerLiftSpec lift{};
         lift.Active = true;
-        lift.SrcLeft = 190.0F;
+        lift.SrcLeft = is2PCourse ? 188.0F : 210.0F;
         lift.SrcTop = 1.0F;
         lift.SrcRight = 320.0F;
         lift.SrcBottom = 44.0F;
@@ -965,7 +1019,7 @@ class Nsmb2NsmbudOverlay {
         lift.MinDrawHeight = 14.0F;
         lift.MaxDrawWidth = 80.0F;
         lift.MaxDrawHeight = 42.0F;
-        lift.AnchorX = 217.0F;
+        lift.AnchorX = is2PCourse ? 192.0F : 217.0F;
         lift.AnchorY = 5.0F;
         lift.TargetX = 200.0F;
         lift.TargetY = -80.0F;
@@ -1102,14 +1156,15 @@ class Nsmb2NsmbudOverlay {
             if (snap.Scene == Nsmb2SceneId::OpeningDemo ||
                 snap.Scene == Nsmb2SceneId::Boot ||
                 snap.Scene == Nsmb2SceneId::CourseIn ||
-                snap.Scene == Nsmb2SceneId::Congratulation ||
-                snap.Scene == Nsmb2SceneId::ExceedCoinNum) {
+                snap.Scene == Nsmb2SceneId::Congratulation) {
                 return Nsmb2OverlayMode::CutsceneClean;
             }
 
-            // Game Over: show Continue/Quit CommonWindowA cleanly when open;
-            // suppress stray lower screen during Game Over banner & fade!
-            if (snap.Scene == Nsmb2SceneId::GameOver) {
+            // Game Over & ExceedCoinNum (1M / 9,999,999 coin milestone): show
+            // CommonWindowA dialogs cleanly when open; suppress stray lower screen
+            // during banners & fades!
+            if (snap.Scene == Nsmb2SceneId::GameOver ||
+                snap.Scene == Nsmb2SceneId::ExceedCoinNum) {
                 if (IsPanelVisible(snap.CommonWindowState)) {
                     return Nsmb2OverlayMode::CoursePauseHideHud;
                 }
@@ -1242,25 +1297,33 @@ class Nsmb2NsmbudOverlay {
                 if (worldMapPauseMenu) {
                     return Nsmb2OverlayMode::WorldMapPause;
                 }
+                // Check World Map Save / Pause / Confirm dialogs BEFORE wipes
+                // (matching the Course branch!) so a post-course Save prompt
+                // ("Save your progress?" -> "Saving..." -> "Progress saved!")
+                // is never swallowed by a closed wipe! Only yield to CutsceneClean
+                // if CommonWindowA is already hidden and a full wipe/fade closes.
+                if (IsPanelVisible(snap.CoursePauseTopState) ||
+                    IsPanelVisible(snap.CommonWindowState)) {
+                    if (!IsPanelVisible(snap.CommonWindowState) &&
+                        (snap.TopWipeClosed || snap.BottomWipeClosed ||
+                         input.UpperFadeAlpha >= 0.85F)) {
+                        return Nsmb2OverlayMode::CutsceneClean;
+                    }
+                    return Nsmb2OverlayMode::CoursePauseHideHud;
+                }
                 if (snap.TopWipeActive || snap.BottomWipeActive ||
                     snap.TopWipeClosed || snap.BottomWipeClosed ||
                     input.UpperFadeAlpha >= 0.85F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
-                // Keep ALL World Map Pause & Save modal phases ("Save your progress?"
-                // -> brief inter-dialog gap -> "Saving..." -> "Progress saved!") in
-                // unified CoursePauseHideHud so dim scrim, 0.50H rounded card framing,
-                // and HUD hiding remain 100% seamless with zero flicker or taller-box pop!
-                if (IsPanelVisible(snap.CoursePauseTopState) ||
-                    IsPanelVisible(snap.CommonWindowState)) {
-                    return Nsmb2OverlayMode::CoursePauseHideHud;
-                }
                 if (input.UpperFadeAlpha >= 0.05F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
+                if (fullWorldMapOpen) {
+                    return Nsmb2OverlayMode::WorldMapFullView;
+                }
                 if (!input.HideHud) {
-                    return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
-                                            : Nsmb2OverlayMode::WorldMapHud;
+                    return Nsmb2OverlayMode::WorldMapHud;
                 }
                 return Nsmb2OverlayMode::None;
             }
@@ -1303,17 +1366,22 @@ class Nsmb2NsmbudOverlay {
         }
 
         // Probe-only fallback when guest snapshot is unavailable (unknown/unverified builds).
+        // Keep !input.LowerScreenShown here so Pause/Save dialogs on unknown builds fall back cleanly!
         if (input.UpperFadeAlpha >= 0.85F) {
             return Nsmb2OverlayMode::CutsceneClean;
         }
-        if (input.LowerHudPresent && !input.HideHud &&
+        if (input.LowerHudPresent && !input.HideHud && !input.LowerScreenShown &&
             !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen) {
             return Nsmb2OverlayMode::CourseHud;
         }
-        if (worldMapProbeSeen && !input.LowerHudPresent &&
-            !input.HideHud && !input.DialogVisible && input.UpperFadeAlpha < 0.05F) {
-            return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
-                                    : Nsmb2OverlayMode::WorldMapHud;
+        if (worldMapProbeSeen && !input.LowerHudPresent && !input.LowerScreenShown &&
+            !input.DialogVisible && input.UpperFadeAlpha < 0.05F) {
+            if (fullWorldMapOpen) {
+                return Nsmb2OverlayMode::WorldMapFullView;
+            }
+            if (!input.HideHud) {
+                return Nsmb2OverlayMode::WorldMapHud;
+            }
         }
         return Nsmb2OverlayMode::None;
     }
@@ -1340,6 +1408,7 @@ class Nsmb2NsmbudOverlay {
     }
 
     void Draw(StarboardCtr::TitleOverlayCanvas& canvas, double seconds) noexcept;
+    void NoteStateRestored() noexcept;
     void Shutdown() noexcept;
 
     void SetCoopActiveForDisplay(bool coopActive) noexcept { mCoopActiveForDisplay = coopActive; }

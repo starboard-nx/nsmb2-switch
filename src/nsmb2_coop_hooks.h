@@ -634,7 +634,7 @@ class Nsmb2CoopHooks {
                mStats.RootTaskPatched || mStats.CoursePausePatched ||
                mStats.MapPauseSavePatched || mStats.CourseSceneExecPatched ||
                mStats.PlayerObjExecPatched || mGuestCoopActive ||
-               mPostRestoreCoopProbePending ||
+               mPostRestoreCoopProbePending || mPostRestoreHookReconcilePending ||
                !PlayerCollisionEnabled() || mStats.PlayerCollisionHookPatched;
     }
 
@@ -706,8 +706,11 @@ class Nsmb2CoopHooks {
         mCoursePauseChain = {};
         mMapSaveChain = {};
         mAutosaveChain = {};
-        mMapPauseQol = {};
-        mMapPauseQolRodataScanned = false;
+        // Preserve mMapPauseQol & mMapPauseQolRodataScanned across savestate loads
+        // and NSO Rewind (loaded code.bin .text/.rodata addresses never change within
+        // a session, and a savestate captured with Always Save on Map = On already has
+        // synthetic hook PCs in .rodata). Post-restore reconciliation below verifies
+        // live .rodata slots (and recovers OrigPcs from .text on cross-restart loads).
         mBowserFlagSpoofed = false;
         mSavedBowserFlagAddr = 0U;
         mSavedBowserFlagOrig = 0U;
@@ -752,6 +755,7 @@ class Nsmb2CoopHooks {
         mReturnedFromCoopCourse = false;
         mPostCourseIdleFrames = 0U;
         mPostRestoreCoopProbePending = true;
+        mPostRestoreHookReconcilePending = true;
         mLiveCollisionPatched = false;
         mSyncedCollisionP1 = 0U;
         mSyncedCollisionP2 = 0U;
@@ -767,7 +771,7 @@ class Nsmb2CoopHooks {
         mStats.PlayerCollisionHookPatched = false;
         mStats.CoursePausePatched = false;
         mStats.MapPauseSavePatched = false;
-        mStats.MapPauseQolResolved = false;
+        mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
         mStats.CourseSceneExecPatched = false;
         mStats.PlayerObjExecPatched = false;
         mStats.DynamicCameraActive = false;
@@ -812,7 +816,14 @@ class Nsmb2CoopHooks {
 
         if (mSupport != BuildSupport::Supported || mBuild == nullptr) {
             mPostRestoreCoopProbePending = false;
+            mPostRestoreHookReconcilePending = false;
             return mSupport != prevSupport;
+        }
+
+        if (mMapPauseQol.Resolved && mMapPauseQol.Region != mBuild->Region) {
+            mMapPauseQol = {};
+            mMapPauseQolRodataScanned = false;
+            mStats.MapPauseQolResolved = false;
         }
 
         // After loading a savestate taken during 2P Co-op (even with Settings
@@ -829,6 +840,15 @@ class Nsmb2CoopHooks {
                 mGuestCoopActive = true;
                 mStats.Enabled = EffectiveEnabled();
             }
+        }
+
+        // Reconcile any .rodata / live ActivePhysics slots saved into a restored
+        // savestate or NSO Rewind snapshot so toggled-off hooks (Always Save on Map,
+        // Player Collision, Always Return to Map, Co-op/Camera) cleanly revert to
+        // original .text PCs instead of stranding synthetic PCs in guest RAM.
+        if (mPostRestoreHookReconcilePending) {
+            mPostRestoreHookReconcilePending = false;
+            ProbeRestoredGuestHooks(memory);
         }
 
         // Always intercept Title Menu "Co-op Play" (ScTitleMenu::State_EnterMatching)
@@ -1074,12 +1094,20 @@ class Nsmb2CoopHooks {
         } else if (pc == nsmb2_coop::kCoopCamCourseExecPc) {
             target = OnDynamicCameraHookPre(memory, mBuild->Addresses.CourseSceneExecOrigPc);
         } else if (pc == nsmb2_coop::kQolMapPauseMainBeginPc) {
+            if (!mMapPauseQol.Resolved) {
+                TryResolveMapPauseQol(memory, false);
+                mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
+            }
             target = OnQolMapPauseMainPre(
                 state.r, memory, mMapPauseQol.MainBeginOrigPc,
                 nsmb2_coop::kQolMapPauseMainBeginPostPc);
         } else if (pc == nsmb2_coop::kQolMapPauseMainBeginPostPc) {
             target = OnQolMapPauseMainPost(state.r, memory);
         } else if (pc == nsmb2_coop::kQolMapPauseMainExecPc) {
+            if (!mMapPauseQol.Resolved) {
+                TryResolveMapPauseQol(memory, false);
+                mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
+            }
             target = OnQolMapPauseMainPre(
                 state.r, memory, mMapPauseQol.MainExecOrigPc,
                 nsmb2_coop::kQolMapPauseMainExecPostPc);
@@ -1373,6 +1401,7 @@ class Nsmb2CoopHooks {
 
     struct MapPauseQolTargets {
         bool Resolved = false;
+        Nsmb2BuildRegion Region = Nsmb2BuildRegion::Unknown;
         uint32_t MainBeginSlot = 0U;
         uint32_t MainBeginOrigPc = 0U;
         uint32_t MainExecSlot = 0U;
@@ -1411,18 +1440,81 @@ class Nsmb2CoopHooks {
         };
     }
 
+    template <typename Memory>
+    void ProbeRestoredGuestHooks(const Memory& mem) noexcept {
+        if (mBuild == nullptr) {
+            return;
+        }
+        const auto& kAddr = mBuild->Addresses;
+        uint32_t w = 0U;
+        if (mem.Read32(kAddr.RootTaskCalcVtableSlot, &w) &&
+            w == nsmb2_coop::kCoopMainLoopPreHookPc) {
+            mStats.RootTaskPatched = true;
+        }
+        if (mem.Read32(kAddr.CoursePauseMainBeginSlot, &w) &&
+            w == nsmb2_coop::kCoopCoursePauseMainBeginPc) {
+            mStats.CoursePausePatched = true;
+        }
+        if (mem.Read32(kAddr.CourseSceneExecVtableSlot, &w) &&
+            w == nsmb2_coop::kCoopCamCourseExecPc) {
+            mStats.CourseSceneExecPatched = true;
+        }
+        if (mem.Read32(kAddr.PlayerObjExecVtableSlot, &w) &&
+            w == nsmb2_coop::kCoopCamPlayerExecPc) {
+            mStats.PlayerObjExecPatched = true;
+        }
+
+        const bool wantCollisionBypass = !PlayerCollisionEnabled();
+        uint32_t cBody = 0U;
+        uint32_t cAtk = 0U;
+        uint32_t cBub = 0U;
+        const bool bodyPatched = mem.Read32(kAddr.PlayerBodyCollideSlot, &cBody) &&
+                                 cBody == nsmb2_coop::kCoopPlayerBodyCollideHookPc;
+        const bool atkPatched = mem.Read32(kAddr.PlayerAttackCollideSlot, &cAtk) &&
+                                cAtk == nsmb2_coop::kCoopPlayerAttackCollideHookPc;
+        const bool bubPatched = mem.Read32(kAddr.PlayerBubbleCollideSlot, &cBub) &&
+                                cBub == nsmb2_coop::kCoopPlayerBodyCollideHookPc;
+        mStats.PlayerCollisionHookPatched = wantCollisionBypass
+            ? (bodyPatched && atkPatched && bubPatched)
+            : (bodyPatched || atkPatched || bubPatched);
+        if (!wantCollisionBypass) {
+            // Run a single one-shot live ActivePhysics callback scrub on the restore
+            // frame so savestates captured with PlayerCollision == Off restore vanilla
+            // callbacks on already-spawned players immediately.
+            mLiveCollisionPatched = true;
+        }
+
+        const bool wantMapPauseQol = AlwaysSaveOnMapEnabled() || AutosaveAfterLevelEnabled();
+        if (!mMapPauseQol.Resolved) {
+            TryResolveMapPauseQol(mem, !wantMapPauseQol);
+            mStats.MapPauseQolResolved = mMapPauseQol.Resolved;
+        }
+        if (mMapPauseQol.Resolved) {
+            uint32_t wBegin = 0U;
+            uint32_t wExec = 0U;
+            const bool beginPatched = mem.Read32(mMapPauseQol.MainBeginSlot, &wBegin) &&
+                                      wBegin == nsmb2_coop::kQolMapPauseMainBeginPc;
+            const bool execPatched = mem.Read32(mMapPauseQol.MainExecSlot, &wExec) &&
+                                     wExec == nsmb2_coop::kQolMapPauseMainExecPc;
+            mStats.MapPauseSavePatched = AlwaysSaveOnMapEnabled()
+                ? (beginPatched && execPatched)
+                : (beginPatched || execPatched);
+        }
+    }
+
     // Dynamically discovers and opcode-verifies MapPauseMgr's vtable slots
-    // (+0x3C State_MainMenu::begin, +0x40 State_MainMenu::exec) and permanent
-    // save chain (prepareSave / copyToSaveBuffer / startSave inside +0x88
+    // (+0x44 State_MainMenu::begin, +0x48 State_MainMenu::exec) and permanent
+    // save chain (prepareSave / copyToSaveBuffer / startSave inside +0x90
     // State_Saving::exec) across all 10 worldwide ROMs. Fails closed on any
     // address or instruction mismatch.
-    // Dynamic build-independent resolution of MapPauseMenu vtable & SaveMgr calls
-    // across all 10 worldwide ROMs using verified ARM32 opcode fingerprints.
     // Checks [MapPauseMgr + 0x4C] (live MapPauseMenu*) first and falls back to a
     // one-shot .rodata vtable scan so both AlwaysSaveOnMap and AutosaveAfterLevel
-    // resolve cleanly on Frame 0 before the player ever opens World Map Pause!
+    // resolve cleanly on Frame 0 before the player ever opens World Map Pause.
+    // Also handles cross-restart savestates whose .rodata slots already hold
+    // kQolMapPauseMainBeginPc / kQolMapPauseMainExecPc by uniquely recovering the
+    // original .text PCs adjacent to the verified State_Saving::exec method.
     template <typename Memory>
-    void TryResolveMapPauseQol(const Memory& mem) noexcept {
+    void TryResolveMapPauseQol(const Memory& mem, bool onlyPatchedSlots = false) noexcept {
         if (mBuild == nullptr || mMapPauseQol.Resolved) {
             return;
         }
@@ -1440,15 +1532,57 @@ class Nsmb2CoopHooks {
         if (buildInfo == nullptr) {
             return;
         }
+        const uint32_t textStart = buildInfo->Segments.TextAddress;
+        const uint32_t textEnd = textStart + buildInfo->Segments.TextSize;
         const auto isTextPc = [&](uint32_t pc) noexcept -> bool {
-            return (pc & 3U) == 0U &&
-                   pc >= buildInfo->Segments.TextAddress &&
-                   pc + 0x20U <= buildInfo->Segments.TextAddress + buildInfo->Segments.TextSize;
+            return (pc & 3U) == 0U && pc >= textStart && pc + 0x30U <= textEnd;
         };
         const auto isRodataSlot = [&](uint32_t addr) noexcept -> bool {
             return (addr & 3U) == 0U &&
                    addr >= buildInfo->Segments.RodataAddress &&
                    addr + 4U <= buildInfo->Segments.RodataAddress + buildInfo->Segments.RodataSize;
+        };
+        const auto matchesMainBeginOpcodes = [&](uint32_t pc) noexcept -> bool {
+            if (!isTextPc(pc)) {
+                return false;
+            }
+            uint32_t b0 = 0U, b18 = 0U;
+            return mem.Read32(pc + 0x00U, &b0) && b0 == 0xE92D4FF0U &&
+                   mem.Read32(pc + 0x18U, &b18) && b18 == 0xE5C0702CU;
+        };
+        const auto matchesMainExecOpcodes = [&](uint32_t pc) noexcept -> bool {
+            if (!isTextPc(pc)) {
+                return false;
+            }
+            uint32_t e0 = 0U, e1c = 0U, e24 = 0U, e2c = 0U;
+            return mem.Read32(pc + 0x00U, &e0) && e0 == 0xE92D4070U &&
+                   mem.Read32(pc + 0x1CU, &e1c) && e1c == 0xE3500006U &&
+                   mem.Read32(pc + 0x24U, &e24) && e24 == 0xE3500008U &&
+                   mem.Read32(pc + 0x2CU, &e2c) && e2c == 0xE350000AU;
+        };
+        const auto resolveUniqueTextMatch = [&](uint32_t centerPc, auto&& matcher) noexcept -> uint32_t {
+            const std::array<uint32_t, 2U> kRadii{{0x800U, 0x4000U}};
+            for (const uint32_t radius : kRadii) {
+                const uint32_t winStart =
+                    (centerPc > textStart + radius) ? ((centerPc - radius) & ~3U) : textStart;
+                const uint32_t winLimit =
+                    (centerPc + radius < textEnd - 0x30U) ? (centerPc + radius) : (textEnd - 0x30U);
+                uint32_t matchPc = 0U;
+                uint32_t matchCount = 0U;
+                for (uint32_t pc = winStart; pc <= winLimit; pc += 4U) {
+                    if (matcher(pc)) {
+                        matchPc = pc;
+                        ++matchCount;
+                        if (matchCount > 1U) {
+                            return 0U;
+                        }
+                    }
+                }
+                if (matchCount == 1U) {
+                    return matchPc;
+                }
+            }
+            return 0U;
         };
 
         constexpr uint32_t kMainExecDelta =
@@ -1463,25 +1597,21 @@ class Nsmb2CoopHooks {
                 !isRodataSlot(savingExecSlot)) {
                 return false;
             }
-            uint32_t mainBeginPc = 0U;
-            uint32_t mainExecPc = 0U;
+            uint32_t rawBegin = 0U;
+            uint32_t rawExec = 0U;
             uint32_t savingExecPc = 0U;
-            if (!mem.Read32(mainBeginSlot, &mainBeginPc) || !isTextPc(mainBeginPc)) {
+            if (!mem.Read32(mainBeginSlot, &rawBegin) || !mem.Read32(mainExecSlot, &rawExec)) {
                 return false;
             }
-            uint32_t b0 = 0U, b18 = 0U;
-            if (!mem.Read32(mainBeginPc + 0x00U, &b0) || b0 != 0xE92D4FF0U ||
-                !mem.Read32(mainBeginPc + 0x18U, &b18) || b18 != 0xE5C0702CU) {
+            const bool beginIsSynth = (rawBegin == nsmb2_coop::kQolMapPauseMainBeginPc);
+            const bool execIsSynth = (rawExec == nsmb2_coop::kQolMapPauseMainExecPc);
+            if (onlyPatchedSlots && !beginIsSynth && !execIsSynth) {
                 return false;
             }
-            if (!mem.Read32(mainExecSlot, &mainExecPc) || !isTextPc(mainExecPc)) {
+            if (!beginIsSynth && !matchesMainBeginOpcodes(rawBegin)) {
                 return false;
             }
-            uint32_t e0 = 0U, e1c = 0U, e24 = 0U, e2c = 0U;
-            if (!mem.Read32(mainExecPc + 0x00U, &e0) || e0 != 0xE92D4070U ||
-                !mem.Read32(mainExecPc + 0x1CU, &e1c) || e1c != 0xE3500006U ||
-                !mem.Read32(mainExecPc + 0x24U, &e24) || e24 != 0xE3500008U ||
-                !mem.Read32(mainExecPc + 0x2CU, &e2c) || e2c != 0xE350000AU) {
+            if (!execIsSynth && !matchesMainExecOpcodes(rawExec)) {
                 return false;
             }
             if (!mem.Read32(savingExecSlot, &savingExecPc) || !isTextPc(savingExecPc)) {
@@ -1535,7 +1665,18 @@ class Nsmb2CoopHooks {
                 return false;
             }
 
+            const uint32_t mainBeginPc = beginIsSynth
+                ? resolveUniqueTextMatch(savingExecPc, matchesMainBeginOpcodes)
+                : rawBegin;
+            const uint32_t mainExecPc = execIsSynth
+                ? resolveUniqueTextMatch(savingExecPc, matchesMainExecOpcodes)
+                : rawExec;
+            if (mainBeginPc == 0U || mainExecPc == 0U) {
+                return false;
+            }
+
             mMapPauseQol.Resolved = true;
+            mMapPauseQol.Region = mBuild->Region;
             mMapPauseQol.MainBeginSlot = mainBeginSlot;
             mMapPauseQol.MainBeginOrigPc = mainBeginPc;
             mMapPauseQol.MainExecSlot = mainExecSlot;
@@ -1559,11 +1700,19 @@ class Nsmb2CoopHooks {
         }
 
         // One-shot .rodata vtable scan so MapPauseMenu resolves on Frame 0 before
-        // World Map Pause has ever been opened!
-        if (mMapPauseQolRodataScanned || buildInfo->Segments.RodataSize <= kSavingExecDelta + 4U) {
+        // World Map Pause has ever been opened! When scanning strictly for already-
+        // patched savestate slots (onlyPatchedSlots == true), do not latch
+        // mMapPauseQolRodataScanned on miss so toggling Always Save on Map later
+        // still performs the full unpatched scan.
+        if (buildInfo->Segments.RodataSize <= kSavingExecDelta + 4U) {
             return;
         }
-        mMapPauseQolRodataScanned = true;
+        if (!onlyPatchedSlots) {
+            if (mMapPauseQolRodataScanned) {
+                return;
+            }
+            mMapPauseQolRodataScanned = true;
+        }
         const uint32_t roStart = buildInfo->Segments.RodataAddress;
         const uint32_t roEnd = roStart + buildInfo->Segments.RodataSize - kSavingExecDelta;
         for (uint32_t slot = roStart; slot + 4U <= roEnd; slot += 4U) {
@@ -2808,6 +2957,13 @@ class Nsmb2CoopHooks {
         const bool onWorldMap = (curScene == nsmb2_coop::Nsmb2SceneId::CourseSelect);
         const bool allowP1Zr = inCourse || onWorldMap;
         const bool coursePaused = inCourse && IsCoursePaused();
+        uint32_t areaTask = 0U;
+        uint8_t toadHouseFlag = 0U;
+        const bool inToadHouse =
+            inCourse &&
+            ReadGuestPtr(mem, kAddr.AreaTaskPtr, &areaTask) &&
+            mem.Read8(areaTask + Off::kAreaTaskToadHouseFlag, &toadHouseFlag) &&
+            (toadHouseFlag != 0U);
         const bool worldMapOverlayPause = onWorldMap && IsWorldMapOverlayPause();
         const bool guestPauseMenu = IsGuestPauseMenuActive();
         const bool nativeGuestPauseMenu =
@@ -2837,7 +2993,7 @@ class Nsmb2CoopHooks {
             ((mP1DpadUpSource != nullptr) && mP1DpadUpSource(mP1DpadUpContext)) ||
             (haveP1Pad && ((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadBtnUp) != 0U);
         if (haveP1Pad && inCourse && !coursePaused) {
-            if (p1DpadUpRaw && !mPrevP1DpadUpHeld) {
+            if (p1DpadUpRaw && !mPrevP1DpadUpHeld && !inToadHouse) {
                 p1Reserve = true;
                 ++mStats.P1ReserveItems;
             }
@@ -2929,7 +3085,7 @@ class Nsmb2CoopHooks {
                     const bool p2SidewaysReserve =
                         mLastPort1.Sideways && mLastPort1.ReserveItemTriggered &&
                         !mPrevP2SidewaysReserveHeld;
-                    if (p2DpadReserve || p2SidewaysReserve) {
+                    if ((p2DpadReserve || p2SidewaysReserve) && !inToadHouse) {
                         p2Reserve = true;
                         ++mStats.P2ReserveItems;
                     }
@@ -3200,6 +3356,7 @@ class Nsmb2CoopHooks {
     BuildSupport mSupport = BuildSupport::NotChecked;
     bool mGuestCoopActive = false;
     bool mPostRestoreCoopProbePending = false;
+    bool mPostRestoreHookReconcilePending = false;
     uint8_t mSyncPausedStuckFrames = 0U;
     bool mReturnedFromCoopCourse = false;
     uint8_t mPostCourseIdleFrames = 0U;

@@ -732,10 +732,20 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const bool worldMapProbeSeen =
         stripComposed || (!stripUncomposed && (worldMapStripSeen || worldMapCoinSeen));
 
-    const bool is2P = (snap.Valid && snap.CourseStarCoinsValid)
-        ? snap.CourseIs2P
-        : (mario2PSeen && !mario1PSeen);
-    mIs2PCourse = is2P;
+    // Refresh mIs2PCourse authoritatively from snap whenever inside Course (even
+    // when HideHud==true or before CourseStarCoinsValid latches), and preserve it
+    // on probe-absent HideHud frames when !snap.Valid so 2P D-Pad Up Reserve Item
+    // always taps kReserve2P accurately.
+    if (snap.Valid && snap.Scene == Nsmb2SceneId::Course) {
+        mIs2PCourse = snap.CourseIs2P || snap.NetCoopActive;
+    } else if (mario2PSeen && !mario1PSeen) {
+        mIs2PCourse = true;
+    } else if (mario1PSeen && !mario2PSeen) {
+        mIs2PCourse = false;
+    } else if (snap.Valid) {
+        mIs2PCourse = false;
+    }
+    const bool is2P = mIs2PCourse;
     mIsMoonCoinCourse = snap.Valid && snap.CourseStarCoinsValid && snap.CourseIsMoonCoin;
     mProbeStarCoinSeen = is2P ? collected2P : collected1P;
     if (snap.Valid && snap.CourseStarCoinsValid) {
@@ -765,7 +775,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         snap.Valid && (snap.TopWipeActive || snap.BottomWipeActive ||
                        snap.TopWipeClosed || snap.BottomWipeClosed);
     if (!onWorldMap || worldMapWipeActive || input.SettingsMenuOpen || input.Blocked ||
-        input.HideHud || (!snap.Valid && input.LowerScreenShown) ||
+        (!snap.Valid && input.LowerScreenShown) ||
         input.UpperFadeAlpha >= 0.50F) {
         mFullWorldMapOpen = false;
     }
@@ -849,9 +859,10 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         }
     }
 
-    // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map.
+    // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map
+    // (decoupled from HideHud so Show HUD = Off never breaks World Map travel!).
     if (onWorldMap && !worldMapWipeActive && !input.SettingsMenuOpen && !input.Blocked &&
-        !input.HideHud && (!snap.Valid ? !input.LowerScreenShown : true)) {
+        (!snap.Valid ? !input.LowerScreenShown : true)) {
         if ((pressedButtons & B::Minus) != 0U) {
             mFullWorldMapOpen = !mFullWorldMapOpen;
             res.SwallowButtons |= B::Minus;
@@ -987,7 +998,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH, mHudScale);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
-            const float cornerPad = 12.0F * (mLastCanvasH / 720.0F);
+            const float cornerPad = 12.0F * (mLastCanvasH / 720.0F) * mHudScale;
             if (px >= card.OuterCard.X && px <= card.OuterCard.X + card.OuterCard.W + cornerPad &&
                 py >= card.OuterCard.Y - cornerPad && py <= card.OuterCard.Y + card.OuterCard.H) {
                 res.SwallowPointer = true;
@@ -1004,69 +1015,71 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Full real 3DS CourseSelect_00 world graph with D-Pad/A/B travel + 1:1 touch!
         res.SuppressAutoModal = true;
         res.SuppressLowerHud = true;
-        res.SwallowSticks = true;
-        res.SwallowButtons |= (B::Up | B::Down | B::Left | B::Right |
-                               B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR);
+        if (!input.SettingsMenuOpen && !input.Blocked) {
+            res.SwallowSticks = true;
+            res.SwallowButtons |= (B::Up | B::Down | B::Left | B::Right |
+                                   B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR);
 
-        if ((pressedButtons & B::B) != 0U) {
-            mFullWorldMapOpen = false;
-            mMode = Nsmb2OverlayMode::WorldMapHud;
-            mModeEnteredAt = input.Seconds;
-            break;
-        }
+            if ((pressedButtons & B::B) != 0U) {
+                mFullWorldMapOpen = false;
+                mMode = input.HideHud ? Nsmb2OverlayMode::None : Nsmb2OverlayMode::WorldMapHud;
+                mModeEnteredAt = input.Seconds;
+                break;
+            }
 
-        if (mWorldMapCursor >= kWorldNodes.size() || !IsWorldUnlocked(mWorldMapCursor)) {
-            mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
-        }
+            if (mWorldMapCursor >= kWorldNodes.size() || !IsWorldUnlocked(mWorldMapCursor)) {
+                mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
+            }
 
-        const uint32_t navDir = input.Pressed | input.Repeated;
-        const int step = ((navDir & (B::Right | B::Down | B::R | B::ZR)) != 0U) ? 1
-                       : (((navDir & (B::Left | B::Up | B::L | B::ZL)) != 0U) ? -1 : 0);
-        if (step != 0 && (heldButtons & B::A) == 0U) {
-            for (int tries = 1; tries <= 9; ++tries) {
-                const uint8_t cand = static_cast<uint8_t>((static_cast<int>(mWorldMapCursor) + step * tries + 9) % 9);
-                if (IsWorldUnlocked(cand)) {
-                    mWorldMapCursor = cand;
-                    break;
+            const uint32_t navDir = input.Pressed | input.Repeated;
+            const int step = ((navDir & (B::Right | B::Down | B::R | B::ZR)) != 0U) ? 1
+                           : (((navDir & (B::Left | B::Up | B::L | B::ZL)) != 0U) ? -1 : 0);
+            if (step != 0 && (heldButtons & B::A) == 0U) {
+                for (int tries = 1; tries <= 9; ++tries) {
+                    const uint8_t cand = static_cast<uint8_t>((static_cast<int>(mWorldMapCursor) + step * tries + 9) % 9);
+                    if (IsWorldUnlocked(cand)) {
+                        mWorldMapCursor = cand;
+                        break;
+                    }
                 }
             }
-        }
 
-        if ((heldButtons & B::A) != 0U && mWorldMapCursor < kWorldNodes.size() &&
-            IsWorldUnlocked(mWorldMapCursor)) {
-            const Nsmb2Point touchPt = ResolveWorldNodeTouchCenter(mWorldMapCursor, mSnap);
-            res.GuestTouch = true;
-            res.GuestTouchX = static_cast<uint16_t>(std::clamp(touchPt.X, 0.0F, 319.0F) + 0.5F);
-            res.GuestTouchY = static_cast<uint16_t>(std::clamp(touchPt.Y, 0.0F, 239.0F) + 0.5F);
-        } else if (input.PointerDown) {
-            res.SwallowPointer = true;
-            const Rect mapRect = ComputeFullWorldMapRect(mLastCanvasW, mLastCanvasH);
-            const float px = input.PointerX * mLastCanvasW;
-            const float py = input.PointerY * mLastCanvasH;
-            if (mapRect.Valid() && px >= mapRect.X && px <= mapRect.X + mapRect.W &&
-                py >= mapRect.Y && py <= mapRect.Y + mapRect.H) {
-                const float lx = std::clamp((px - mapRect.X) / mapRect.W * 320.0F, 0.0F, 319.0F);
-                const float ly = std::clamp((py - mapRect.Y) / mapRect.H * 240.0F, 0.0F, 239.0F);
+            if ((heldButtons & B::A) != 0U && mWorldMapCursor < kWorldNodes.size() &&
+                IsWorldUnlocked(mWorldMapCursor)) {
+                const Nsmb2Point touchPt = ResolveWorldNodeTouchCenter(mWorldMapCursor, mSnap);
                 res.GuestTouch = true;
-                res.GuestTouchX = static_cast<uint16_t>(lx + 0.5F);
-                res.GuestTouchY = static_cast<uint16_t>(ly + 0.5F);
-                uint8_t bestNode = 0xFFU;
-                float bestDist2 = 28.0F * 28.0F;
-                for (uint8_t i = 0U; i < kWorldNodes.size(); ++i) {
-                    if (!IsWorldUnlocked(i)) {
-                        continue;
+                res.GuestTouchX = static_cast<uint16_t>(std::clamp(touchPt.X, 0.0F, 319.0F) + 0.5F);
+                res.GuestTouchY = static_cast<uint16_t>(std::clamp(touchPt.Y, 0.0F, 239.0F) + 0.5F);
+            } else if (input.PointerDown) {
+                res.SwallowPointer = true;
+                const Rect mapRect = ComputeFullWorldMapRect(mLastCanvasW, mLastCanvasH);
+                const float px = input.PointerX * mLastCanvasW;
+                const float py = input.PointerY * mLastCanvasH;
+                if (mapRect.Valid() && px >= mapRect.X && px <= mapRect.X + mapRect.W &&
+                    py >= mapRect.Y && py <= mapRect.Y + mapRect.H) {
+                    const float lx = std::clamp((px - mapRect.X) / mapRect.W * 320.0F, 0.0F, 319.0F);
+                    const float ly = std::clamp((py - mapRect.Y) / mapRect.H * 240.0F, 0.0F, 239.0F);
+                    res.GuestTouch = true;
+                    res.GuestTouchX = static_cast<uint16_t>(lx + 0.5F);
+                    res.GuestTouchY = static_cast<uint16_t>(ly + 0.5F);
+                    uint8_t bestNode = 0xFFU;
+                    float bestDist2 = 28.0F * 28.0F;
+                    for (uint8_t i = 0U; i < kWorldNodes.size(); ++i) {
+                        if (!IsWorldUnlocked(i)) {
+                            continue;
+                        }
+                        const Nsmb2Point nodePt = ResolveWorldNodeTouchCenter(i, mSnap);
+                        const float dx = lx - nodePt.X;
+                        const float dy = ly - nodePt.Y;
+                        const float d2 = dx * dx + dy * dy;
+                        if (d2 <= bestDist2) {
+                            bestDist2 = d2;
+                            bestNode = i;
+                        }
                     }
-                    const Nsmb2Point nodePt = ResolveWorldNodeTouchCenter(i, mSnap);
-                    const float dx = lx - nodePt.X;
-                    const float dy = ly - nodePt.Y;
-                    const float d2 = dx * dx + dy * dy;
-                    if (d2 <= bestDist2) {
-                        bestDist2 = d2;
-                        bestNode = i;
+                    if (bestNode < kWorldNodes.size()) {
+                        mWorldMapCursor = bestNode;
                     }
-                }
-                if (bestNode < kWorldNodes.size()) {
-                    mWorldMapCursor = bestNode;
                 }
             }
         }
@@ -1215,7 +1228,15 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Timer stay visible!), and lift the StreetPass rival target record card
         // cleanly beneath Top-Right Timer (or Row 1 when Timer is hidden) when
         // Score is enabled.
-        if (snap.Valid && snap.CourseIsCoinRush) {
+        const bool isCoinRush = snap.Valid && snap.CourseIsCoinRush;
+        const auto topLeftCompact = ComputeTopLeftHudCompactOffsets(
+            mHudVis.ShowLives, mHudVis.ShowStarCoins, isCoinRush);
+        // Compact Top-Left Coins (UpperHudRegions[0]: 1P & 2P Coins) and the 2P
+        // Coins golden underline (UpperHudRegions[14]: P_Coin2PBase) upward cleanly
+        // when Lives and/or Star Coins are hidden.
+        res.UpperHudRegionOffsetY[0] = topLeftCompact.CoinsOffsetY;
+        res.UpperHudRegionOffsetY[14] = topLeftCompact.CoinsOffsetY;
+        if (isCoinRush) {
             res.LowerMenuLifts[0] = mHudVis.ShowLives
                 ? ComputeCoinRushCourseHudLift()
                 : ComputeHiddenCoinRushCourseHudLift();
@@ -1230,7 +1251,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                 res.LowerMenuLifts[liftSlot++] = ComputeTopRightScoreLift(mIs2PCourse);
             }
             if (!mHudVis.ShowLives) {
-                res.LowerMenuLifts[liftSlot++] = ComputeHiddenLivesLift();
+                res.LowerMenuLifts[liftSlot++] = ComputeHiddenLivesLift(mIs2PCourse);
             }
         }
         // Synchronize custom CourseHud (Star Coins + bottom-corner Reserve/P-Meter)
@@ -1258,13 +1279,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
              !IsPanelVisible(snap.CoursePauseTopState) &&
              !IsPanelVisible(snap.CommonWindowState)) ||
             (!snap.Valid && input.HideHud && input.LowerHudPresent &&
-             !input.DialogVisible && courseActiveSeen);
+             !input.LowerScreenShown && !input.DialogVisible && courseActiveSeen);
         const bool hiddenWorldMapGameplay =
             (snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
              !IsPanelVisible(snap.CoursePauseTopState) &&
              !IsPanelVisible(snap.CommonWindowState)) ||
             (!snap.Valid && input.HideHud && worldMapProbeSeen &&
-             !input.LowerHudPresent && !input.DialogVisible);
+             !input.LowerHudPresent && !input.LowerScreenShown && !input.DialogVisible);
         if (hiddenCourseGameplay || hiddenWorldMapGameplay) {
             res.SuppressAutoModal = true;
             if (hiddenWorldMapGameplay) {
@@ -1291,8 +1312,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             !IsPanelVisible(snap.CommonWindowState) &&
             !snap.TopWipeActive && !snap.TopWipeClosed &&
             input.UpperFadeAlpha < 0.05F) ||
-           (!snap.Valid && input.LowerHudPresent && !input.DialogVisible &&
-            input.UpperFadeAlpha < 0.05F && courseActiveSeen))));
+           (!snap.Valid && input.LowerHudPresent && !input.LowerScreenShown &&
+            !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen))));
     if (allowCourseReserveDpadUp && (input.DpadHeld & B::Up) != 0U) {
         res.SwallowButtons |= B::Up;
         if (!(mSnap.Valid && mSnap.IsToadHouse)) {
@@ -1640,8 +1661,11 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     std::array<bool, 3> drawUncollected{};
     std::array<bool, 3> drawCollectedIcon{};
     if (showStarCoins) {
+        const float starCoinOffsetY = ComputeTopLeftHudCompactOffsets(
+            mHudVis.ShowLives, mHudVis.ShowStarCoins,
+            mSnap.Valid && mSnap.CourseIsCoinRush).StarCoinsOffsetY;
         for (size_t i = 0U; i < 3U; ++i) {
-            slotGeom[i] = ComputeStarCoinSlotRect(i, w, h, mIs2PCourse, hs);
+            slotGeom[i] = ComputeStarCoinSlotRect(i, w, h, mIs2PCourse, hs, starCoinOffsetY);
             if (mCollected[i]) {
                 drawCollectedIcon[i] = true;
             } else {
@@ -1973,7 +1997,7 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noe
     const auto card = ComputeWorldMapCardLayout(w, h, mHudScale);
     const Rect& m = card.MapScreenRect;
     const float glyphSz = std::max(14.0F, 18.0F * sHud);
-    const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h);
+    const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h, mHudScale);
     DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, sHud, 1.0F);
 }
 
@@ -2992,6 +3016,48 @@ void Nsmb2NsmbudOverlay::DrawWorldMapPause(Canvas& canvas, double seconds) noexc
     DrawPausePillButtons(canvas, specs.data(), specs.size(), card.H, s, animAlpha, lang, cursorPulse);
 }
 
+void Nsmb2NsmbudOverlay::NoteStateRestored() noexcept {
+    // Clear all transient scene, UI, probe, and input latches on savestate load
+    // or NSO Rewind while preserving uploaded GPU textures, async asset preloader
+    // state, and user display/HUD settings (mHudVis, mHudScale, mHideTimerForDisplay).
+    mMode = Nsmb2OverlayMode::None;
+    mPrevMode = Nsmb2OverlayMode::None;
+    mCutsceneHidesHud = false;
+    mPrevHidHud = false;
+    mCourseHudWarmupHide = false;
+    mCourseHudSeenLowerHud = false;
+    mModeFrames = 0U;
+    mModeEnteredAt = 0.0;
+    mSnap = {};
+    mIs2PCourse = false;
+    mIsMoonCoinCourse = false;
+    mCollected = {false, false, false};
+    mLiveCollected = {false, false, false};
+    mSavedCollected = {false, false, false};
+    mProbeStarCoinSeen = {false, false, false};
+    mTitleFadeAlpha = 0.0F;
+    mPauseModalScrimAlpha = 0.0F;
+    mWorldMapProbeSeen = false;
+    mWorldMapProbeMissFrames = 0U;
+    mTitleLowerScreenShown = false;
+    mStartUpClosingActive = false;
+    mStartUpClosingStartedAt = 0.0;
+    mTitleInputSwallowLatch = false;
+    mTitleAttractSkipRequested = false;
+    mPrevTitleAttractActive = false;
+    mPrevSnapScene = Nsmb2SceneId::Unknown;
+    mFullWorldMapOpen = false;
+    mWorldMapCursor = 0U;
+    mWorldMapPauseCursor = 0U;
+    mCoursePauseCursor = 0U;
+    mPendingPauseButtonId = -1;
+    mPauseConfirmSlot = 0xFFU;
+    mPauseConfirmFlashAt = -10.0;
+    mCoopToggleRequested = false;
+    mPrevPointerDown = false;
+    mCoopToggleFlashAt = -10.0;
+}
+
 void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     JoinPreloadThread();
     mPreloadedBundle.reset();
@@ -3025,41 +3091,9 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     freeTex(mTexRadarBowser);
     freeTex(mTexCoinIcon);
     mAssetsLoaded = false;
-    mFullWorldMapOpen = false;
-    mWorldMapCursor = 0U;
-    mWorldMapPauseCursor = 0U;
-    mCoursePauseCursor = 0U;
-    mPendingPauseButtonId = -1;
-    mPauseConfirmSlot = 0xFFU;
-    mPauseConfirmFlashAt = -10.0;
+    NoteStateRestored();
     mCoopActiveForDisplay = false;
     mAlwaysSaveOnMapForDisplay = false;
-    mCoopToggleRequested = false;
-    mPrevPointerDown = false;
-    mCoopToggleFlashAt = -10.0;
-    mMode = Nsmb2OverlayMode::None;
-    mPrevMode = Nsmb2OverlayMode::None;
-    mCutsceneHidesHud = false;
-    mPrevHidHud = false;
-    mCourseHudWarmupHide = false;
-    mCourseHudSeenLowerHud = false;
-    mModeFrames = 0U;
-    mIsMoonCoinCourse = false;
-    mTitleFadeAlpha = 0.0F;
-    mPauseModalScrimAlpha = 0.0F;
-    mWorldMapProbeSeen = false;
-    mWorldMapProbeMissFrames = 0U;
-    mTitleLowerScreenShown = false;
-    mStartUpClosingActive = false;
-    mStartUpClosingStartedAt = 0.0;
-    mTitleInputSwallowLatch = false;
-    mTitleAttractSkipRequested = false;
-    mPrevTitleAttractActive = false;
-    mPrevSnapScene = Nsmb2SceneId::Unknown;
-    mCollected = {false, false, false};
-    mLiveCollected = {false, false, false};
-    mSavedCollected = {false, false, false};
-    mProbeStarCoinSeen = {false, false, false};
 }
 
 } // namespace StarboardTitle
