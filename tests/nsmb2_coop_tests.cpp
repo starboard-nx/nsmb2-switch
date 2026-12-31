@@ -387,7 +387,7 @@ void TestEndToEndCoopHooks() {
     // 1. Settings rows + Switch 2P Npad player cap verification.
     StarboardTitle::RegisterTitleHooks();
     const auto& titleHooks = StarboardCtr::GetTitleHooks();
-    Require(titleHooks.Settings.Rows.size() == 3U &&
+    Require(titleHooks.Settings.Rows.size() == 10U &&
                 titleHooks.Settings.Rows[0].Key == "coop_enabled" &&
                 titleHooks.Settings.Rows[0].Category == "Controls" &&
                 titleHooks.Settings.Rows[1].Key == "coop_camera" &&
@@ -410,7 +410,26 @@ void TestEndToEndCoopHooks() {
                 titleHooks.Settings.Rows[2].Options[0].FileValue == "0" &&
                 titleHooks.Settings.Rows[2].Options[1].Name == "On" &&
                 !titleHooks.Settings.Rows[2].Options[1].FileValue.has_value(),
-            "NSMB2 Settings provider must expose coop_enabled + coop_camera (Dynamic/Classic, default Dynamic) + coop_player_collision (On/Off, default On)");
+            "NSMB2 Settings provider must expose 3 Controls rows + 7 per-element HUD toggles");
+    {
+        const std::array<std::string_view, 7U> kExpectedHudKeys = {
+            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
+            "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
+        };
+        for (size_t i = 0U; i < kExpectedHudKeys.size(); ++i) {
+            const auto& row = titleHooks.Settings.Rows[3U + i];
+            Require(row.Key == kExpectedHudKeys[i] && row.File == kExpectedHudKeys[i] &&
+                        row.Category == "Display" &&
+                        row.SubPage != nullptr && std::string_view(row.SubPage) == "HUD" &&
+                        row.DefaultOn && row.Options.empty() &&
+                        !row.Label.empty() && !row.Description.empty() &&
+                        row.Label.find('&') == std::string_view::npos &&
+                        row.Description.find('&') == std::string_view::npos,
+                    "Each per-element HUD toggle must default On in Display -> HUD sub-page with zero ampersands");
+        }
+        Require(titleHooks.Settings.CategoryStyles.empty(),
+                "NSMB2 Settings provider must not register a separate top-level HUD sidebar tab");
+    }
     Require(titleHooks.Settings.Rows[1].Description.find("Dynamic") != std::string_view::npos &&
                 titleHooks.Settings.Rows[1].Description.find("Classic") != std::string_view::npos &&
                 titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&

@@ -80,6 +80,16 @@ struct Nsmb2Point {
     float Y = 0.0F;
 };
 
+struct Nsmb2HudVisibility {
+    bool ShowLives = true;
+    bool ShowStarCoins = true;
+    bool ShowTimer = true;
+    bool ShowScore = true;
+    bool ShowReserveItem = true;
+    bool ShowPMeter = true;
+    bool ShowWorldMap = true;
+};
+
 struct Nsmb2LocalizedUiStrings {
     std::string_view ChooseWorldHint = "World";
     std::string_view TravelHint = "Travel";
@@ -306,85 +316,127 @@ class Nsmb2NsmbudOverlay {
 
     ~Nsmb2NsmbudOverlay() noexcept { JoinPreloadThread(); }
 
+    // Clamps host HUD scale to Starboard's standard [0.75, 1.35] range
+    // (presets: Compact=0.85, Normal=1.00, Large=1.15, Extra large=1.25).
+    [[nodiscard]] static constexpr float ClampHudScale(float hudScale) noexcept {
+        if (!(hudScale > 0.0F) || hudScale != hudScale) {
+            return 1.0F;
+        }
+        return hudScale < 0.75F ? 0.75F : (hudScale > 1.35F ? 1.35F : hudScale);
+    }
+
     // Pure geometry helpers (unit-tested directly on host).
+    // Scales Star/Moon Coin slots proportionally to hudScale while anchoring
+    // flush to left margin X = 10.0u and vertically between PICA-scaled Lives
+    // (Row 1: 6.5..6.5+25.16*hs) and Coins (Row 3: 9.0+52.0*hs) with zero overlap
+    // across [0.75..1.35] and bit-for-bit parity at Normal (1.0F).
     [[nodiscard]] static constexpr Nsmb2StarCoinSlotRect ComputeStarCoinSlotRect(
-        size_t slotIndex, float canvasWidth, float canvasHeight, bool /*is2PMode*/ = false) noexcept {
+        size_t slotIndex, float canvasWidth, float canvasHeight,
+        bool /*is2PMode*/ = false, float hudScale = 1.0F) noexcept {
         if (slotIndex >= kStarCoinTargetCentersX.size() || canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
+        const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
+        const float baseDiam = kSlotLowerDiameter * kStarCoinScale;
+        const float baseLeft = kStarCoinTargetCentersX[0] - baseDiam * 0.5F;
+        const float basePitch = kStarCoinTargetCentersX[1] - kStarCoinTargetCentersX[0];
+        const float diamLogical = baseDiam * hs;
+        const float cxLogical =
+            baseLeft + diamLogical * 0.5F + static_cast<float>(slotIndex) * (basePitch * hs);
+        constexpr float kTopLeftRow1Top = 6.5F;
+        const float cyLogical = kTopLeftRow1Top + (kStarCoinTargetCenterY - kTopLeftRow1Top) * hs;
         return {
-            kStarCoinTargetCentersX[slotIndex] * scale,
-            kStarCoinTargetCenterY * scale,
-            kSlotLowerDiameter * kStarCoinScale * scale,
+            cxLogical * scale,
+            cyLogical * scale,
+            diamLogical * scale,
         };
     }
 
-    // Bottom-Corner Reserve Item medallion bounding square (clears FPS/Clock pills):
-    //   1P Solo:  bottom-left at (24, 198), diam = 30u
-    //   2P Co-op: P1 bottom-left at (24, 198), P2 bottom-right at (W - 24, 198), diam = 28u.
+    // Bottom-Corner Reserve Item medallion bounding square (clears FPS/Clock pills
+    // by pinning outer horizontal/bottom edges while scaling medallion diameter by hs):
+    //   1P Solo:  bottom-left edge X=8.0u, bottom=226.5u, diam = 28.0u * hs
+    //   2P Co-op: P1 bottom-left & P2 bottom-right edge 8.5u, bottom=226.0u, diam = 27.0u * hs.
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeReserveBoxRect(
-        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U) noexcept {
+        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U,
+        float hudScale = 1.0F) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
+        const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
-        const float marginX = (is2P ? kReserve2PCornerMarginX : kReserveTargetX) * scale;
-        const float logicalY = is2P ? kReserve2PTargetY : kReserveTargetY;
-        const float diam = (is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper) * scale;
+        const float baseDiam = is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper;
+        const float baseCenterX = is2P ? kReserve2PCornerMarginX : kReserveTargetX;
+        const float baseCenterY = is2P ? kReserve2PTargetY : kReserveTargetY;
+        const float outerEdge = baseCenterX - baseDiam * 0.5F;
+        const float bottomEdge = baseCenterY + baseDiam * 0.5F;
+        const float diamLogical = baseDiam * hs;
+        const float marginX = (outerEdge + diamLogical * 0.5F) * scale;
+        const float diam = diamLogical * scale;
         const float cx = (is2P && playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
-        const float cy = logicalY * scale;
+        const float cy = (bottomEdge - diamLogical * 0.5F) * scale;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
 
     // 2P Co-op Bubble HUD medallion directly above each player's bottom-corner
-    // Reserve Item medallion (cy = 180.5u, diam = 19.0u -> y = [171..190],
-    // leaving a clean 9.0u vertical gap above Reserve y = [199..226] and zero
-    // overlap with the auto-hide P-Meter at y = [206.75..218.25]).
+    // Reserve Item medallion (scales cleanly with hudScale while keeping a
+    // 9.0u * hs vertical gap above the Reserve medallion).
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeBubbleBadgeRect(
-        float canvasWidth, float canvasHeight, uint8_t playerIndex = 0U) noexcept {
+        float canvasWidth, float canvasHeight, uint8_t playerIndex = 0U,
+        float hudScale = 1.0F) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
+        const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
-        const float marginX = kReserve2PCornerMarginX * scale;
-        const float diam = kBubble2PDiameterUpper * scale;
-        const float cx = (playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
-        const float cy = kBubble2PTargetY * scale;
+        const auto reserve = ComputeReserveBoxRect(canvasWidth, canvasHeight, true, playerIndex, hs);
+        const float diam = kBubble2PDiameterUpper * hs * scale;
+        const float baseGap = (kReserve2PTargetY - kReserve2PDiameterUpper * 0.5F) -
+                              (kBubble2PTargetY + kBubble2PDiameterUpper * 0.5F);
+        const float gap = baseGap * hs * scale;
+        const float cx = reserve.X + reserve.W * 0.5F;
+        const float cy = reserve.Y - gap - diam * 0.5F;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
 
-    // Slim borderless auto-hide P-Meter bounding rect cleanly beside the Reserve medallion:
-    //   1P / 2P P1 (bottom-left):  [43..105, 192.25..203.75] extending rightward
-    //   2P P2      (bottom-right): [W - 105..W - 43, 192.25..203.75] extending leftward.
+    // Slim borderless auto-hide P-Meter bounding rect cleanly beside the Reserve medallion
+    // (tracks scaled Reserve medallion edge + gap at every HUD size preset).
     [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputePMeterRect(
-        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U) noexcept {
+        float canvasWidth, float canvasHeight, bool is2P = false, uint8_t playerIndex = 0U,
+        float hudScale = 1.0F) noexcept {
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return {};
         }
+        const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
-        const float meterW = (kPMeterOuterX - kPMeterInnerGapX) * scale;
-        const float meterH = kPMeterHeightUpper * scale;
-        const float logicalY = is2P ? kReserve2PTargetY : kReserveTargetY;
-        const float cy = logicalY * scale;
+        const auto reserve = ComputeReserveBoxRect(canvasWidth, canvasHeight, is2P, playerIndex, hs);
+        const float baseDiam = is2P ? kReserve2PDiameterUpper : kReserveRingDiameterUpper;
+        const float baseCenterX = is2P ? kReserve2PCornerMarginX : kReserveTargetX;
+        const float baseGap = kPMeterInnerGapX - (baseCenterX + baseDiam * 0.5F);
+        const float gap = baseGap * hs * scale;
+        const float meterW = (kPMeterOuterX - kPMeterInnerGapX) * hs * scale;
+        const float meterH = kPMeterHeightUpper * hs * scale;
+        const float cy = reserve.Y + reserve.H * 0.5F;
         const float x = (is2P && playerIndex == 1U)
-            ? (canvasWidth - kPMeterOuterX * scale)
-            : (kPMeterInnerGapX * scale);
+            ? (reserve.X - gap - meterW)
+            : (reserve.X + reserve.W + gap);
         return {x, cy - meterH * 0.5F, meterW, meterH};
     }
 
     [[nodiscard]] static constexpr Nsmb2WorldMapCardLayout ComputeWorldMapCardLayout(
-        float canvasWidth, float canvasHeight) noexcept {
+        float canvasWidth, float canvasHeight, float hudScale = 1.0F) noexcept {
         Nsmb2WorldMapCardLayout out{};
         if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
             return out;
         }
+        const float hs = ClampHudScale(hudScale);
         const float scale = canvasHeight / 240.0F;
-        const float mapW = (kWorldMapSrcRight - kWorldMapSrcLeft) * kWorldMapLiftScale * scale;
-        const float mapH = (kWorldMapSrcBottom - kWorldMapSrcTop) * kWorldMapLiftScale * scale;
+        const float liftScale = kWorldMapLiftScale * hs;
+        const float mapW = (kWorldMapSrcRight - kWorldMapSrcLeft) * liftScale * scale;
+        const float mapH = (kWorldMapSrcBottom - kWorldMapSrcTop) * liftScale * scale;
         const float mapX = (canvasWidth - mapW) * 0.5F;
         const float topLogical =
-            kWorldMapLiftTargetY - (kWorldMapLiftAnchorY - kWorldMapSrcTop) * kWorldMapLiftScale;
+            kWorldMapLiftTargetY - (kWorldMapLiftAnchorY - kWorldMapSrcTop) * liftScale;
         const float mapY = topLogical * scale;
         out.OuterCard = {mapX, mapY, mapW, mapH};
         out.MapScreenRect = {mapX, mapY, mapW, mapH};
@@ -829,7 +881,10 @@ class Nsmb2NsmbudOverlay {
         lift.SrcTop = 2.0F;
         lift.SrcRight = 260.0F;
         lift.SrcBottom = 40.0F;
-        lift.MinDrawWidth = 30.0F;
+        // Include narrow sibling glyphs of "Course 1/2/3": live Coin Rush draws
+        // emit the course digit at 20.0x30.4 ([160.2..180.2]) and icon/accent at
+        // 22.4x23.2 ([122.6..145.0]), while rejecting tiny <=13px noise quads.
+        lift.MinDrawWidth = 14.0F;
         lift.MinDrawHeight = 14.0F;
         lift.MaxDrawWidth = 252.0F;
         lift.MaxDrawHeight = 38.0F;
@@ -876,6 +931,62 @@ class Nsmb2NsmbudOverlay {
         lift.RequireUpper3dScene = true;
         lift.HideWithHud = true;
         lift.ApplyHudScale = true;
+        lift.CountsForHudPresence = true;
+        return lift;
+    }
+
+    // Per-element HUD offscreen hide lifts: preempt the static PICA LowerHudRegion
+    // (after LowerHudRegions already recorded mCurrentLowerMatchedHudMask &
+    // mCurrentLowerHudPresenceMask!) and place the element strictly outside both
+    // 1x (240x400) and 2x-SSAA (480x400) framebuffers (CornerX ~308..316 / 616..632,
+    // strictly inside PICA's 0..1023 scissor range) so zero pixels rasterize while
+    // keeping LowerHudPresent & 2P Lives alignment 100% intact!
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeHiddenScoreLift(bool is2PCourse) noexcept {
+        auto lift = ComputeTopRightScoreLift(is2PCourse);
+        lift.TargetX = 200.0F;
+        lift.TargetY = -80.0F;
+        lift.Scale = 0.05F;
+        lift.WideSide = 0.0F;
+        lift.ApplyHudScale = false;
+        lift.CountsForHudPresence = true;
+        return lift;
+    }
+
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeHiddenLivesLift() noexcept {
+        StarboardCtr::TitleOverlayLowerLiftSpec lift{};
+        lift.Active = true;
+        lift.SrcLeft = 190.0F;
+        lift.SrcTop = 1.0F;
+        lift.SrcRight = 320.0F;
+        lift.SrcBottom = 44.0F;
+        lift.MinDrawWidth = 10.0F;
+        lift.MinDrawHeight = 14.0F;
+        lift.MaxDrawWidth = 80.0F;
+        lift.MaxDrawHeight = 42.0F;
+        lift.AnchorX = 217.0F;
+        lift.AnchorY = 5.0F;
+        lift.TargetX = 200.0F;
+        lift.TargetY = -80.0F;
+        lift.Scale = 0.05F;
+        lift.WideSide = 0.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = false;
+        lift.CountsForHudPresence = false;
+        return lift;
+    }
+
+    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayLowerLiftSpec
+    ComputeHiddenCoinRushCourseHudLift() noexcept {
+        auto lift = ComputeCoinRushCourseHudLift();
+        lift.TargetX = 200.0F;
+        lift.TargetY = -80.0F;
+        lift.Scale = 0.05F;
+        lift.WideSide = 0.0F;
+        lift.ApplyHudScale = false;
         lift.CountsForHudPresence = true;
         return lift;
     }
@@ -962,23 +1073,62 @@ class Nsmb2NsmbudOverlay {
     // 3DS UI via AutoModal; Pause renders NSMB2's REAL CommonWindowA buttons cleanly
     // inside our transparent-corner rounded yellow frame (zero darkened bottom bleed,
     // zero dark-rim box, and upper Coins/Timer/TotalCoins hidden cleanly!).
+    [[nodiscard]] static constexpr bool IsGameplayOrTransitionScene(Nsmb2SceneId scene) noexcept {
+        return scene == Nsmb2SceneId::Course ||
+               scene == Nsmb2SceneId::CourseIn ||
+               scene == Nsmb2SceneId::CourseSelect ||
+               scene == Nsmb2SceneId::ExceedCoinNum ||
+               scene == Nsmb2SceneId::Congratulation ||
+               scene == Nsmb2SceneId::GameOver ||
+               scene == Nsmb2SceneId::OpeningDemo ||
+               scene == Nsmb2SceneId::Boot ||
+               IsCoinRushScene(scene);
+    }
+
     [[nodiscard]] static constexpr Nsmb2OverlayMode ClassifyMode(
         const StarboardCtr::TitleOverlayInput& input,
         const Nsmb2UiGuestSnapshot& snap,
         bool worldMapProbeSeen,
         bool courseActiveSeen,
-        bool fullWorldMapOpen = false) noexcept {
-        if (input.Blocked && !input.SettingsMenuOpen) {
+        bool fullWorldMapOpen = false,
+        Nsmb2SceneId prevScene = Nsmb2SceneId::Unknown) noexcept {
+        if (input.Blocked && !input.SettingsMenuOpen && !snap.Valid) {
             return Nsmb2OverlayMode::None;
         }
 
         if (snap.Valid) {
-            // Opening cutscene / boot / course-in transitions: suppress any raw lower box!
+            // Opening cutscene / boot / course-in / coin milestone transitions:
+            // suppress any raw lower box!
             if (snap.Scene == Nsmb2SceneId::OpeningDemo ||
                 snap.Scene == Nsmb2SceneId::Boot ||
                 snap.Scene == Nsmb2SceneId::CourseIn ||
-                snap.Scene == Nsmb2SceneId::Congratulation) {
+                snap.Scene == Nsmb2SceneId::Congratulation ||
+                snap.Scene == Nsmb2SceneId::ExceedCoinNum) {
                 return Nsmb2OverlayMode::CutsceneClean;
+            }
+
+            // Game Over: show Continue/Quit CommonWindowA cleanly when open;
+            // suppress stray lower screen during Game Over banner & fade!
+            if (snap.Scene == Nsmb2SceneId::GameOver) {
+                if (IsPanelVisible(snap.CommonWindowState)) {
+                    return Nsmb2OverlayMode::CoursePauseHideHud;
+                }
+                return Nsmb2OverlayMode::CutsceneClean;
+            }
+
+            // Transient scene teardown/swap (currentSceneId == 0 or Unknown)
+            // between Course / CourseSelect / Coin Rush scenes: hold CutsceneClean
+            // so a 1-frame scene gap can never pop AutoModal Rule 5!
+            const uint16_t rawSceneId = static_cast<uint16_t>(snap.Scene);
+            if (rawSceneId == 0U || snap.Scene == Nsmb2SceneId::Unknown) {
+                if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    snap.TopWipeClosed || snap.BottomWipeClosed ||
+                    input.UpperFadeAlpha >= 0.85F ||
+                    IsGameplayOrTransitionScene(prevScene) ||
+                    IsGameplayOrTransitionScene(snap.PrevScene)) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
+                return Nsmb2OverlayMode::None;
             }
 
             // Cold-boot StartUp (save-data / SpotPass CommonWindowA dialogs):
@@ -1074,14 +1224,17 @@ class Nsmb2NsmbudOverlay {
             //   - World Map Pause main menu (CommonWindowA Menu2/Menu3/Menu4 with
             //     PauseTop_00 visible, across Opening/Active/SubState/Closing) ->
             //     WorldMapPause (unified recentered 4-option Pause card integrating
-            //     Switch to Co-op / Switch to Solo cleanly inside the card!).
+            //     Switch to Co-op / Switch to Solo cleanly inside the card -- works
+            //     even when HideHud is enabled!).
             //   - World Map Pause sub-dialogs (Save/Quit confirm or Saving spinner
             //     under PauseTop_00) -> CoursePauseHideHud (recentered rounded card).
             //   - Active wipes or fade-to-black -> CutsceneClean.
-            //   - Otherwise show flush bottom-center CourseSelect_00 strip or full graph.
+            //   - Never drop out to None on input.LowerScreenShown: NSMB2 has no
+            //     manual bottom-screen toggle, so LowerScreenShown on CourseSelect
+            //     is always a stray AutoModal that WorldMapHud (SuppressAutoModal=true)
+            //     must close immediately before presentation!
             if (snap.Scene == Nsmb2SceneId::CourseSelect) {
                 const bool worldMapPauseMenu =
-                    !input.HideHud &&
                     IsPanelVisible(snap.CoursePauseTopState) &&
                     IsPanelVisible(snap.CommonWindowState) &&
                     snap.CommonWindowLayoutType <= 2U &&
@@ -1090,6 +1243,7 @@ class Nsmb2NsmbudOverlay {
                     return Nsmb2OverlayMode::WorldMapPause;
                 }
                 if (snap.TopWipeActive || snap.BottomWipeActive ||
+                    snap.TopWipeClosed || snap.BottomWipeClosed ||
                     input.UpperFadeAlpha >= 0.85F) {
                     return Nsmb2OverlayMode::CutsceneClean;
                 }
@@ -1097,33 +1251,32 @@ class Nsmb2NsmbudOverlay {
                 // -> brief inter-dialog gap -> "Saving..." -> "Progress saved!") in
                 // unified CoursePauseHideHud so dim scrim, 0.50H rounded card framing,
                 // and HUD hiding remain 100% seamless with zero flicker or taller-box pop!
-                if (!input.HideHud &&
-                    (IsPanelVisible(snap.CoursePauseTopState) ||
-                     IsPanelVisible(snap.CommonWindowState))) {
+                if (IsPanelVisible(snap.CoursePauseTopState) ||
+                    IsPanelVisible(snap.CommonWindowState)) {
                     return Nsmb2OverlayMode::CoursePauseHideHud;
                 }
-                if (!input.LowerScreenShown && !input.HideHud) {
-                    if (input.UpperFadeAlpha >= 0.05F) {
-                        return Nsmb2OverlayMode::CutsceneClean;
-                    }
+                if (input.UpperFadeAlpha >= 0.05F) {
+                    return Nsmb2OverlayMode::CutsceneClean;
+                }
+                if (!input.HideHud) {
                     return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
                                             : Nsmb2OverlayMode::WorldMapHud;
                 }
+                return Nsmb2OverlayMode::None;
             }
 
-            // In-Course:
+            // In-Course (Main Game + Coin Rush):
             //   1. Pause (PauseTop_00 or CommonWindowA visible) -> CoursePauseHideHud
             //      FIRST (PauseTop_00 draws a ~0.45 dim scrim on upper screen!).
             //   2. Upper-screen wipes/fades (TopWipeActive || UpperFadeAlpha >= 0.05F) ->
             //      CutsceneClean. NEVER cut on BottomWipeActive alone (at level end
             //      BottomWipeActive starts ~0.4s before TopWipeActive!).
-            //   3. Manual LowerScreenShown -> None. Do NOT cut on generic DialogVisible
-            //      here: COURSE CLEAR! sparkles trip DialogVisible while genuine
-            //      ScCourse dialogs/pause panels are authoritatively caught by
-            //      IsPanelVisible(snap.CommonWindowState) in step 1!
-            //   4. Active gameplay (!input.HideHud) -> CourseHud WITHOUT depending on
-            //      input.LowerHudPresent (prevents permanent SuppressLowerHud feedback
-            //      deadlock after Frame-1 TopWipeActive!).
+            //   3. Active gameplay (!input.HideHud) -> CourseHud WITHOUT gating on
+            //      input.LowerScreenShown or input.LowerHudPresent (prevents permanent
+            //      AutoModal <-> LowerScreenShown deadlock in Coin Rush and prevents
+            //      SuppressLowerHud feedback deadlock after Frame-1 TopWipeActive!).
+            //      When input.HideHud is true, Mode returns None while HandleInput still
+            //      arms SuppressAutoModal and processes D-Pad Up Reserve Item release.
             if (snap.Scene == Nsmb2SceneId::Course) {
                 if (IsPanelVisible(snap.CoursePauseTopState) ||
                     IsPanelVisible(snap.CommonWindowState)) {
@@ -1138,11 +1291,8 @@ class Nsmb2NsmbudOverlay {
                     }
                     return Nsmb2OverlayMode::CoursePauseHideHud;
                 }
-                if (snap.TopWipeActive || input.UpperFadeAlpha >= 0.05F) {
+                if (snap.TopWipeActive || snap.TopWipeClosed || input.UpperFadeAlpha >= 0.05F) {
                     return Nsmb2OverlayMode::CutsceneClean;
-                }
-                if (input.LowerScreenShown) {
-                    return Nsmb2OverlayMode::None;
                 }
                 if (!input.HideHud) {
                     return Nsmb2OverlayMode::CourseHud;
@@ -1152,15 +1302,15 @@ class Nsmb2NsmbudOverlay {
             return Nsmb2OverlayMode::None;
         }
 
-        // Probe-only fallback when guest snapshot is unavailable (non-EUR regions).
+        // Probe-only fallback when guest snapshot is unavailable (unknown/unverified builds).
         if (input.UpperFadeAlpha >= 0.85F) {
             return Nsmb2OverlayMode::CutsceneClean;
         }
-        if (input.LowerHudPresent && !input.LowerScreenShown && !input.HideHud &&
+        if (input.LowerHudPresent && !input.HideHud &&
             !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen) {
             return Nsmb2OverlayMode::CourseHud;
         }
-        if (worldMapProbeSeen && !input.LowerHudPresent && !input.LowerScreenShown &&
+        if (worldMapProbeSeen && !input.LowerHudPresent &&
             !input.HideHud && !input.DialogVisible && input.UpperFadeAlpha < 0.05F) {
             return fullWorldMapOpen ? Nsmb2OverlayMode::WorldMapFullView
                                     : Nsmb2OverlayMode::WorldMapHud;
@@ -1198,6 +1348,9 @@ class Nsmb2NsmbudOverlay {
     [[nodiscard]] bool AlwaysSaveOnMapForDisplay() const noexcept { return mAlwaysSaveOnMapForDisplay; }
     void SetHideTimerForDisplay(bool enabled) noexcept { mHideTimerForDisplay = enabled; }
     [[nodiscard]] bool HideTimerForDisplay() const noexcept { return mHideTimerForDisplay; }
+    void SetHudVisibility(const Nsmb2HudVisibility& vis) noexcept { mHudVis = vis; }
+    [[nodiscard]] const Nsmb2HudVisibility& HudVisibility() const noexcept { return mHudVis; }
+    [[nodiscard]] float HudScale() const noexcept { return mHudScale; }
     [[nodiscard]] bool ConsumeCoopToggleRequested() noexcept {
         const bool requested = mCoopToggleRequested;
         mCoopToggleRequested = false;
@@ -1433,6 +1586,8 @@ class Nsmb2NsmbudOverlay {
     bool mCoopActiveForDisplay = false;
     bool mAlwaysSaveOnMapForDisplay = false;
     bool mHideTimerForDisplay = false;
+    float mHudScale = 1.0F;
+    Nsmb2HudVisibility mHudVis{};
     bool mCoopToggleRequested = false;
     bool mPrevPointerDown = false;
     double mCoopToggleFlashAt = -10.0;

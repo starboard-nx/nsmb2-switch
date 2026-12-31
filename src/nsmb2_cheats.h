@@ -731,8 +731,9 @@ class Nsmb2Cheats {
     }
 
     void SetHideTimerEnabled(bool enabled) noexcept {
-        const bool prev = mHideTimerEnabled.exchange(enabled, std::memory_order_acq_rel);
-        if (prev && !enabled) {
+        const bool wasEffective = EffectiveHideTimerEnabled();
+        mHideTimerEnabled.store(enabled, std::memory_order_release);
+        if (wasEffective && !EffectiveHideTimerEnabled()) {
             mTimerRestorePending.store(true, std::memory_order_release);
         }
     }
@@ -741,11 +742,30 @@ class Nsmb2Cheats {
         return mHideTimerEnabled.load(std::memory_order_acquire);
     }
 
-    // True only when Hide level timer is enabled AND the guest PlaySceneTop1P
+    // Per-element HUD visibility toggle for Level timer (default On).
+    // Combines cleanly with Cheats -> Hide level timer without conflicting.
+    void SetHudShowTimer(bool show) noexcept {
+        const bool wasEffective = EffectiveHideTimerEnabled();
+        mHudShowTimer.store(show, std::memory_order_release);
+        if (wasEffective && !EffectiveHideTimerEnabled()) {
+            mTimerRestorePending.store(true, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] bool HudShowTimer() const noexcept {
+        return mHudShowTimer.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool EffectiveHideTimerEnabled() const noexcept {
+        return HideTimerEnabled() || !HudShowTimer();
+    }
+
+    // True only when the timer is effectively hidden (via either Cheats -> Hide
+    // level timer or HUD -> Level timer = Off) AND the guest PlaySceneTop1P
     // address resolved so Score never shifts onto a still-visible timer on an
     // unsupported ROM.
     [[nodiscard]] bool ShouldShiftScoreForHiddenTimer() const noexcept {
-        return HideTimerEnabled() && mTimerHideAddrReady.load(std::memory_order_acquire);
+        return EffectiveHideTimerEnabled() && mTimerHideAddrReady.load(std::memory_order_acquire);
     }
 
     void SetSelectPowerup(uint8_t optionIndex) noexcept {
@@ -782,7 +802,7 @@ class Nsmb2Cheats {
     }
 
     [[nodiscard]] bool ShouldUpdate() const noexcept {
-        return PauseTimerEnabled() || HideTimerEnabled() || SelectPowerup() != 0U ||
+        return PauseTimerEnabled() || EffectiveHideTimerEnabled() || SelectPowerup() != 0U ||
                mTimerRestorePending.load(std::memory_order_acquire) ||
                mStopStarmanRequested.load(std::memory_order_acquire) ||
                mRemoveGoldBlockRequested.load(std::memory_order_acquire) ||
@@ -818,7 +838,7 @@ class Nsmb2Cheats {
         // even if all cheats are currently Off.
         ClearTransientCourseState();
         ClearMegaFallbackModelMgrs();
-        mWeHidTimerPane = HideTimerEnabled();
+        mWeHidTimerPane = EffectiveHideTimerEnabled();
         mLastSeenWorldMapGen = 0U;
         mStats.FallbackHookPatched = false;
         mStats.MegaFallbackHooksPatched = false;
@@ -932,7 +952,7 @@ class Nsmb2Cheats {
     // clears N_TimerAll_00 bit 0 BEFORE Frame 1 renders (zero 1-frame flash!).
     template <typename Memory>
     void OnCourseDrawPreHook(const Memory& mem) noexcept {
-        if (!HideTimerEnabled() || !mAddrs.Valid || mAddrs.PlaySceneTop1PInstance == 0U) {
+        if (!EffectiveHideTimerEnabled() || !mAddrs.Valid || mAddrs.PlaySceneTop1PInstance == 0U) {
             return;
         }
         (void)ApplyHideTimerPaneVisibility(mem, false, false);
@@ -1550,7 +1570,7 @@ class Nsmb2Cheats {
 
     template <typename Memory>
     void UpdateHideTimer(const Memory& mem, bool isToadHouse) noexcept {
-        if (HideTimerEnabled()) {
+        if (EffectiveHideTimerEnabled()) {
             mTimerRestorePending.store(false, std::memory_order_release);
             (void)ApplyHideTimerPaneVisibility(mem, false, isToadHouse);
         } else if (mTimerRestorePending.exchange(false, std::memory_order_acq_rel)) {
@@ -1940,6 +1960,7 @@ class Nsmb2Cheats {
 
     std::atomic<bool> mPauseTimerEnabled{false};
     std::atomic<bool> mHideTimerEnabled{false};
+    std::atomic<bool> mHudShowTimer{true};
     std::atomic<uint8_t> mSelectPowerup{0U};
     std::atomic<uint32_t> mPowerupConfigGen{0U};
     std::atomic<bool> mTimerRestorePending{false};

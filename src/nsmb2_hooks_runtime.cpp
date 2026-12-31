@@ -529,6 +529,33 @@ Nsmb2NsmbudOverlay& NsmbudOverlay() noexcept {
     return overlay;
 }
 
+struct Nsmb2HudVisibilityAtomics {
+    std::atomic<bool> ShowLives{true};
+    std::atomic<bool> ShowStarCoins{true};
+    std::atomic<bool> ShowTimer{true};
+    std::atomic<bool> ShowScore{true};
+    std::atomic<bool> ShowReserveItem{true};
+    std::atomic<bool> ShowPMeter{true};
+    std::atomic<bool> ShowWorldMap{true};
+
+    [[nodiscard]] Nsmb2HudVisibility Load() const noexcept {
+        return {
+            ShowLives.load(std::memory_order_acquire),
+            ShowStarCoins.load(std::memory_order_acquire),
+            ShowTimer.load(std::memory_order_acquire),
+            ShowScore.load(std::memory_order_acquire),
+            ShowReserveItem.load(std::memory_order_acquire),
+            ShowPMeter.load(std::memory_order_acquire),
+            ShowWorldMap.load(std::memory_order_acquire),
+        };
+    }
+};
+
+Nsmb2HudVisibilityAtomics& HudVisibilityAtomics() noexcept {
+    static Nsmb2HudVisibilityAtomics atomics;
+    return atomics;
+}
+
 StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const StarboardCtr::TitleOverlayInput& input) noexcept {
     // Handle native Switch 2-controller pairing prompt synchronously on the host
@@ -563,12 +590,13 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
     NsmbudOverlay().SetAlwaysSaveOnMapForDisplay(CoopHooks().AlwaysSaveOnMapEnabled());
     NsmbudOverlay().SetHideTimerForDisplay(GameplayCheats().ShouldShiftScoreForHiddenTimer());
+    NsmbudOverlay().SetHudVisibility(HudVisibilityAtomics().Load());
 
     // Pure live pass-through of P2 D-pad/Stick/A/B/+ into the 4-option World Map
     // Pause overlay so P2 can navigate, confirm, cancel, and close Pause cleanly.
     const bool worldMapPauseActive =
         !input.Blocked && !input.SettingsMenuOpen && snap.Valid &&
-        snap.Scene == Nsmb2SceneId::CourseSelect && !input.HideHud &&
+        snap.Scene == Nsmb2SceneId::CourseSelect &&
         IsPanelVisible(snap.CoursePauseTopState) &&
         IsPanelVisible(snap.CommonWindowState) &&
         snap.CommonWindowLayoutType <= 2U && !snap.CommonWindowWaitSpinner;
@@ -1034,6 +1062,22 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
     } else if (key == "coop_player_collision") {
         // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "On" (default vanilla NSMB collision).
         CoopHooks().SetPlayerCollisionEnabled(valueIndex != 0);
+    } else if (key == "hud_show_lives") {
+        HudVisibilityAtomics().ShowLives.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_star_coins") {
+        HudVisibilityAtomics().ShowStarCoins.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_timer") {
+        const bool show = (valueIndex != 0);
+        HudVisibilityAtomics().ShowTimer.store(show, std::memory_order_release);
+        GameplayCheats().SetHudShowTimer(show);
+    } else if (key == "hud_show_score") {
+        HudVisibilityAtomics().ShowScore.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_reserve_item") {
+        HudVisibilityAtomics().ShowReserveItem.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_p_meter") {
+        HudVisibilityAtomics().ShowPMeter.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_world_map") {
+        HudVisibilityAtomics().ShowWorldMap.store(valueIndex != 0, std::memory_order_release);
     }
 }
 

@@ -641,6 +641,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     const Nsmb2UiGuestSnapshot& snap) noexcept {
     StarboardCtr::TitleOverlayInputResult res{};
     mSnap = snap;
+    mHudScale = ClampHudScale(input.HudScale);
     mCoopToggleRequested = false;
     mTitleLowerScreenShown = input.LowerScreenShown;
     mTitleFadeAlpha = EffectiveTitleFadeAlpha(input, snap);
@@ -757,13 +758,15 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
                                   (snap.Valid && snap.CourseStarCoinsValid);
 
     const bool onWorldMap = (snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
-                             !IsPanelVisible(snap.CommonWindowState)) ||
+                             !IsPanelVisible(snap.CommonWindowState) &&
+                             !IsPanelVisible(snap.CoursePauseTopState)) ||
                             (!snap.Valid && worldMapProbeSeen && !input.LowerHudPresent);
     const bool worldMapWipeActive =
         snap.Valid && (snap.TopWipeActive || snap.BottomWipeActive ||
                        snap.TopWipeClosed || snap.BottomWipeClosed);
     if (!onWorldMap || worldMapWipeActive || input.SettingsMenuOpen || input.Blocked ||
-        input.HideHud || input.LowerScreenShown || input.UpperFadeAlpha >= 0.50F) {
+        input.HideHud || (!snap.Valid && input.LowerScreenShown) ||
+        input.UpperFadeAlpha >= 0.50F) {
         mFullWorldMapOpen = false;
     }
 
@@ -778,6 +781,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     // trigger OpeningDemoMgr's native fadeout directly via guest state instead,
     // holding the release latch until the Title fade-in finishes and buttons
     // are released.
+    const Nsmb2SceneId prevSnapScene = mPrevSnapScene;
     {
         constexpr uint32_t kTitleActionMask =
             B::A | B::B | B::X | B::Y | B::Plus | B::Minus;
@@ -836,7 +840,10 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             mTitleAttractSkipRequested = false;
         }
         if (snap.Valid) {
-            mPrevSnapScene = snap.Scene;
+            if (static_cast<uint16_t>(snap.Scene) != 0U &&
+                snap.Scene != Nsmb2SceneId::Unknown) {
+                mPrevSnapScene = snap.Scene;
+            }
             mPrevTitleAttractActive =
                 (snap.Scene == Nsmb2SceneId::TitleMenu) && snap.TitleAttractDemoActive;
         }
@@ -844,7 +851,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map.
     if (onWorldMap && !worldMapWipeActive && !input.SettingsMenuOpen && !input.Blocked &&
-        !input.LowerScreenShown) {
+        !input.HideHud && (!snap.Valid ? !input.LowerScreenShown : true)) {
         if ((pressedButtons & B::Minus) != 0U) {
             mFullWorldMapOpen = !mFullWorldMapOpen;
             res.SwallowButtons |= B::Minus;
@@ -855,7 +862,7 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     }
 
     const Nsmb2OverlayMode nextMode = ClassifyMode(
-        input, snap, worldMapProbeSeen, courseActiveSeen, mFullWorldMapOpen);
+        input, snap, worldMapProbeSeen, courseActiveSeen, mFullWorldMapOpen, prevSnapScene);
     if (nextMode != mMode) {
         mPrevHidHud = (mMode == Nsmb2OverlayMode::CoursePauseHideHud) ||
                       (mMode == Nsmb2OverlayMode::CutsceneClean && mCutsceneHidesHud);
@@ -972,8 +979,12 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
 
     case Nsmb2OverlayMode::WorldMapHud:
         res.SuppressAutoModal = true;
-        if (ShouldShowWorldMapHudBadge() && !input.SettingsMenuOpen && input.PointerDown) {
-            const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH);
+        if (!mHudVis.ShowWorldMap) {
+            res.SuppressLowerHud = true;
+        }
+        if (mHudVis.ShowWorldMap && ShouldShowWorldMapHudBadge() &&
+            !input.SettingsMenuOpen && !input.Blocked && input.PointerDown) {
+            const auto card = ComputeWorldMapCardLayout(mLastCanvasW, mLastCanvasH, mHudScale);
             const float px = input.PointerX * mLastCanvasW;
             const float py = input.PointerY * mLastCanvasH;
             const float cornerPad = 12.0F * (mLastCanvasH / 720.0F);
@@ -1194,21 +1205,33 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
     case Nsmb2OverlayMode::CourseHud: {
         // Never allow LowerAutoModeRules[5] fallback AutoModal to pop the raw 3DS
         // bottom-screen PlaySceneInfoMeter card into the center of gameplay (e.g.
-        // on non-256x512 CJK/fan-translated font sheets or transient lower-pass
-        // dips). Manual bottom-screen toggle stays unaffected because
-        // SuppressAutoModal only gates automatic rules.
+        // on non-256x512 CJK/fan-translated font sheets, Coin Rush, or transient
+        // lower-pass dips).
         res.SuppressAutoModal = true;
         // In Coin Rush gameplay (PlaySceneInfoMeterCoin1P_00 / StreetPass),
         // there is no T_ScoreNumber_00 or P_MarioA lives counter, so lift
-        // "Course 1/2/3" (T_World_00) into Top-Left Row 1 with
-        // CountsForHudPresence=true to latch LowerHudPresent for Coins & Timer,
-        // and lift the StreetPass rival target record card (when present) cleanly
-        // beneath Top-Right Timer (or flush at Row 1 when Hide Timer is enabled).
+        // "Course 1/2/3" (T_World_00) into Top-Left Row 1 (or offscreen when
+        // Lives is toggled off, keeping CountsForHudPresence=true so Coins &
+        // Timer stay visible!), and lift the StreetPass rival target record card
+        // cleanly beneath Top-Right Timer (or Row 1 when Timer is hidden) when
+        // Score is enabled.
         if (snap.Valid && snap.CourseIsCoinRush) {
-            res.LowerMenuLifts[0] = ComputeCoinRushCourseHudLift();
-            res.LowerMenuLifts[1] = ComputeCoinRushTargetRecordLift(mHideTimerForDisplay);
-        } else if (mHideTimerForDisplay) {
-            res.LowerMenuLifts[0] = ComputeTopRightScoreLift(mIs2PCourse);
+            res.LowerMenuLifts[0] = mHudVis.ShowLives
+                ? ComputeCoinRushCourseHudLift()
+                : ComputeHiddenCoinRushCourseHudLift();
+            if (mHudVis.ShowScore) {
+                res.LowerMenuLifts[1] = ComputeCoinRushTargetRecordLift(mHideTimerForDisplay);
+            }
+        } else {
+            size_t liftSlot = 0U;
+            if (!mHudVis.ShowScore) {
+                res.LowerMenuLifts[liftSlot++] = ComputeHiddenScoreLift(mIs2PCourse);
+            } else if (mHideTimerForDisplay) {
+                res.LowerMenuLifts[liftSlot++] = ComputeTopRightScoreLift(mIs2PCourse);
+            }
+            if (!mHudVis.ShowLives) {
+                res.LowerMenuLifts[liftSlot++] = ComputeHiddenLivesLift();
+            }
         }
         // Synchronize custom CourseHud (Star Coins + bottom-corner Reserve/P-Meter)
         // to the exact frame native LowerHud (Lives/Score/Coins/Timer) latches after
@@ -1220,33 +1243,68 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             mCourseHudSeenLowerHud = true;
         }
         mCourseHudWarmupHide = prevHideFrame0 || (!mCourseHudSeenLowerHud && mModeFrames < 6U);
-        // During active unpaused gameplay in ScCourse:
-        //   - Strip ONLY 3DS DpadUp (B::Up -> HID bit 6) so L-Stick Up enters
-        //     doors/vines/up-pipes 100% natively while D-Pad Up NEVER enters doors!
-        //   - Trigger P1 Reserve Item cleanly on physical Switch D-Pad Up hold
-        //     (pure player-driven pass-through touch, ZERO timers!).
-        //   - Keep Minus (-) untouched in CourseHud (World Map Full View only).
-        if (!input.SettingsMenuOpen && !input.Blocked) {
-            if ((input.DpadHeld & B::Up) != 0U) {
-                res.SwallowButtons |= B::Up;
-                if (!(mSnap.Valid && mSnap.IsToadHouse)) {
-                    res.GuestTouch = true;
-                    if (mSnap.Valid && mSnap.CourseIsCoinRush) {
-                        res.GuestTouchX = kReserveCoinRushTouchX;
-                        res.GuestTouchY = kReserveCoinRushTouchY;
-                    } else {
-                        res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
-                        res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
-                    }
-                }
-            }
-        }
         break;
     }
 
     case Nsmb2OverlayMode::None:
-    default:
+    default: {
+        // When Show HUD is Off (input.HideHud == true) during active Course or
+        // World Map gameplay, keep AutoModal suppressed so neither Coin Rush
+        // (no static LowerHudRegion presence anchor) nor World Map return (during
+        // the post-course Total Coin tally animation) can ever pop the raw 3DS
+        // bottom screen on top of the screen!
+        const bool hiddenCourseGameplay =
+            (snap.Valid && snap.Scene == Nsmb2SceneId::Course &&
+             !IsPanelVisible(snap.CoursePauseTopState) &&
+             !IsPanelVisible(snap.CommonWindowState)) ||
+            (!snap.Valid && input.HideHud && input.LowerHudPresent &&
+             !input.DialogVisible && courseActiveSeen);
+        const bool hiddenWorldMapGameplay =
+            (snap.Valid && snap.Scene == Nsmb2SceneId::CourseSelect &&
+             !IsPanelVisible(snap.CoursePauseTopState) &&
+             !IsPanelVisible(snap.CommonWindowState)) ||
+            (!snap.Valid && input.HideHud && worldMapProbeSeen &&
+             !input.LowerHudPresent && !input.DialogVisible);
+        if (hiddenCourseGameplay || hiddenWorldMapGameplay) {
+            res.SuppressAutoModal = true;
+            if (hiddenWorldMapGameplay) {
+                res.SuppressLowerHud = true;
+            }
+        }
         break;
+    }
+    }
+
+    // Active unpaused gameplay D-Pad Up Reserve Item trigger (decoupled from
+    // HideHud and per-element Reserve Item visibility so hiding the HUD NEVER
+    // breaks D-Pad Up releasing the stored inventory item!).
+    //   - Strip ONLY 3DS DpadUp (B::Up -> HID bit 6) so L-Stick Up enters
+    //     doors/vines/up-pipes 100% natively while D-Pad Up NEVER enters doors!
+    //   - Trigger P1 Reserve Item cleanly on physical Switch D-Pad Up hold
+    //     (pure player-driven pass-through touch, ZERO timers!).
+    const bool allowCourseReserveDpadUp =
+        !input.SettingsMenuOpen && !input.Blocked &&
+        (mMode == Nsmb2OverlayMode::CourseHud ||
+         (mMode == Nsmb2OverlayMode::None && input.HideHud &&
+          ((snap.Valid && snap.Scene == Nsmb2SceneId::Course &&
+            !IsPanelVisible(snap.CoursePauseTopState) &&
+            !IsPanelVisible(snap.CommonWindowState) &&
+            !snap.TopWipeActive && !snap.TopWipeClosed &&
+            input.UpperFadeAlpha < 0.05F) ||
+           (!snap.Valid && input.LowerHudPresent && !input.DialogVisible &&
+            input.UpperFadeAlpha < 0.05F && courseActiveSeen))));
+    if (allowCourseReserveDpadUp && (input.DpadHeld & B::Up) != 0U) {
+        res.SwallowButtons |= B::Up;
+        if (!(mSnap.Valid && mSnap.IsToadHouse)) {
+            res.GuestTouch = true;
+            if (mSnap.Valid && mSnap.CourseIsCoinRush) {
+                res.GuestTouchX = kReserveCoinRushTouchX;
+                res.GuestTouchY = kReserveCoinRushTouchY;
+            } else {
+                res.GuestTouchX = mIs2PCourse ? kReserve2PTouchX : kReserve1PTouchX;
+                res.GuestTouchY = mIs2PCourse ? kReserve2PTouchY : kReserve1PTouchY;
+            }
+        }
     }
 
     return res;
@@ -1549,8 +1607,17 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     }
     const float w = canvas.Width();
     const float h = canvas.Height();
+    const float hs = mHudScale;
     const float scale = h / 240.0F;
     const float s = h / 720.0F;
+    const float sHud = s * hs;
+
+    const bool showStarCoins = mHudVis.ShowStarCoins;
+    const bool showReserve = mHudVis.ShowReserveItem;
+    const bool showPMeter = mHudVis.ShowPMeter;
+    if (!showStarCoins && !showReserve && !showPMeter) {
+        return;
+    }
 
     // 1. Precompute Top-Left Row 2 Star/Moon Coin slot geometry & Bottom-Corner
     //    NSMBUD 1P/2P Reserve Item medallion geometry, emitting batched passes
@@ -1565,28 +1632,30 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     const uint32_t ringTint = Rgba(248, 244, 226, 148);
     const uint32_t savedRingTint = Rgba(248, 244, 226, 86);
     const uint32_t savedCoinTint = Rgba(255, 246, 200, 142);
-    const float shadowOffY = std::max(1.0F, scale * 0.35F);
+    const float shadowOffY = std::max(1.0F, scale * 0.35F * hs);
     const uint32_t coinTex =
         (mIsMoonCoinCourse && mTexMoonCoinGold != 0U) ? mTexMoonCoinGold : mTexStarCoinGold;
 
     std::array<Nsmb2StarCoinSlotRect, 3> slotGeom{};
     std::array<bool, 3> drawUncollected{};
     std::array<bool, 3> drawCollectedIcon{};
-    for (size_t i = 0U; i < 3U; ++i) {
-        slotGeom[i] = ComputeStarCoinSlotRect(i, w, h, mIs2PCourse);
-        if (mCollected[i]) {
-            drawCollectedIcon[i] = true;
-        } else {
-            drawUncollected[i] = true;
+    if (showStarCoins) {
+        for (size_t i = 0U; i < 3U; ++i) {
+            slotGeom[i] = ComputeStarCoinSlotRect(i, w, h, mIs2PCourse, hs);
+            if (mCollected[i]) {
+                drawCollectedIcon[i] = true;
+            } else {
+                drawUncollected[i] = true;
+            }
         }
     }
 
-    const uint8_t medallionCount = mIs2PCourse ? 2U : 1U;
+    const uint8_t medallionCount = showReserve ? (mIs2PCourse ? 2U : 1U) : 0U;
     std::array<Rect, 2U> reserveRects{};
     std::array<int, 2U> reserveIconIdx{{-1, -1}};
     std::array<bool, 2U> reserveOccupied{{false, false}};
     for (uint8_t p = 0U; p < medallionCount; ++p) {
-        reserveRects[p] = ComputeReserveBoxRect(w, h, mIs2PCourse, p);
+        reserveRects[p] = ComputeReserveBoxRect(w, h, mIs2PCourse, p, hs);
         if (mSnap.Valid && mSnap.ReserveItemValid) {
             const uint8_t rawId = (p == 0U) ? mSnap.ReserveItemP1 : mSnap.ReserveItemP2;
             reserveIconIdx[p] = ReserveIconIndexForItemId(rawId);
@@ -1594,24 +1663,26 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
         }
     }
 
-    // Pass 1 (FontAtlas): Star Coin backing disks + Top-Center Reserve medallion wells.
-    const float fallbackStroke = std::max(1.5F, scale * 0.58F);
-    for (size_t i = 0U; i < 3U; ++i) {
-        const auto& g = slotGeom[i];
-        const float radius = g.Diameter * 0.5F;
-        if (drawCollectedIcon[i]) {
-            const bool liveNow = mLiveCollected[i];
-            if (!liveNow) {
-                canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F, savedDiskFill);
-            }
-            if (coinTex == 0U) {
-                canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F,
-                                  liveNow ? kColCoinGold : Rgba(250, 200, 32, 165));
-            }
-        } else if (drawUncollected[i]) {
-            canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F, diskFill);
-            if (mTexStarCoinSlot == 0U) {
-                canvas.StrokeCircle(g.CenterX, g.CenterY, radius * 0.84F, ringTint, fallbackStroke);
+    // Pass 1 (FontAtlas): Star Coin backing disks + Bottom-Corner Reserve medallion wells.
+    const float fallbackStroke = std::max(1.5F, scale * 0.58F * hs);
+    if (showStarCoins) {
+        for (size_t i = 0U; i < 3U; ++i) {
+            const auto& g = slotGeom[i];
+            const float radius = g.Diameter * 0.5F;
+            if (drawCollectedIcon[i]) {
+                const bool liveNow = mLiveCollected[i];
+                if (!liveNow) {
+                    canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F, savedDiskFill);
+                }
+                if (coinTex == 0U) {
+                    canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F,
+                                      liveNow ? kColCoinGold : Rgba(250, 200, 32, 165));
+                }
+            } else if (drawUncollected[i]) {
+                canvas.FillCircle(g.CenterX, g.CenterY, radius * 0.88F, diskFill);
+                if (mTexStarCoinSlot == 0U) {
+                    canvas.StrokeCircle(g.CenterX, g.CenterY, radius * 0.84F, ringTint, fallbackStroke);
+                }
             }
         }
     }
@@ -1628,7 +1699,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     // Pass 2 (mTexStarCoinSlot): uncollected AND subtle backing ring behind
     // previously-saved (not yet collected this run) Star Coins so translucent
     // saved coins read unmistakably distinct from solid this-run gold coins!
-    if (mTexStarCoinSlot != 0U) {
+    if (showStarCoins && mTexStarCoinSlot != 0U) {
         for (size_t i = 0U; i < 3U; ++i) {
             const bool isSavedOnly = drawCollectedIcon[i] && !mLiveCollected[i];
             if (!drawUncollected[i] && !isSavedOnly) {
@@ -1650,7 +1721,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     }
 
     // Pass 3 (coinTex): overlay-drawn collected Star/Moon Coin icons (both 1P & 2P).
-    if (coinTex != 0U) {
+    if (showStarCoins && coinTex != 0U) {
         for (size_t i = 0U; i < 3U; ++i) {
             if (!drawCollectedIcon[i]) {
                 continue;
@@ -1719,13 +1790,13 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
                 const uint32_t accentCol = (p == 0U)
                     ? Rgba(228, 38, 32, 240)
                     : Rgba(38, 186, 68, 240);
-                canvas.StrokeCircle(cx, cy, outerR * 0.90F, accentCol, std::max(1.5F, 2.2F * s));
+                canvas.StrokeCircle(cx, cy, outerR * 0.90F, accentCol, std::max(1.5F, 2.2F * sHud));
             }
         } else {
             const uint32_t strokeCol = !mIs2PCourse
                 ? Rgba(248, 210, 74, 240)
                 : ((p == 0U) ? Rgba(228, 38, 32, 245) : Rgba(38, 186, 68, 245));
-            canvas.StrokeCircle(cx, cy, outerR * 0.90F, strokeCol, std::max(2.0F, 3.6F * s));
+            canvas.StrokeCircle(cx, cy, outerR * 0.90F, strokeCol, std::max(2.0F, 3.6F * sHud));
         }
     }
 
@@ -1739,24 +1810,24 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
         const float outerR = r.W * 0.5F;
         const bool isRightCorner = (mIs2PCourse && p == 1U);
         const float badgeR =
-            (mIs2PCourse ? kReserveDpadBadgeRadius2P : kReserveDpadBadgeRadius1P) * scale;
+            (mIs2PCourse ? kReserveDpadBadgeRadius2P : kReserveDpadBadgeRadius1P) * scale * hs;
         const float badgeCx = isRightCorner
             ? (cx - outerR * 0.72F)
             : (cx + outerR * 0.72F);
         const float badgeCy = cy + outerR * 0.72F;
-        DrawSwitchDpadUpBadge(canvas, badgeCx, badgeCy, badgeR, s, 0.98F);
+        DrawSwitchDpadUpBadge(canvas, badgeCx, badgeCy, badgeR, sHud, 0.98F);
 
         if (mIs2PCourse) {
-            const float tagR = 4.2F * scale;
+            const float tagR = 4.2F * scale * hs;
             const float tagCx = isRightCorner
                 ? (cx + outerR * 0.72F)
                 : (cx - outerR * 0.72F);
             const float tagCy = cy - outerR * 0.72F;
             const uint32_t tagFill = (p == 0U) ? Rgba(224, 38, 32, 245) : Rgba(36, 176, 68, 245);
             const std::string_view tagText = (p == 0U) ? "M" : "L";
-            canvas.FillCircle(tagCx, tagCy + 0.8F * s, tagR, Rgba(12, 14, 20, 150));
+            canvas.FillCircle(tagCx, tagCy + 0.8F * sHud, tagR, Rgba(12, 14, 20, 150));
             canvas.FillCircle(tagCx, tagCy, tagR, tagFill);
-            canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * s));
+            canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * sHud));
             const float fSz = tagR * 1.38F;
             canvas.TextCentered(Font::Title, fSz, tagCx, tagCy, kColWhite, tagText);
         }
@@ -1765,9 +1836,9 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     // Pass 6b: 2P Co-op Bubble HUD medallion directly above each player's Reserve
     // medallion using original 3DS BubbleIcon_00 (ht_Bubble_00.bclim) + compact
     // "L+R" chord pill so both players always see the Bubble action indicator!
-    if (mIs2PCourse) {
+    if (showReserve && mIs2PCourse) {
         for (uint8_t p = 0U; p < 2U; ++p) {
-            const Rect br = ComputeBubbleBadgeRect(w, h, p);
+            const Rect br = ComputeBubbleBadgeRect(w, h, p, hs);
             if (!br.Valid()) {
                 continue;
             }
@@ -1792,22 +1863,22 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             } else {
                 // Host-test vector fallback when .bclim assets are disabled.
                 canvas.FillCircle(bcx, bcy, bRad * 0.62F, Rgba(136, 214, 255, 196));
-                canvas.StrokeCircle(bcx, bcy, bRad * 0.62F, Rgba(232, 248, 255, 232), std::max(1.2F, 1.6F * s));
+                canvas.StrokeCircle(bcx, bcy, bRad * 0.62F, Rgba(232, 248, 255, 232), std::max(1.2F, 1.6F * sHud));
             }
-            canvas.StrokeCircle(bcx, bcy, bRad * 0.90F, rimCol, std::max(1.2F, 1.8F * s));
+            canvas.StrokeCircle(bcx, bcy, bRad * 0.90F, rimCol, std::max(1.2F, 1.8F * sHud));
 
-            const float pillW = 24.5F * s;
-            const float pillH = 12.5F * s;
+            const float pillW = 24.5F * sHud;
+            const float pillH = 12.5F * sHud;
             const float pillCx = isRightCorner
                 ? (bcx - bRad * 0.68F)
                 : (bcx + bRad * 0.68F);
             const float pillCy = bcy + bRad * 0.72F;
             const Rect pill{pillCx - pillW * 0.5F, pillCy - pillH * 0.5F, pillW, pillH};
-            canvas.FillRect({pill.X, pill.Y + 0.9F * s, pill.W, pill.H},
+            canvas.FillRect({pill.X, pill.Y + 0.9F * sHud, pill.W, pill.H},
                             Rgba(10, 12, 18, 150), pillH * 0.48F);
             canvas.FillRect(pill, Rgba(18, 22, 32, 228), pillH * 0.48F);
-            canvas.StrokeRect(pill, Rgba(248, 240, 210, 220), pillH * 0.48F, std::max(1.0F, 1.0F * s));
-            canvas.TextCentered(Font::Title, 8.8F * s, pillCx, pillCy, kColWhite, "L+R");
+            canvas.StrokeRect(pill, Rgba(248, 240, 210, 220), pillH * 0.48F, std::max(1.0F, 1.0F * sHud));
+            canvas.TextCentered(Font::Title, 8.8F * sHud, pillCx, pillCy, kColWhite, "L+R");
         }
     }
 
@@ -1815,20 +1886,20 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     // Reserve medallion. Hidden completely at idle (Charge == 0 && !Flashing && !Flying)
     // so it never clutters the corner; appears cleanly without any dark pill backing
     // as soon as Mario or Luigi charges P-speed, reaches full P-speed, or flies!
-    if (mSnap.Valid && mSnap.PMeterValid) {
+    if (showPMeter && mSnap.Valid && mSnap.PMeterValid) {
         const auto drawBorderlessPMeter = [&](uint8_t playerIdx) noexcept {
             const Nsmb2PMeterState& pm = mSnap.PMeters[playerIdx];
             if (!pm.Visible || !pm.Active) {
                 return;
             }
-            const Rect box = ComputePMeterRect(w, h, mIs2PCourse, playerIdx);
+            const Rect box = ComputePMeterRect(w, h, mIs2PCourse, playerIdx, hs);
             const float rowCy = box.Y + box.H * 0.5F;
             const bool flashBright = !pm.Flashing || (std::fmod(seconds * 12.0, 2.0) < 1.0);
-            const float shDy = std::max(1.0F, 1.2F * s);
+            const float shDy = std::max(1.0F, 1.2F * sHud);
             const uint32_t dropShadow = Rgba(10, 12, 18, 175);
 
             const float pIconSz = box.H * 0.96F;
-            const float arrowsAvailW = std::max(12.0F, box.W - pIconSz - 2.0F * s);
+            const float arrowsAvailW = std::max(12.0F, box.W - pIconSz - 2.0F * sHud);
             const float triPitch = arrowsAvailW / 6.0F;
             const float triSz = std::min(box.H * 0.78F, triPitch * 0.96F);
             const uint32_t litTriCol = pm.Flashing
@@ -1889,20 +1960,21 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
 
 void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noexcept {
     // CourseSelect_00 P_MapBace card & nodes/paths are lifted directly by PICA
-    // LowerHudRegions 3 & 4. Gate (-) strictly on strip probe presence & open
-    // wipes so (-) never floats alone when the World Map strip is hidden!
-    if (!ShouldShowWorldMapHudBadge()) {
+    // LowerHudRegions 3 & 4. Gate (-) strictly on strip probe presence, HUD toggle,
+    // & open wipes so (-) never floats alone when the World Map strip is hidden!
+    if (!mHudVis.ShowWorldMap || !ShouldShowWorldMapHudBadge()) {
         return;
     }
     const float w = canvas.Width();
     const float h = canvas.Height();
     const float s = h / 720.0F;
+    const float sHud = s * mHudScale;
 
-    const auto card = ComputeWorldMapCardLayout(w, h);
+    const auto card = ComputeWorldMapCardLayout(w, h, mHudScale);
     const Rect& m = card.MapScreenRect;
-    const float glyphSz = std::max(16.0F, 18.0F * s);
+    const float glyphSz = std::max(14.0F, 18.0F * sHud);
     const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h);
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, s, 1.0F);
+    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, sHud, 1.0F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {

@@ -14,6 +14,7 @@
 #include "nsmb2_title_hooks.h"
 #include "nsmb2_ui_guest_state.h"
 #include "nsmb2_ui_i18n.h"
+#include "sm3dl_native_settings_menu.h"
 #include "starboard_config_defaults.h"
 
 #include <array>
@@ -4861,6 +4862,241 @@ void TestGameplayCheatsAllModesAndCoop() {
     }
 }
 
+void TestHudShowTimerAndI18nCoverage() {
+    using namespace StarboardTitle;
+    using Off = nsmb2_cheats::Offsets;
+
+    // 1. HUD -> Level timer toggle interacts cleanly with Cheats -> Hide level timer
+    //    on PlaySceneTop1P_00::N_TimerAll_00 (+0x158 -> +0xB7 bit 0) without clobbering.
+    {
+        struct TimerMockMem {
+            mutable std::unordered_map<uint32_t, uint8_t> Bytes;
+            bool Read8(uint32_t addr, uint8_t* out) const noexcept {
+                const auto it = Bytes.find(addr);
+                *out = (it != Bytes.end()) ? it->second : 0U;
+                return true;
+            }
+            bool Read16(uint32_t addr, uint16_t* out) const noexcept {
+                uint8_t b0 = 0U, b1 = 0U;
+                Read8(addr, &b0);
+                Read8(addr + 1U, &b1);
+                *out = static_cast<uint16_t>(b0 | (static_cast<uint16_t>(b1) << 8U));
+                return true;
+            }
+            bool Read32(uint32_t addr, uint32_t* out) const noexcept {
+                uint8_t b0 = 0U, b1 = 0U, b2 = 0U, b3 = 0U;
+                Read8(addr, &b0);
+                Read8(addr + 1U, &b1);
+                Read8(addr + 2U, &b2);
+                Read8(addr + 3U, &b3);
+                *out = static_cast<uint32_t>(b0) | (static_cast<uint32_t>(b1) << 8U) |
+                       (static_cast<uint32_t>(b2) << 16U) | (static_cast<uint32_t>(b3) << 24U);
+                return true;
+            }
+            bool Write8(uint32_t addr, uint8_t v) const noexcept {
+                Bytes[addr] = v;
+                return true;
+            }
+            bool Write16(uint32_t addr, uint16_t v) const noexcept {
+                Bytes[addr] = static_cast<uint8_t>(v & 0xFFU);
+                Bytes[addr + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+                return true;
+            }
+            bool Write32(uint32_t addr, uint32_t v) const noexcept {
+                for (uint32_t i = 0U; i < 4U; ++i) {
+                    Bytes[addr + i] = static_cast<uint8_t>((v >> (i * 8U)) & 0xFFU);
+                }
+                return true;
+            }
+        };
+
+        const auto* eurAddrs = nsmb2_cheats::FindCheatAddresses(Nsmb2BuildRegion::Europe);
+        Require(eurAddrs != nullptr && eurAddrs->Valid, "EUR cheats addresses must exist");
+        Nsmb2Cheats cheats;
+        cheats.SetAddressesForTest(*eurAddrs);
+
+        TimerMockMem mem;
+        constexpr uint32_t kTopHudObj = 0x14060000U;
+        constexpr uint32_t kTimerNullPane = 0x14061000U;
+        mem.Write16(eurAddrs->SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        mem.Write32(eurAddrs->PlaySceneTop1PInstance, kTopHudObj);
+        mem.Write32(kTopHudObj + Off::kPlaySceneTopTimerPane, kTimerNullPane);
+        mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, Off::kLytPaneVisibleBit);
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+
+        Require(cheats.HudShowTimer() && !cheats.EffectiveHideTimerEnabled() &&
+                    !cheats.ShouldShiftScoreForHiddenTimer() && !cheats.ShouldUpdate(),
+                "Default HUD timer state must be visible and zero-cost idle");
+
+        // Turn HUD -> Level timer Off while cheat_hide_timer stays Off.
+        cheats.SetHudShowTimer(false);
+        Require(!cheats.HudShowTimer() && cheats.EffectiveHideTimerEnabled() &&
+                    cheats.ShouldShiftScoreForHiddenTimer() && cheats.ShouldUpdate(),
+                "HUD Level timer Off must arm EffectiveHideTimerEnabled and shift Score");
+        cheats.Update(mem, nullptr, snap, true);
+        uint8_t flags = 0xFFU;
+        Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) == 0U,
+                "HUD Level timer Off must clear N_TimerAll_00 visible bit");
+
+        // Turning cheat_hide_timer On and back Off while HUD Level timer is still Off
+        // must keep N_TimerAll_00 hidden!
+        cheats.SetHideTimerEnabled(true);
+        cheats.Update(mem, nullptr, snap, true);
+        cheats.SetHideTimerEnabled(false);
+        cheats.Update(mem, nullptr, snap, true);
+        Require(cheats.EffectiveHideTimerEnabled() && cheats.ShouldShiftScoreForHiddenTimer() &&
+                    mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) == 0U,
+                "Turning cheat_hide_timer Off while HUD Level timer is Off must keep timer hidden");
+
+        // Turning HUD -> Level timer back On restores N_TimerAll_00 visible bit cleanly!
+        cheats.SetHudShowTimer(true);
+        Require(!cheats.EffectiveHideTimerEnabled() && !cheats.ShouldShiftScoreForHiddenTimer() &&
+                    cheats.ShouldUpdate(),
+                "Re-enabling HUD Level timer must arm one-shot restore");
+        cheats.Update(mem, nullptr, snap, true);
+        Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) != 0U && !cheats.ShouldUpdate(),
+                "Re-enabling HUD Level timer must restore N_TimerAll_00 visible bit and return idle");
+
+        // Re-verify OnCourseDrawPreHook keeps timer hidden when HUD timer is Off.
+        cheats.SetHudShowTimer(false);
+        mem.Write8(kTimerNullPane + Off::kLytPaneFlagsOff, Off::kLytPaneVisibleBit);
+        cheats.OnCourseDrawPreHook(mem);
+        Require(mem.Read8(kTimerNullPane + Off::kLytPaneFlagsOff, &flags) &&
+                    (flags & Off::kLytPaneVisibleBit) == 0U,
+                "OnCourseDrawPreHook must re-hide N_TimerAll_00 before draw when HUD timer is Off");
+    }
+
+    // 2. Verify all 7 per-element HUD toggles route cleanly into Display -> HUD
+    //    sub-page (Category == "Display", SubPage == "HUD") with zero standalone
+    //    HUD sidebar tab, and verify BuildStandardRowPlacements puts all 9 rows
+    //    (Show HUD + HUD size + 7 toggles) inside Display > HUD!
+    {
+        StarboardTitle::RegisterTitleHooks();
+        const auto& hooks = StarboardCtr::GetTitleHooks();
+        Require(hooks.Settings.CategoryStyles.empty(),
+                "Display -> HUD SubPage routing must not add a separate HUD sidebar tab");
+        const std::array<std::string_view, 7U> kExpectedHudKeys = {
+            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
+            "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
+        };
+        size_t hudToggleCount = 0U;
+        for (const auto& row : hooks.Settings.Rows) {
+            if (row.Key.starts_with("hud_show_")) {
+                Require(hudToggleCount < kExpectedHudKeys.size() &&
+                            row.Key == kExpectedHudKeys[hudToggleCount] &&
+                            row.Category == "Display" &&
+                            row.SubPage != nullptr &&
+                            std::string_view(row.SubPage) == "HUD" &&
+                            row.DefaultOn && row.Options.empty(),
+                        "All 7 hud_show_* rows must route to Category='Display', SubPage='HUD' and default On");
+                ++hudToggleCount;
+            } else {
+                Require(row.SubPage == nullptr || row.SubPage[0] == '\0',
+                        "Controls co-op rows must remain on main Controls page (SubPage unset)");
+            }
+        }
+        Require(hudToggleCount == 7U,
+                "NSMB2 must register exactly 7 per-element HUD toggles under Display -> HUD");
+
+        // End-to-end verification against starboard-ctr's BuildStandardRowPlacements():
+        // verify Display main page puts subpage_hud at index 2 (Native60Hz=true omits fps60),
+        // Display -> HUD contains exactly 9 rows (hide_hud, hud_scale, + 7 hud_show_* toggles),
+        // and no standalone "HUD" sidebar category is emitted!
+        std::vector<Sm3dlNativeGame::SettingsMenu::Row> menuRows;
+        auto titleRows = Sm3dlNativeGame::SettingsMenu::AppendTitleHookRows(
+            menuRows, hooks,
+            [](const char*, const char*) -> std::optional<std::string> { return std::nullopt; });
+        Sm3dlNativeGame::SettingsMenu::StandardPlacementProfile placeProfile{};
+        placeProfile.Native60Hz = hooks.Native60Hz;
+        const auto profile = hooks.SelectProfile(std::nullopt);
+        placeProfile.SingleScreen = profile.SingleScreen;
+        placeProfile.HasLowerHud = profile.HasLowerHudRegions();
+        placeProfile.HasHudOverlay = profile.HasLowerHudRegions() || profile.HasUpperHudRegions();
+        placeProfile.HasNativeOverlay = hooks.NativeOverlay.Enabled();
+        placeProfile.HasCornerMinimapCrop = profile.CornerMinimap.HasCrop();
+        placeProfile.BottomScreenCenteredOverlay = profile.BottomScreenCenteredOverlay;
+        const auto placements =
+            Sm3dlNativeGame::SettingsMenu::BuildStandardRowPlacements(placeProfile, titleRows);
+
+        std::vector<std::string> displayMainKeys;
+        std::vector<std::string> displayHudKeys;
+        bool foundStandaloneHudCategory = false;
+        for (const auto& pl : placements) {
+            if (pl.Category == "HUD") {
+                foundStandaloneHudCategory = true;
+            }
+            if (pl.Category == "Display" && pl.SubPage.empty()) {
+                displayMainKeys.push_back(pl.Key);
+            } else if (pl.Category == "Display" && pl.SubPage == "hud") {
+                displayHudKeys.push_back(pl.Key);
+            }
+        }
+        Require(!foundStandaloneHudCategory,
+                "BuildStandardRowPlacements must not emit a standalone HUD sidebar category");
+        Require(displayMainKeys.size() >= 3U &&
+                    displayMainKeys[0] == "subpage_graphics" &&
+                    displayMainKeys[1] == "hd_textures" &&
+                    displayMainKeys[2] == "subpage_hud",
+                "NSMB2 Display main page (Native60Hz=true) must place subpage_hud at row index 2");
+        const std::array<std::string_view, 10U> kExpectedDisplayHud = {
+            "hide_hud", "hud_scale", "bottom_screen_style",
+            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
+            "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
+        };
+        Require(displayHudKeys.size() == kExpectedDisplayHud.size(),
+                "NSMB2 Display -> HUD sub-page must contain all 10 rows (Show HUD + HUD size + Bottom screen + 7 toggles)");
+        for (size_t i = 0U; i < kExpectedDisplayHud.size(); ++i) {
+            Require(displayHudKeys[i] == kExpectedDisplayHud[i],
+                    "NSMB2 Display -> HUD row order must match Show HUD, HUD size, Bottom screen, and all 7 per-element toggles");
+        }
+    }
+
+    // 3. All 14 per-element HUD Settings strings (7 labels + 7 descriptions) must
+    //    resolve in all 12 languages (en + 11 tables) with non-empty text and zero ampersands.
+    {
+        const std::array<std::string_view, 14U> kHudStrings = {
+            "Lives",
+            "Show the lives counter (and Coin Rush course label) during courses",
+            "Star Coins",
+            "Show the Star Coin and Moon Coin slots during courses",
+            "Level timer",
+            "Show the course timer (hiding it moves the score to the top-right corner)",
+            "Score",
+            "Show the score counter (and Coin Rush target record) during courses",
+            "Reserve item",
+            "Show the stored item box and co-op bubble icon (D-Pad Up still releases items)",
+            "P-Meter",
+            "Show the auto-hide P-Meter when charging flight with Super Leaf",
+            "World map strip",
+            "Show the bottom-center course strip on the World Map (Minus still opens the full map)",
+        };
+        const std::array<std::string_view, 11U> kNonEnLangs = {
+            "de", "fr", "es", "it", "nl", "pt", "ru", "ja", "ko", "zh-Hans", "zh-Hant",
+        };
+        for (const std::string_view key : kHudStrings) {
+            Require(key.find('&') == std::string_view::npos,
+                    "English HUD Settings string must not contain ampersand");
+            for (const std::string_view lang : kNonEnLangs) {
+                const char* tr = TranslateNsmb2UiText(key, lang);
+                Require(tr != nullptr && tr[0] != '\0' &&
+                            std::string_view(tr).find('&') == std::string_view::npos,
+                        "Every HUD Settings string must have a non-empty, ampersand-free translation in all 11 languages");
+                if (key != "Score") {
+                    Require(std::string_view(tr) != key,
+                            "Localized HUD string must translate non-universal English labels/descriptions");
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 namespace StarboardCtr {
@@ -4893,6 +5129,7 @@ int main() {
     TestWave15DExtraFragmentStatesSeeding();
     TestCoinRushLayoutPatcher();
     TestGameplayCheatsAllModesAndCoop();
+    TestHudShowTimerAndI18nCoverage();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_hooks_tests: %d failure(s)\n", gFailures);

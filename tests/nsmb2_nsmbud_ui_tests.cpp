@@ -1594,13 +1594,16 @@ void TestOverlayModesAndRendering() {
                         f4.HideHud && f4.SuppressLowerHud && f4.SuppressAutoModal,
                     "ScCourse TopWipeActive=true at level end cleanly hides ALL HUD in lockstep");
 
-            // Manual LowerScreenShown still returns None.
+            // Stray LowerScreenShown (e.g., lingering AutoModal) during active Course
+            // MUST remain in CourseHud with SuppressAutoModal=true so the host closes
+            // AutoModal before present instead of deadlocking (Fixes Bug 2 & Bug 4!).
             seqSnap.TopWipeActive = false;
             seqSnap.BottomWipeActive = false;
             seqIn.LowerScreenShown = true;
-            const auto manualRes = ov.HandleInput(seqIn, seqSnap);
-            Require(ov.Mode() == Nsmb2OverlayMode::None && !manualRes.SuppressAutoModal,
-                    "Manual LowerScreenShown in Course still returns None");
+            const auto strayRes = ov.HandleInput(seqIn, seqSnap);
+            Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && strayRes.SuppressAutoModal,
+                    "Stray LowerScreenShown in Course must keep CourseHud + SuppressAutoModal to prevent AutoModal deadlock");
+            seqIn.LowerScreenShown = false;
         }
         // Restore steady CourseHud state for Pause lockstep test below.
         snap.ReserveItemP1 = 1U;
@@ -4684,6 +4687,570 @@ void TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters() {
     }
 }
 
+void TestV013BugFixesAndPerElementHudToggles() {
+    using namespace StarboardTitle;
+    namespace B = StarboardCtr::TitleOverlayButton;
+
+    // =========================================================================
+    // BUG 1: HUD size scaling across Star Coins, Reserve, Bubble, P-Meter,
+    //        and World Map strip (all presets + clamp + live Settings preview)
+    // =========================================================================
+    {
+        Require(std::fabs(Nsmb2NsmbudOverlay::ClampHudScale(0.0F) - 1.0F) < 1e-5F &&
+                    std::fabs(Nsmb2NsmbudOverlay::ClampHudScale(-2.0F) - 1.0F) < 1e-5F &&
+                    std::fabs(Nsmb2NsmbudOverlay::ClampHudScale(std::nanf("")) - 1.0F) < 1e-5F &&
+                    std::fabs(Nsmb2NsmbudOverlay::ClampHudScale(0.50F) - 0.75F) < 1e-5F &&
+                    std::fabs(Nsmb2NsmbudOverlay::ClampHudScale(2.50F) - 1.35F) < 1e-5F,
+                "Bug 1: ClampHudScale must safely default invalid values to 1.0 and clamp to [0.75, 1.35]");
+
+        auto rectsOverlap = [](const StarboardCtr::TitleOverlayRect& a,
+                               const StarboardCtr::TitleOverlayRect& b) noexcept {
+            return a.X < b.X + b.W && a.X + a.W > b.X &&
+                   a.Y < b.Y + b.H && a.Y + a.H > b.Y;
+        };
+
+        // Exact Normal (1.0F) parity and proportional scaling across all presets at 720p & 1080p.
+        const std::array<float, 6U> kScales = {0.75F, 0.85F, 1.00F, 1.15F, 1.25F, 1.35F};
+        for (const auto& dims : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            const float cw = dims.first;
+            const float ch = dims.second;
+            const float pxPerUpper = ch / 240.0F;
+            const auto norm0 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(0U, cw, ch, false, 1.0F);
+            const auto normDef = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(0U, cw, ch, false);
+            Require(std::fabs(norm0.CenterX - normDef.CenterX) < 1e-4F &&
+                        std::fabs(norm0.CenterY - normDef.CenterY) < 1e-4F &&
+                        std::fabs(norm0.Diameter - normDef.Diameter) < 1e-4F,
+                    "Bug 1: Normal (1.0F) Star Coin geometry must match default bit-for-bit");
+
+            float prevDiam = 0.0F;
+            for (const float hs : kScales) {
+                const auto s0 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(0U, cw, ch, false, hs);
+                const auto s1 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(1U, cw, ch, false, hs);
+                const auto s2 = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(2U, cw, ch, false, hs);
+                Require(s0.Diameter > prevDiam &&
+                            std::fabs(s0.Diameter - norm0.Diameter * hs) < 0.05F,
+                        "Bug 1: Star Coin diameter must scale proportionally with HUD size");
+                prevDiam = s0.Diameter;
+
+                // Left edge stays flush at X=10.0u; slots stay non-overlapping horizontally.
+                const float leftUpper = (s0.CenterX - s0.Diameter * 0.5F) / pxPerUpper;
+                Require(std::fabs(leftUpper - 10.0F) < 0.05F &&
+                            (s1.CenterX - s0.CenterX) > s0.Diameter &&
+                            (s2.CenterX - s1.CenterX) > s1.Diameter,
+                        "Bug 1: Scaled Star Coins must stay flush at X=10u with clean horizontal spacing");
+
+                // Vertical bounds must strictly clear PICA-scaled Lives Mario icon
+                // (P_MarioA_00_00 height 30u @ 0.74 -> bottom = 6.5 + 22.2*hs)
+                // and PICA-scaled Coins (UpperHudRegion 0 -> top = 9.0 + 52.0*hs)!
+                const float scTopUpper = (s0.CenterY - s0.Diameter * 0.5F) / pxPerUpper;
+                const float scBotUpper = (s0.CenterY + s0.Diameter * 0.5F) / pxPerUpper;
+                const float livesIconBotUpper = 6.5F + 22.2F * hs;
+                const float coinsTopUpper = 9.0F + 52.0F * hs;
+                Require(scTopUpper > livesIconBotUpper + 2.0F && scBotUpper < coinsTopUpper - 3.0F,
+                        "Bug 1: Scaled Star Coins must never overlap Lives above or Coins below");
+
+                // Reserve, 2P Bubble, and P-Meter scale cleanly without overlapping each other or FPS pills!
+                const auto res1p = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, false, 0U, hs);
+                const auto pm1p = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, false, 0U, hs);
+                Require(std::fabs((res1p.Y + res1p.H) / pxPerUpper - 226.5F) < 0.05F &&
+                            !rectsOverlap(res1p, pm1p) && pm1p.X > res1p.X + res1p.W,
+                        "Bug 1: 1P Reserve bottom edge stays pinned clear of FPS pills and clears P-Meter");
+                for (uint8_t p = 0U; p < 2U; ++p) {
+                    const auto res2p = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, p, hs);
+                    const auto bub2p = Nsmb2NsmbudOverlay::ComputeBubbleBadgeRect(cw, ch, p, hs);
+                    const auto pm2p = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, p, hs);
+                    Require(!rectsOverlap(res2p, bub2p) && !rectsOverlap(res2p, pm2p) &&
+                                !rectsOverlap(bub2p, pm2p) && bub2p.Y + bub2p.H < res2p.Y,
+                            "Bug 1: 2P Reserve, Bubble, and P-Meter must scale with zero overlap");
+                }
+
+                // World Map strip layout tracks PICA bottom-flush scale cleanly.
+                const auto wm = Nsmb2NsmbudOverlay::ComputeWorldMapCardLayout(cw, ch, hs);
+                Require(std::fabs((wm.MapScreenRect.Y + wm.MapScreenRect.H) - ch) < 0.5F &&
+                            std::fabs(wm.MapScreenRect.W - (302.5F * 0.42F * hs * pxPerUpper)) < 0.5F,
+                        "Bug 1: World Map strip layout must match PICA-scaled bottom-flush dimensions");
+            }
+        }
+
+        // Verify live DrawCourseHud renders larger Star Coin circles when input.HudScale changes
+        // (including live preview while SettingsMenuOpen == true!).
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseStarCoinsLiveMask = 0x07U;
+        snap.CourseStarCoinsMask = 0x07U;
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 200.0;
+        in.LowerHudPresent = true;
+        in.SettingsMenuOpen = true;
+        in.Blocked = true;
+
+        auto firstStarCoinRadius = [&](float hs) {
+            in.HudScale = hs;
+            (void)ov.HandleInput(in, snap);
+            RecordingCanvas c(1280.0F, 720.0F);
+            ov.Draw(c, 200.1);
+            Require(!c.FillCircleList.empty(), "Bug 1: DrawCourseHud must draw Star Coin circles");
+            return c.FillCircleList[0].Radius;
+        };
+        const float rCompact = firstStarCoinRadius(0.85F);
+        const float rNormal = firstStarCoinRadius(1.00F);
+        const float rExtra = firstStarCoinRadius(1.25F);
+        Require(rCompact < rNormal && rNormal < rExtra &&
+                    std::fabs(rCompact / rNormal - 0.85F) < 0.02F &&
+                    std::fabs(rExtra / rNormal - 1.25F) < 0.02F,
+                "Bug 1: Rendered Star Coin radii must track live input.HudScale (including behind Settings)");
+    }
+
+    // =========================================================================
+    // BUG 2: Bottom screen flashing momentarily when returning to World Map
+    //        after finishing a level (Course -> CourseSelect transition)
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 210.0;
+        in.LowerHudPresent = true;
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && res.SuppressAutoModal,
+                "Bug 2: Active Course starts with SuppressAutoModal=true");
+
+        // Course end top wipe -> CutsceneClean.
+        snap.TopWipeActive = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 2: Course end wipe suppresses AutoModal");
+
+        // ExceedCoinNum (Scene 15) milestone transition -> CutsceneClean (never None!).
+        snap.TopWipeActive = false;
+        snap.Scene = Nsmb2SceneId::ExceedCoinNum;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 2: ExceedCoinNum (Scene 15) must suppress AutoModal");
+
+        // Transient scene swap (raw SceneId == 0) coming from Course/ExceedCoinNum -> CutsceneClean!
+        snap.PrevScene = Nsmb2SceneId::Course;
+        snap.Scene = static_cast<Nsmb2SceneId>(0U);
+        in.LowerHudPresent = false;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 2: Transient scene swap (ID 0) from Course must stay CutsceneClean + SuppressAutoModal");
+
+        // Arrive on CourseSelect with wipe still active -> CutsceneClean.
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        snap.BottomWipeActive = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 2: CourseSelect entry wipe must keep SuppressAutoModal=true");
+
+        // Wipe ends during post-course Total Coin tally (P_TotalCoin_00 animating, so
+        // LowerHudPresent==false and even if a stray AutoModal set LowerScreenShown==true!):
+        snap.BottomWipeActive = false;
+        in.LowerScreenShown = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && res.SuppressAutoModal,
+                "Bug 2: CourseSelect arrival must enter WorldMapHud with SuppressAutoModal=true even if LowerScreenShown lingers");
+
+        // World Map with Blocked=true && SettingsMenuOpen=false (just closed Settings) -> keeps SuppressAutoModal!
+        in.LowerScreenShown = false;
+        in.Blocked = true;
+        in.SettingsMenuOpen = false;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && res.SuppressAutoModal,
+                "Bug 2: Transient Blocked after Settings close on World Map must not drop SuppressAutoModal");
+
+        // World Map with HideHud == true -> Mode None STILL suppresses AutoModal & LowerHud!
+        in.Blocked = false;
+        in.HideHud = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None &&
+                    res.SuppressAutoModal && res.SuppressLowerHud,
+                "Bug 2: CourseSelect with HideHud=true must still arm SuppressAutoModal + SuppressLowerHud");
+
+        // Genuine Save/Pause CommonWindowA modals on World Map STILL work even with HideHud == true!
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowLayoutType = 3U; // Msg2Btn "Save your progress?"
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && res.SuppressAutoModal && ov.Visible(),
+                "Bug 2: World Map Save prompt must still show cleanly when HideHud=true");
+
+        snap.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        snap.CommonWindowLayoutType = 1U;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapPause && res.SuppressAutoModal && ov.Visible(),
+                "Bug 2: World Map Pause menu must still open cleanly when HideHud=true");
+
+        // GameOver (Scene 19): banner/fade suppresses AutoModal, Continue/Quit dialog shows CoursePauseHideHud.
+        in.HideHud = false;
+        snap.Scene = Nsmb2SceneId::GameOver;
+        snap.CoursePauseTopState = Nsmb2PanelLifecycle::Hidden;
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 2: GameOver without CommonWindowA must suppress stray lower screen");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CoursePauseHideHud && res.SuppressAutoModal,
+                "Bug 2: GameOver Continue/Quit dialog must show via CoursePauseHideHud");
+    }
+
+    // =========================================================================
+    // BUG 3: HUD off breaks D-Pad Up stored item release
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.ReserveItemValid = true;
+        snap.ReserveItemP1 = 2U; // Super Mushroom
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 220.0;
+        in.HideHud = true;
+        in.LowerHudPresent = true;
+        in.Held = B::Up;
+        in.DpadHeld = B::Up;
+
+        // 1P Main Course with HideHud=true -> D-Pad Up MUST swallow B::Up & emit 1P Reserve touch!
+        auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !ov.Visible() &&
+                    res.SuppressAutoModal &&
+                    (res.SwallowButtons & B::Up) != 0U &&
+                    res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY,
+                "Bug 3: 1P Course with HideHud=true must still release Reserve Item on D-Pad Up");
+
+        // 2P Co-op Course with HideHud=true -> emits 2P Reserve touch!
+        snap.CourseIs2P = true;
+        res = ov.HandleInput(in, snap);
+        Require((res.SwallowButtons & B::Up) != 0U && res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
+                "Bug 3: 2P Course with HideHud=true must still release Reserve Item on D-Pad Up");
+
+        // Coin Rush Course with HideHud=true -> emits Coin Rush Reserve touch!
+        snap.CourseIs2P = false;
+        snap.CourseIsCoinRush = true;
+        res = ov.HandleInput(in, snap);
+        Require((res.SwallowButtons & B::Up) != 0U && res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserveCoinRushTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserveCoinRushTouchY,
+                "Bug 3: Coin Rush Course with HideHud=true must still release Reserve Item on D-Pad Up");
+
+        // Releasing D-Pad Up immediately stops GuestTouch (zero timers!).
+        in.Held = 0U;
+        in.DpadHeld = 0U;
+        res = ov.HandleInput(in, snap);
+        Require(!res.GuestTouch, "Bug 3: Releasing D-Pad Up with HideHud=true stops GuestTouch immediately");
+
+        // Must stay suppressed in Toad's House, Pause, TopWipeActive, and Settings/Blocked!
+        in.Held = B::Up;
+        in.DpadHeld = B::Up;
+        snap.CourseIsCoinRush = false;
+        snap.IsToadHouse = true;
+        res = ov.HandleInput(in, snap);
+        Require(!res.GuestTouch && (res.SwallowButtons & B::Up) != 0U,
+                "Bug 3: Toad House with HideHud=true must swallow D-Pad Up without emitting Reserve touch");
+        snap.IsToadHouse = false;
+
+        snap.TopWipeActive = true;
+        res = ov.HandleInput(in, snap);
+        Require(!res.GuestTouch, "Bug 3: TopWipeActive with HideHud=true must not emit Reserve touch");
+        snap.TopWipeActive = false;
+
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        res = ov.HandleInput(in, snap);
+        Require(!res.GuestTouch, "Bug 3: Course Pause with HideHud=true must not emit Reserve touch");
+        snap.CommonWindowState = Nsmb2PanelLifecycle::Hidden;
+
+        in.SettingsMenuOpen = true;
+        in.Blocked = true;
+        res = ov.HandleInput(in, snap);
+        Require(!res.GuestTouch && res.SwallowButtons == 0U,
+                "Bug 3: SettingsMenuOpen with HideHud=true must not swallow D-Pad Up or emit touch");
+    }
+
+    // =========================================================================
+    // BUG 4: Coin Rush level overlays bottom screen on top of screen
+    // =========================================================================
+    {
+        // 4a. Guest snapshot reader: ScCourse+0x5C != 0 AND GameInfo+0x10 != 0 fallback!
+        const auto& a = kNsmb2UiAddrsEurV0;
+        MockMemory mem;
+        mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                    static_cast<uint16_t>(Nsmb2SceneId::Course));
+        constexpr uint32_t kGameInfo = 0x08950000U;
+        mem.Write32(a.GameInfoInstance, kGameInfo);
+        mem.Write8(kGameInfo + 0x10U, 1U); // Coin Rush mode before ScCourse::sInstance is ready!
+        const auto preScSnap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(preScSnap.Valid && preScSnap.CourseIsCoinRush,
+                "Bug 4: ReadNsmb2UiGuestSnapshot must fall back to GameInfo+0x10 before ScCourse constructs");
+
+        constexpr uint32_t kScCourse = 0x08960000U;
+        mem.Write32(a.ScCourseInstance, kScCourse);
+        mem.Write8(kScCourse + Nsmb2UiOffsets::kScCourseGameModeOff, 2U); // nonzero mode variant
+        const auto mode2Snap = ReadNsmb2UiGuestSnapshot(mem, a);
+        Require(mode2Snap.Valid && mode2Snap.CourseIsCoinRush,
+                "Bug 4: ReadNsmb2UiGuestSnapshot must treat any nonzero ScCourse+0x5C as Coin Rush");
+
+        // 4b. Coin Rush Course never drops SuppressAutoModal across normal, LowerScreenShown
+        //     deadlock recovery, HideHud=true, Blocked after Settings close, or scene-0 swap!
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        Nsmb2UiGuestSnapshot crSnap{};
+        crSnap.Valid = true;
+        crSnap.Scene = Nsmb2SceneId::PackSelect;
+        StarboardCtr::TitleOverlayInput crIn{};
+        crIn.Seconds = 230.0;
+        crIn.LowerHudPresent = false;
+        (void)ov.HandleInput(crIn, crSnap);
+
+        // Transient scene ID 0 leaving PackSelect -> CutsceneClean + SuppressAutoModal.
+        crSnap.Scene = static_cast<Nsmb2SceneId>(0U);
+        auto res = ov.HandleInput(crIn, crSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CutsceneClean && res.SuppressAutoModal,
+                "Bug 4: Transient scene 0 after PackSelect must hold CutsceneClean + SuppressAutoModal");
+
+        // Enter Coin Rush Course with a lingering stray LowerScreenShown==true:
+        // MUST immediately enter CourseHud + SuppressAutoModal=true + Course 1/2/3 lift!
+        crSnap.Scene = Nsmb2SceneId::Course;
+        crSnap.CourseStarCoinsValid = true;
+        crSnap.CourseIsCoinRush = true;
+        crIn.LowerScreenShown = true;
+        res = ov.HandleInput(crIn, crSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && res.SuppressAutoModal &&
+                    res.LowerMenuLifts[0].Valid() && res.LowerMenuLifts[0].CountsForHudPresence &&
+                    res.LowerMenuLifts[1].Valid(),
+                "Bug 4: Coin Rush Course with lingering LowerScreenShown must stay CourseHud + SuppressAutoModal + lifts");
+
+        // Verify ComputeCoinRushCourseHudLift matches the complete live "Course 1/2/3"
+        // draw cluster ("Course " 147.2x30.4, sibling icon 22.4x23.2, and trailing
+        // digit glyph 20.0x30.4) while still rejecting tiny junk quads (<14px) and
+        // out-of-band lower UI draws.
+        const auto crLiftMatches = [](const StarboardCtr::TitleOverlayLowerLiftSpec& lift,
+                                      float left, float top, float right, float bottom) {
+            const float w = right - left;
+            const float h = bottom - top;
+            return lift.Active &&
+                   left >= lift.SrcLeft && top >= lift.SrcTop &&
+                   right <= lift.SrcRight && bottom <= lift.SrcBottom &&
+                   w >= lift.MinDrawWidth && w <= lift.MaxDrawWidth &&
+                   h >= lift.MinDrawHeight && h <= lift.MaxDrawHeight;
+        };
+        const auto& crCourseLift = res.LowerMenuLifts[0];
+        Require(crLiftMatches(crCourseLift, 13.0F, 6.8F, 160.2F, 37.2F) &&
+                    crLiftMatches(crCourseLift, 122.6F, 10.8F, 145.0F, 34.0F) &&
+                    crLiftMatches(crCourseLift, 160.2F, 6.8F, 180.2F, 37.2F) &&
+                    !crLiftMatches(crCourseLift, 20.0F, 10.0F, 30.0F, 26.0F) &&
+                    !crLiftMatches(crCourseLift, 20.0F, 10.0F, 40.0F, 20.0F) &&
+                    !crLiftMatches(crCourseLift, 0.0F, 0.0F, 320.0F, 240.0F),
+                "Bug 4: ComputeCoinRushCourseHudLift must lift 'Course ' (147.2x30.4), icon (22.4x23.2), and digit '1' (20.0x30.4) while rejecting tiny junk quads and backdrop");
+
+        // Blocked=true && SettingsMenuOpen=false (frame Settings closes): MUST keep SuppressAutoModal & lifts!
+        crIn.LowerScreenShown = false;
+        crIn.Blocked = true;
+        crIn.SettingsMenuOpen = false;
+        res = ov.HandleInput(crIn, crSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && res.SuppressAutoModal &&
+                    res.LowerMenuLifts[0].Valid(),
+                "Bug 4: Closing Settings in Coin Rush Course must never drop SuppressAutoModal or lifts");
+
+        // HideHud=true in Coin Rush Course: Mode=None STILL arms SuppressAutoModal=true!
+        crIn.Blocked = false;
+        crIn.HideHud = true;
+        res = ov.HandleInput(crIn, crSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && res.SuppressAutoModal,
+                "Bug 4: Coin Rush Course with HideHud=true must arm SuppressAutoModal so bottom screen never overlays");
+
+        // CoinRushResult without CommonWindowA still leaves SuppressAutoModal=false for SaveConfirmWindow_00!
+        crIn.HideHud = false;
+        crSnap.Scene = Nsmb2SceneId::CoinRushResult;
+        res = ov.HandleInput(crIn, crSnap);
+        Require(ov.Mode() == Nsmb2OverlayMode::None && !res.SuppressAutoModal,
+                "Bug 4: CoinRushResult without CommonWindowA must keep AutoModal enabled for SaveConfirmWindow_00");
+    }
+
+    // =========================================================================
+    // FEATURE 5: Per-element HUD visibility toggles (all 7 toggles + runtime wiring)
+    // =========================================================================
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetLanguageOverrideForTest("en");
+
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::Course;
+        snap.CourseStarCoinsValid = true;
+        snap.CourseStarCoinsLiveMask = 0x07U;
+        snap.CourseStarCoinsMask = 0x07U;
+        snap.ReserveItemValid = true;
+        snap.ReserveItemP1 = 2U;
+        snap.ReserveItemP2 = 0U;
+        snap.PMeterValid = true;
+        snap.PMeters[0] = ComputeNsmb2PMeterState(4U, 126U, 0U);
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 240.0;
+        in.LowerHudPresent = true;
+
+        // 5a. ShowLives=false & ShowScore=false in Main 1P/2P emit safe offscreen lifts
+        //     within kMaxLowerMenuLifts=2 while preserving CountsForHudPresence=true on Score!
+        Nsmb2HudVisibility vis{};
+        vis.ShowLives = false;
+        vis.ShowScore = false;
+        ov.SetHudVisibility(vis);
+        ov.SetHideTimerForDisplay(true); // Score hidden takes precedence over TopRight lift!
+        auto res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                    res.LowerMenuLifts[0].Valid() && res.LowerMenuLifts[0].TargetY <= -70.0F &&
+                    res.LowerMenuLifts[0].CountsForHudPresence && !res.LowerMenuLifts[0].ApplyHudScale &&
+                    res.LowerMenuLifts[1].Valid() && res.LowerMenuLifts[1].TargetY <= -70.0F &&
+                    !res.LowerMenuLifts[1].CountsForHudPresence && !res.LowerMenuLifts[1].ApplyHudScale,
+                "Feature 5: Hiding both Score and Lives in Main Course emits both offscreen lifts within 2 slots while preserving HudPresence");
+
+        // 5b. Coin Rush with ShowLives=false keeps CountsForHudPresence=true on offscreen Course 1/2/3 lift,
+        //     and ShowScore=false omits target record Lift[1].
+        snap.CourseIsCoinRush = true;
+        res = ov.HandleInput(in, snap);
+        Require(res.LowerMenuLifts[0].Valid() && res.LowerMenuLifts[0].TargetY <= -70.0F &&
+                    res.LowerMenuLifts[0].CountsForHudPresence && !res.LowerMenuLifts[1].Valid(),
+                "Feature 5: Coin Rush with Lives=Off and Score=Off keeps offscreen presence anchor and omits rival record");
+        snap.CourseIsCoinRush = false;
+
+        // 5c. Overlay-drawn elements: Star Coins, Reserve Item (still allows D-Pad Up!), P-Meter.
+        ov.SetHideTimerForDisplay(false);
+        vis = {};
+        ov.SetHudVisibility(vis);
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cAll(1280.0F, 720.0F);
+        ov.Draw(cAll, 240.1);
+        Require(cAll.Circles > 0 && cAll.Triangles > 0, "Feature 5: Default HUD draws Star Coins, Reserve, and P-Meter");
+
+        vis = {};
+        vis.ShowPMeter = false;
+        ov.SetHudVisibility(vis);
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cNoPm(1280.0F, 720.0F);
+        ov.Draw(cNoPm, 240.2);
+        Require(cNoPm.Triangles == 0 && cNoPm.Circles < cAll.Circles,
+                "Feature 5: ShowPMeter=false hides P-Meter cleanly while keeping Star Coins and Reserve");
+
+        vis = {};
+        vis.ShowStarCoins = false;
+        ov.SetHudVisibility(vis);
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cNoSc(1280.0F, 720.0F);
+        ov.Draw(cNoSc, 240.3);
+        Require(cNoSc.Circles < cAll.Circles && cNoSc.Triangles > 0,
+                "Feature 5: ShowStarCoins=false hides Star Coins while keeping Reserve and P-Meter");
+
+        vis = {};
+        vis.ShowReserveItem = false;
+        snap.CourseIs2P = true;
+        ov.SetHudVisibility(vis);
+        in.Held = B::Up;
+        in.DpadHeld = B::Up;
+        res = ov.HandleInput(in, snap);
+        Require((res.SwallowButtons & B::Up) != 0U && res.GuestTouch &&
+                    res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve2PTouchX &&
+                    res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve2PTouchY,
+                "Feature 5: ShowReserveItem=false still releases stored item via D-Pad Up");
+        RecordingCanvas cNoRes(1280.0F, 720.0F);
+        ov.Draw(cNoRes, 240.4);
+        bool sawBubblePill = false;
+        for (const auto& t : cNoRes.Texts) {
+            if (t == "L+R") sawBubblePill = true;
+        }
+        Require(!sawBubblePill, "Feature 5: ShowReserveItem=false hides 2P Reserve medallions and L+R bubble indicator");
+
+        vis.ShowStarCoins = false;
+        vis.ShowReserveItem = false;
+        vis.ShowPMeter = false;
+        ov.SetHudVisibility(vis);
+        in.Held = 0U;
+        in.DpadHeld = 0U;
+        (void)ov.HandleInput(in, snap);
+        RecordingCanvas cNoneDrawn(1280.0F, 720.0F);
+        ov.Draw(cNoneDrawn, 240.5);
+        Require(cNoneDrawn.Circles == 0 && cNoneDrawn.FillRects == 0 &&
+                    cNoneDrawn.Triangles == 0 && cNoneDrawn.Texts.empty(),
+                "Feature 5: Disabling Star Coins + Reserve + P-Meter draws zero CourseHud primitives");
+
+        // 5d. World Map strip toggle: ShowWorldMap=false suppresses lower strip + (-) badge,
+        //     ignores strip touch, AND still allows Minus (-) to open WorldMapFullView!
+        snap.CourseIs2P = false;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        vis = {};
+        vis.ShowWorldMap = false;
+        ov.SetHudVisibility(vis);
+        in.LowerHudPresent = false;
+        in.LowerHudMatchedMask = static_cast<uint8_t>(1U << 3U);
+        in.LowerHudComposedActive = true;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud &&
+                    res.SuppressAutoModal && res.SuppressLowerHud,
+                "Feature 5: ShowWorldMap=false suppresses lower World Map strip while keeping SuppressAutoModal=true");
+        RecordingCanvas cWmHidden(1280.0F, 720.0F);
+        ov.Draw(cWmHidden, 240.6);
+        Require(cWmHidden.Glyphs == 0 && cWmHidden.Circles == 0,
+                "Feature 5: ShowWorldMap=false hides (-) World Map strip badge");
+
+        in.Pressed = B::Minus;
+        res = ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView &&
+                    (res.SwallowButtons & B::Minus) != 0U && res.SuppressAutoModal,
+                "Feature 5: Minus (-) still opens Full World Map when World map strip is hidden");
+
+        // 5e. End-to-end runtime Settings wiring via RegisterTitleHooks().
+        RegisterTitleHooks();
+        const auto& h = StarboardCtr::GetTitleHooks();
+        Require(h.Settings.OnSettingChanged != nullptr, "Feature 5: OnSettingChanged must be registered");
+        Nsmb2UiGuestSnapshot rtSnap{};
+        rtSnap.Valid = true;
+        rtSnap.Scene = Nsmb2SceneId::Course;
+        rtSnap.CourseStarCoinsValid = true;
+        PublishNsmb2UiGuestSnapshot(rtSnap);
+
+        h.Settings.OnSettingChanged("hud_show_lives", 0);
+        h.Settings.OnSettingChanged("hud_show_score", 0);
+        h.Settings.OnSettingChanged("hud_show_timer", 0);
+        StarboardCtr::TitleOverlayInput rtIn{};
+        rtIn.Seconds = 250.0;
+        rtIn.LowerHudPresent = true;
+        const auto rtRes = h.NativeOverlay.HandleInput(rtIn);
+        Require(rtRes.SuppressAutoModal &&
+                    rtRes.LowerMenuLifts[0].Valid() && rtRes.LowerMenuLifts[0].TargetY <= -70.0F &&
+                    rtRes.LowerMenuLifts[1].Valid() && rtRes.LowerMenuLifts[1].TargetY <= -70.0F,
+                "Feature 5: Runtime hud_show_* callbacks must immediately drive live overlay lifts");
+
+        // Restore all runtime HUD toggles back to default On (1) cleanly!
+        for (const std::string_view k : {
+                 "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
+                 "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map"}) {
+            h.Settings.OnSettingChanged(k, 1);
+        }
+        const auto rtRestored = h.NativeOverlay.HandleInput(rtIn);
+        Require(!rtRestored.LowerMenuLifts[0].Valid() && !rtRestored.LowerMenuLifts[1].Valid(),
+                "Feature 5: Restoring all hud_show_* settings to On clears all offscreen hide lifts");
+        h.NativeOverlay.Shutdown();
+        h.Cheats.NoteStateRestored();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4700,6 +5267,7 @@ int main() {
     TestCoinRushUiModesLiftsTouchAndCourseHud();
     TestIssue2CourseHudSuppressAutoModalAndHideTimerScoreLift();
     TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters();
+    TestV013BugFixesAndPerElementHudToggles();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

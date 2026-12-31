@@ -1331,7 +1331,7 @@ template <typename Memory>
 
             uint8_t courseGameMode = 0U;
             if (memory.Read8(scCoursePtr + Nsmb2UiOffsets::kScCourseGameModeOff, &courseGameMode)) {
-                snap.CourseIsCoinRush = (courseGameMode == 1U);
+                snap.CourseIsCoinRush = (courseGameMode != 0U);
             }
 
             if (allLiveRead) {
@@ -1342,6 +1342,16 @@ template <typename Memory>
                 snap.CourseStarCoinsSavedMask = snap.CourseIsCoinRush ? 0U : savedMask;
                 snap.CourseStarCoinsMask =
                     static_cast<uint8_t>(liveMask | snap.CourseStarCoinsSavedMask);
+            }
+        } else if (addrs.GameInfoInstance != 0U) {
+            // Fallback before ScCourse::create finishes constructing: read GameInfo+0x10
+            // (0=Main, nonzero=Coin Rush) so Frame 0 Coin Rush never misclassifies as Main.
+            uint32_t gameInfoPtr = 0U;
+            uint8_t gameInfoMode = 0U;
+            if (memory.Read32(addrs.GameInfoInstance, &gameInfoPtr) &&
+                ui_detail::IsValidGuestPtr(gameInfoPtr) &&
+                memory.Read8(gameInfoPtr + 0x10U, &gameInfoMode)) {
+                snap.CourseIsCoinRush = (gameInfoMode != 0U);
             }
         }
     }
