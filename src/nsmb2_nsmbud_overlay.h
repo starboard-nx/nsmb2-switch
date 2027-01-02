@@ -46,7 +46,7 @@ enum class Nsmb2OverlayMode : uint8_t {
     CoursePauseHideHud = 2U, // Pause card (Course Pause & World Map confirm) -> clean rounded card + hide HUD
     WorldMapHud = 3U,        // Native CourseSelect_00 overview strip + (-) badge
     WorldMapFullView = 4U,   // Full real 3DS CourseSelect_00 world graph on Minus (-)
-    CourseHud = 5U,          // Star Coin slots + smooth Reserve Item medallion + [-] drop + 2P Bubble
+    CourseHud = 5U,          // Star Coin slots + smooth Reserve Item medallion + Reserve drop badge
     WorldMapPause = 6U,      // Unified 4-option World Map Pause card (with Switch to Co-op / Solo)
     TitleFade = 7U,          // Smooth Title bottom-menu / StartUp SD-card fade scrim
     CoinRushMenu = 8U,       // Clean 16:9 Coin Rush menus via transparent PICA LowerMenuLifts
@@ -77,6 +77,10 @@ struct Nsmb2TopLeftHudCompactOffsets {
     //   - CoinsOffsetY shifts UpperHudRegions[0] (Coins, TargetY=61.0) upward
     //     into Row 2 (when either Lives or Star Coins is hidden) or Row 1
     //     (when both Lives and Star Coins are hidden).
+    //   - When Coins is hidden, CoinsOffsetY instead parks UpperHudRegions[0]
+    //     and [14] off screen (TargetY 61.0 - 141.0 = -80.0, the same off-screen
+    //     row as the hidden Lives / Score lifts). Coins is the LAST row of the
+    //     top-left stack, so Lives and Star Coins keep their rows unchanged.
     float StarCoinsOffsetY = 0.0F;
     float CoinsOffsetY = 0.0F;
 };
@@ -91,6 +95,14 @@ struct Nsmb2Point {
     float Y = 0.0F;
 };
 
+enum class Nsmb2ReserveBadgeKind : uint8_t {
+    DpadUp  = 0U,
+    StickUp = 1U,
+    Minus   = 2U,
+    R3      = 3U,
+    X       = 4U,
+};
+
 struct Nsmb2HudVisibility {
     bool ShowLives = true;
     bool ShowStarCoins = true;
@@ -99,6 +111,7 @@ struct Nsmb2HudVisibility {
     bool ShowReserveItem = true;
     bool ShowPMeter = true;
     bool ShowWorldMap = true;
+    bool ShowCoins = true;
 };
 
 struct Nsmb2LocalizedUiStrings {
@@ -201,6 +214,17 @@ class Nsmb2NsmbudOverlay {
         return snap.ActiveSaveSlot < 3U && snap.SaveSlots[snap.ActiveSaveSlot].World == 8U;
     }
 
+    // A live B_OnOff center is used only when the snapshot marked it valid AND it
+    // is where CourseSelect_00 puts that world (Nsmb2UiOffsets::IsPlausibleCourseSelectNode);
+    // otherwise the ring and the A-button touch would follow a stale pane matrix.
+    [[nodiscard]] static constexpr bool HasLiveWorldNode(
+        uint8_t worldId, const Nsmb2UiGuestSnapshot& snap) noexcept {
+        return snap.Valid && worldId < 9U &&
+               (snap.CourseSelectNodePosValidMask & static_cast<uint16_t>(1U << worldId)) != 0U &&
+               Nsmb2UiOffsets::IsPlausibleCourseSelectNode(
+                   worldId, snap.CourseSelectNodeX[worldId], snap.CourseSelectNodeY[worldId]);
+    }
+
     // Authoritative 320x240 touch target center for a World Select button (0..8):
     // uses live B_OnOff_0X mGlbMtx center when available, falling back to exact
     // Star-Unlocked / Star-Locked .bclyt/.bclan coordinates.
@@ -209,8 +233,7 @@ class Nsmb2NsmbudOverlay {
         if (worldId >= kWorldNodes.size()) {
             return {};
         }
-        if (snap.Valid &&
-            (snap.CourseSelectNodePosValidMask & static_cast<uint16_t>(1U << worldId)) != 0U) {
+        if (HasLiveWorldNode(worldId, snap)) {
             return {snap.CourseSelectNodeX[worldId], snap.CourseSelectNodeY[worldId]};
         }
         const auto& table = IsWorldStarLayoutActive(snap) ? kWorldNodesStarUnlocked : kWorldNodes;
@@ -223,8 +246,7 @@ class Nsmb2NsmbudOverlay {
         if (worldId >= kWorldNodes.size()) {
             return {};
         }
-        if (snap.Valid &&
-            (snap.CourseSelectNodePosValidMask & static_cast<uint16_t>(1U << worldId)) != 0U) {
+        if (HasLiveWorldNode(worldId, snap)) {
             return {
                 snap.CourseSelectNodeX[worldId] + kWorldIconVisualOffsetX,
                 snap.CourseSelectNodeY[worldId] + kWorldIconVisualOffsetY,
@@ -266,8 +288,6 @@ class Nsmb2NsmbudOverlay {
     static constexpr float kReserve2PCornerMarginX = 22.0F;
     static constexpr float kReserve2PTargetY = 212.5F;
     static constexpr float kReserve2PDiameterUpper = 27.0F;
-    static constexpr float kBubble2PTargetY = 180.5F;
-    static constexpr float kBubble2PDiameterUpper = 19.0F;
     static constexpr float kPMeterInnerGapX = 40.0F;
     static constexpr float kPMeterOuterX = 102.0F;
     static constexpr float kPMeterHeightUpper = 11.5F;
@@ -346,8 +366,18 @@ class Nsmb2NsmbudOverlay {
     //   - Lives=OFF, StarCoins=ON  -> StarCoins -25.2u, Coins -25.2u  (StarCoins top=6.5, Coins Y=35.8)
     //   - Lives=ON,  StarCoins=OFF -> StarCoins +0.0u,  Coins -25.2u  (-28.0u Coin Rush)
     //   - Lives=OFF, StarCoins=OFF -> StarCoins +0.0u,  Coins -54.5u  (Coins Row 1 Y=6.5 at 1.0x)
+    //   - Coins=OFF (any Lives / Star Coins state) -> StarCoins as above,
+    //     Coins kHiddenCoinsOffsetY (-141.0u -> TargetY -80.0, fully off screen).
+    static constexpr float kCoinsRowTargetY = 61.0F;
+    static constexpr float kHiddenCoinsTargetY = -80.0F;
+    static constexpr float kHiddenCoinsOffsetY = kHiddenCoinsTargetY - kCoinsRowTargetY;
+
     [[nodiscard]] static constexpr Nsmb2TopLeftHudCompactOffsets ComputeTopLeftHudCompactOffsets(
-        bool showLives, bool showStarCoins, bool isCoinRush = false) noexcept {
+        bool showLives, bool showStarCoins, bool isCoinRush = false, bool showCoins = true) noexcept {
+        if (!showCoins) {
+            const float starCoinsOffsetY = (!showLives && showStarCoins) ? -25.2F : 0.0F;
+            return {starCoinsOffsetY, kHiddenCoinsOffsetY};
+        }
         if (showLives && showStarCoins) {
             return {0.0F, 0.0F};
         }
@@ -411,27 +441,6 @@ class Nsmb2NsmbudOverlay {
         const float diam = diamLogical * scale;
         const float cx = (is2P && playerIndex == 1U) ? (canvasWidth - marginX) : marginX;
         const float cy = (bottomEdge - diamLogical * 0.5F) * scale;
-        return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
-    }
-
-    // 2P Co-op Bubble HUD medallion directly above each player's bottom-corner
-    // Reserve Item medallion (scales cleanly with hudScale while keeping a
-    // 9.0u * hs vertical gap above the Reserve medallion).
-    [[nodiscard]] static constexpr StarboardCtr::TitleOverlayRect ComputeBubbleBadgeRect(
-        float canvasWidth, float canvasHeight, uint8_t playerIndex = 0U,
-        float hudScale = 1.0F) noexcept {
-        if (canvasWidth <= 0.0F || canvasHeight <= 0.0F) {
-            return {};
-        }
-        const float hs = ClampHudScale(hudScale);
-        const float scale = canvasHeight / 240.0F;
-        const auto reserve = ComputeReserveBoxRect(canvasWidth, canvasHeight, true, playerIndex, hs);
-        const float diam = kBubble2PDiameterUpper * hs * scale;
-        const float baseGap = (kReserve2PTargetY - kReserve2PDiameterUpper * 0.5F) -
-                              (kBubble2PTargetY + kBubble2PDiameterUpper * 0.5F);
-        const float gap = baseGap * hs * scale;
-        const float cx = reserve.X + reserve.W * 0.5F;
-        const float cy = reserve.Y - gap - diam * 0.5F;
         return {cx - diam * 0.5F, cy - diam * 0.5F, diam, diam};
     }
 
@@ -1413,6 +1422,103 @@ class Nsmb2NsmbudOverlay {
     void Shutdown() noexcept;
 
     void SetCoopActiveForDisplay(bool coopActive) noexcept { mCoopActiveForDisplay = coopActive; }
+    // Player 1 plays on a single sideways Joy-Con (JoyLeft / JoyRight alone,
+    // not docked in handheld). It has no D-pad and no Select, so in active
+    // course gameplay its X slot drops the Reserve Item (never Run) and its A
+    // slot is Spin Jump (never a second Jump); on the World Map X toggles the
+    // Full World Map. Menus, pause and dialogs keep the plain rotated buttons.
+    // A face button only takes the single Joy-Con meaning while the physical
+    // button and the remapped guest button agree (Button Mapping left it on
+    // its own slot); a rebind always wins.
+    void SetP1SidewaysJoyCon(bool sideways) noexcept { mP1Sideways = sideways; }
+    void SetP2SidewaysJoyCon(bool sideways) noexcept { mP2Sideways = sideways; }
+    void SetReserveItemTrigger(Nsmb2ReserveItemTrigger trigger) noexcept { mReserveItemTrigger = trigger; }
+    [[nodiscard]] Nsmb2ReserveItemTrigger ReserveItemTrigger() const noexcept { return mReserveItemTrigger; }
+
+    // Evaluates whether a full controller is currently holding the configured
+    // Reserve Item drop trigger (R3 checks physical Held & !L3 so L3+R3 Settings
+    // never drops an item; Minus checks remapped guest Held; Stick Up requires
+    // upper +-45 degree cone >= 0.50; D-Pad Up checks physical DpadHeld).
+    [[nodiscard]] static bool IsFullControllerReserveTriggerHeld(
+        const StarboardCtr::TitleOverlayInput& input,
+        Nsmb2ReserveItemTrigger trigger) noexcept {
+        namespace B = StarboardCtr::TitleOverlayButton;
+        const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
+        switch (trigger) {
+        case Nsmb2ReserveItemTrigger::DpadUp:
+            return (input.DpadHeld & B::Up) != 0U;
+        case Nsmb2ReserveItemTrigger::StickUp:
+            return IsNsmb2StickUpReserveActive(input.StickX, input.StickY);
+        case Nsmb2ReserveItemTrigger::Minus:
+            return (heldButtons & B::Minus) != 0U;
+        case Nsmb2ReserveItemTrigger::R3:
+            return (input.Held & B::R3) != 0U && (input.Held & B::L3) == 0U;
+        }
+        return false;
+    }
+
+    // Controller-aware button hints. A single sideways Joy-Con has no D-Pad Up,
+    // no Minus, no R3, and only one movement stick: its X (top face button)
+    // always drops the Reserve Item in courses and toggles the full World Map,
+    // while full controllers dynamically reflect the chosen Reserve Item trigger.
+    [[nodiscard]] static constexpr Nsmb2ReserveBadgeKind ResolveReserveBadgeKind(
+        bool p1Sideways,
+        Nsmb2ReserveItemTrigger trigger = Nsmb2ReserveItemTrigger::DpadUp) noexcept {
+        if (p1Sideways) {
+            return Nsmb2ReserveBadgeKind::X;
+        }
+        switch (trigger) {
+        case Nsmb2ReserveItemTrigger::DpadUp:  return Nsmb2ReserveBadgeKind::DpadUp;
+        case Nsmb2ReserveItemTrigger::StickUp: return Nsmb2ReserveBadgeKind::StickUp;
+        case Nsmb2ReserveItemTrigger::Minus:   return Nsmb2ReserveBadgeKind::Minus;
+        case Nsmb2ReserveItemTrigger::R3:      return Nsmb2ReserveBadgeKind::R3;
+        }
+        return Nsmb2ReserveBadgeKind::DpadUp;
+    }
+    [[nodiscard]] static constexpr uint32_t ReserveItemHintButton(
+        bool p1Sideways,
+        Nsmb2ReserveItemTrigger trigger = Nsmb2ReserveItemTrigger::DpadUp) noexcept {
+        if (p1Sideways) {
+            return StarboardCtr::TitleOverlayButton::X;
+        }
+        switch (trigger) {
+        case Nsmb2ReserveItemTrigger::DpadUp:  return StarboardCtr::TitleOverlayButton::Up;
+        case Nsmb2ReserveItemTrigger::StickUp: return StarboardCtr::TitleOverlayButton::Up;
+        case Nsmb2ReserveItemTrigger::Minus:   return StarboardCtr::TitleOverlayButton::Minus;
+        case Nsmb2ReserveItemTrigger::R3:      return StarboardCtr::TitleOverlayButton::R3;
+        }
+        return StarboardCtr::TitleOverlayButton::Up;
+    }
+    [[nodiscard]] static constexpr uint32_t WorldMapToggleHintButton(bool p1Sideways) noexcept {
+        return p1Sideways ? StarboardCtr::TitleOverlayButton::X : StarboardCtr::TitleOverlayButton::Minus;
+    }
+    // Reserve Item badge kind/button for medallion `playerIndex` (each player's
+    // single sideways Joy-Con shows X independently; upright controllers follow
+    // the active full-controller trigger).
+    [[nodiscard]] Nsmb2ReserveBadgeKind ReserveBadgeKind(uint8_t playerIndex) const noexcept {
+        const bool sideways = (playerIndex == 0U) ? mP1Sideways : mP2Sideways;
+        return ResolveReserveBadgeKind(sideways, mReserveItemTrigger);
+    }
+    [[nodiscard]] uint32_t ReserveBadgeButton(uint8_t playerIndex) const noexcept {
+        const bool sideways = (playerIndex == 0U) ? mP1Sideways : mP2Sideways;
+        return ReserveItemHintButton(sideways, mReserveItemTrigger);
+    }
+    [[nodiscard]] uint32_t WorldMapToggleBadgeButton() const noexcept {
+        return WorldMapToggleHintButton(mP1Sideways);
+    }
+    [[nodiscard]] bool P1SidewaysJoyCon() const noexcept { return mP1Sideways; }
+    [[nodiscard]] bool P2SidewaysJoyCon() const noexcept { return mP2Sideways; }
+    // Outputs of the last HandleInput(): the single Joy-Con's A is held as Spin
+    // Jump (the caller mirrors it into R like ZR) / its X is held as Reserve Item.
+    [[nodiscard]] bool SidewaysSpinHeld() const noexcept { return mSidewaysSpinHeld; }
+    [[nodiscard]] bool SidewaysReserveHeld() const noexcept { return mSidewaysReserveHeld; }
+    // True when TitleOverlayButton `button` is held both physically and on the
+    // remapped guest pad (i.e. Button Mapping did not move it elsewhere).
+    [[nodiscard]] static bool SidewaysFaceHeld(
+        const StarboardCtr::TitleOverlayInput& input, uint32_t button) noexcept {
+        const uint32_t guest = input.GuestPadValid ? input.GuestHeld : input.Held;
+        return (input.Held & button) != 0U && (guest & button) != 0U;
+    }
     [[nodiscard]] bool CoopActiveForDisplay() const noexcept { return mCoopActiveForDisplay; }
     void SetAlwaysSaveOnMapForDisplay(bool enabled) noexcept { mAlwaysSaveOnMapForDisplay = enabled; }
     [[nodiscard]] bool AlwaysSaveOnMapForDisplay() const noexcept { return mAlwaysSaveOnMapForDisplay; }
@@ -1480,7 +1586,6 @@ class Nsmb2NsmbudOverlay {
         std::optional<StarboardCtr::TitleOverlayPixels> StarCoinSlot;
         std::optional<StarboardCtr::TitleOverlayPixels> StarCoinGold;
         std::optional<StarboardCtr::TitleOverlayPixels> MoonCoinGold;
-        std::optional<StarboardCtr::TitleOverlayPixels> BubbleIcon;
         std::optional<StarboardCtr::TitleOverlayPixels> ReserveRing;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseCardBg;
         std::optional<StarboardCtr::TitleOverlayPixels> PauseCardBgCompact;
@@ -1655,6 +1760,14 @@ class Nsmb2NsmbudOverlay {
     uint8_t mPauseConfirmSlot = 0xFFU;
     double mPauseConfirmFlashAt = -10.0;
     bool mCoopActiveForDisplay = false;
+    bool mP1Sideways = false;
+    bool mP2Sideways = false;
+    Nsmb2ReserveItemTrigger mReserveItemTrigger = Nsmb2ReserveItemTrigger::DpadUp;
+    uint32_t mPrevSidewaysFaceMask = 0U;
+    bool mSidewaysSpinLatch = false;
+    bool mSidewaysReserveLatch = false;
+    bool mSidewaysSpinHeld = false;
+    bool mSidewaysReserveHeld = false;
     bool mAlwaysSaveOnMapForDisplay = false;
     bool mHideTimerForDisplay = false;
     float mHudScale = 1.0F;
@@ -1678,7 +1791,6 @@ class Nsmb2NsmbudOverlay {
     uint32_t mTexStarCoinSlot = 0U;
     uint32_t mTexStarCoinGold = 0U;
     uint32_t mTexMoonCoinGold = 0U;
-    uint32_t mTexBubbleIcon = 0U;
     uint32_t mTexReserveRing = 0U;
     uint32_t mTexPauseCardBg = 0U;
     uint32_t mTexPauseCardBgCompact = 0U;

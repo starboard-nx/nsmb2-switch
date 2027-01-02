@@ -208,11 +208,21 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
         ++Images;
         ImageList.push_back({tex, r, tint});
     }
-    void ButtonGlyph(uint32_t, float cx, float cy, float size, float) override {
+    void ButtonGlyph(uint32_t button, float cx, float cy, float size, float) override {
         Require(std::isfinite(cx) && std::isfinite(cy) && size > 0.0F, "ButtonGlyph finite");
         NoteTextureBind(0U);
         ++Glyphs;
+        GlyphButtons.push_back(button);
     }
+    [[nodiscard]] bool HasGlyph(uint32_t button) const noexcept {
+        for (const uint32_t b : GlyphButtons) {
+            if (b == button) {
+                return true;
+            }
+        }
+        return false;
+    }
+    std::vector<uint32_t> GlyphButtons;
     void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion& region) override {
         Require(region.Valid(), "ScreenRegion must be valid");
         Regions.push_back(region);
@@ -256,6 +266,152 @@ class RecordingCanvas final : public StarboardCtr::TitleOverlayCanvas {
     bool mHasBoundTex = false;
     uint32_t mLastBoundTex = 0U;
 };
+
+void TestV014CoinsToggleControllerHintsAndPartialSaveRing() {
+    using namespace StarboardTitle;
+    std::printf("[TEST] NSMB2 v0.1.4 Coins HUD toggle, controller-aware hints, partial-save World Select ring\n");
+    namespace TB = StarboardCtr::TitleOverlayButton;
+
+    // 1. Coins toggle: Coins is the last row of the top-left stack, so hiding it parks
+    //    UpperHudRegions[0]/[14] off screen and leaves Lives / Star Coins where they were.
+    Require(Nsmb2NsmbudOverlay::kCoinsRowTargetY + Nsmb2NsmbudOverlay::kHiddenCoinsOffsetY == -80.0F,
+            "Hidden Coins must land on the shared off-screen row (TargetY -80)");
+    for (const float hs : {0.75F, 0.85F, 1.0F, 1.15F, 1.25F, 1.35F}) {
+        // Worst case for the corner scaling: distance from a <= 10u safe margin scaled by hs,
+        // plus the region's 25u max draw height at Scale 0.64 * hs.
+        const float y = 10.0F + (Nsmb2NsmbudOverlay::kHiddenCoinsTargetY - 10.0F) * hs;
+        Require(y + 25.0F * 0.64F * hs < 0.0F && y > -1000.0F,
+                "Hidden Coins must stay fully above the screen (and inside the PICA scissor range) at every HUD size");
+    }
+    for (const bool rush : {false, true}) {
+        for (const bool lives : {false, true}) {
+            for (const bool stars : {false, true}) {
+                const auto shown = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(lives, stars, rush);
+                const auto shown4 = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(lives, stars, rush, true);
+                const auto hidden = Nsmb2NsmbudOverlay::ComputeTopLeftHudCompactOffsets(lives, stars, rush, false);
+                Require(shown.CoinsOffsetY == shown4.CoinsOffsetY &&
+                            shown.StarCoinsOffsetY == shown4.StarCoinsOffsetY,
+                        "Coins shown must keep the v0.1.3 compaction offsets bit-for-bit");
+                Require(hidden.StarCoinsOffsetY == shown.StarCoinsOffsetY &&
+                            hidden.CoinsOffsetY == Nsmb2NsmbudOverlay::kHiddenCoinsOffsetY,
+                        "Coins hidden (alone or with Lives / Star Coins) must park Coins off screen and keep Star Coins' row");
+                for (size_t i = 0U; i < 3U; ++i) {
+                    const auto a = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(
+                        i, 1280.0F, 720.0F, false, 1.0F, shown.StarCoinsOffsetY);
+                    const auto b = Nsmb2NsmbudOverlay::ComputeStarCoinSlotRect(
+                        i, 1280.0F, 720.0F, false, 1.0F, hidden.StarCoinsOffsetY);
+                    Require(a.CenterX == b.CenterX && a.CenterY == b.CenterY && a.Diameter == b.Diameter,
+                            "Hiding Coins must not move the Star Coin slots");
+                }
+            }
+        }
+    }
+    {
+        const Nsmb2HudVisibility defaults{};
+        Require(defaults.ShowCoins, "Coins must default On");
+    }
+
+    // 2. Controller-aware hints (pure helpers + overlay instance).
+    Require(Nsmb2NsmbudOverlay::ReserveItemHintButton(false) == TB::Up &&
+                Nsmb2NsmbudOverlay::ReserveItemHintButton(true) == TB::X,
+            "Reserve Item hint: D-Pad Up on full controllers, X on a single sideways Joy-Con");
+    Require(Nsmb2NsmbudOverlay::WorldMapToggleHintButton(false) == TB::Minus &&
+                Nsmb2NsmbudOverlay::WorldMapToggleHintButton(true) == TB::X,
+            "World Map toggle hint: Minus on full controllers, X on a single sideways Joy-Con");
+    {
+        Nsmb2NsmbudOverlay ov;
+        Require(ov.ReserveBadgeButton(0U) == TB::Up && ov.ReserveBadgeButton(1U) == TB::Up &&
+                    ov.WorldMapToggleBadgeButton() == TB::Minus,
+                "Full controller hints must stay D-Pad Up / Minus");
+        ov.SetP1SidewaysJoyCon(true);
+        Require(ov.ReserveBadgeButton(0U) == TB::X && ov.ReserveBadgeButton(1U) == TB::Up &&
+                    ov.WorldMapToggleBadgeButton() == TB::X,
+                "Sideways Joy-Con P1 hints must switch to X (upright P2 keeps D-Pad Up)");
+        ov.SetP2SidewaysJoyCon(true);
+        Require(ov.ReserveBadgeButton(0U) == TB::X && ov.ReserveBadgeButton(1U) == TB::X &&
+                    ov.ReserveBadgeKind(1U) == Nsmb2ReserveBadgeKind::X,
+                "Sideways Joy-Con P2 Reserve badge must also switch to X independently");
+        ov.SetP1SidewaysJoyCon(false);
+        Require(ov.ReserveBadgeButton(0U) == TB::Up && ov.ReserveBadgeButton(1U) == TB::X &&
+                    ov.WorldMapToggleBadgeButton() == TB::Minus,
+                "Upright P1 + sideways P2 must show D-Pad Up / Minus for P1 and X for P2");
+        ov.SetP2SidewaysJoyCon(false);
+        Require(ov.ReserveBadgeButton(0U) == TB::Up && ov.ReserveBadgeButton(1U) == TB::Up &&
+                    ov.WorldMapToggleBadgeButton() == TB::Minus,
+                "Hints must switch back when full controllers return");
+    }
+
+    // 3. Localized strings for the new rows.
+    {
+        const std::array<std::string_view, 7U> kKeys = {
+            "Coins", "Show the coin counter during courses", "Camera distance",
+            "Pull the course camera back for a wider view in solo and co-op play (never past the edges of the level)",
+            "Normal", "Far", "Very far",
+        };
+        const std::array<std::string_view, 11U> kLangs = {
+            "de", "fr", "es", "it", "nl", "pt", "ru", "ja", "ko", "zh-Hans", "zh-Hant",
+        };
+        for (const auto key : kKeys) {
+            for (const auto lang : kLangs) {
+                const char* tr = TranslateNsmb2UiText(key, lang);
+                Require(tr != nullptr && tr[0] != '\0' && std::string_view(tr).find('&') == std::string_view::npos,
+                        "Every new v0.1.4 Settings string must resolve in all 11 languages");
+                if (key != "Normal") {
+                    Require(std::string_view(tr) != key, "New v0.1.4 Settings strings must be translated");
+                }
+            }
+        }
+    }
+
+    // 4. World Select ring on partial (Star-Locked) and 100% (Star-Unlocked) saves, all 9 worlds.
+    for (const bool starUnlocked : {false, true}) {
+        const auto& layout = starUnlocked ? Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked
+                                          : Nsmb2UiOffsets::kCourseSelectNodeStarLocked;
+        const auto& fallback = starUnlocked ? Nsmb2NsmbudOverlay::kWorldNodesStarUnlocked
+                                            : Nsmb2NsmbudOverlay::kWorldNodes;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.CourseSelectValid = true;
+        // Partial save: W1-W4 + W-Mushroom only; 100% save: all 9 worlds.
+        snap.UnlockedWorldsMask = starUnlocked ? uint16_t{0x01FFU} : uint16_t{0x004FU};
+        Require(Nsmb2NsmbudOverlay::IsWorldStarLayoutActive(snap) == starUnlocked,
+                "W-Star unlock bit must select the Star-Unlocked CourseSelect_00 layout");
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            const bool onScreen = starUnlocked || w != 8U;
+            // a. Live B_OnOff center at the layout position -> ring exactly at +(0.8, -0.8).
+            snap.CourseSelectNodeX[w] = layout[w][0];
+            snap.CourseSelectNodeY[w] = layout[w][1];
+            snap.CourseSelectNodePosValidMask = static_cast<uint16_t>(1U << w);
+            const auto live = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, snap);
+            if (onScreen) {
+                Require(Nsmb2NsmbudOverlay::HasLiveWorldNode(w, snap) &&
+                            live.X == layout[w][0] + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetX &&
+                            live.Y == layout[w][1] + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetY,
+                        "Live World Select ring must sit on P_IconBox_0X for every world in both layouts");
+            } else {
+                Require(!Nsmb2NsmbudOverlay::HasLiveWorldNode(w, snap),
+                        "Star-Locked W-Star (off screen at 361, 187) must never be taken as a live node");
+            }
+            // b. Stale pane matrix at the screen center (the v0.1.3 misaligned ring) is rejected.
+            snap.CourseSelectNodeX[w] = 160.0F;
+            snap.CourseSelectNodeY[w] = 117.0F;
+            const auto stale = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, snap);
+            Require(!Nsmb2NsmbudOverlay::HasLiveWorldNode(w, snap) &&
+                        stale.X == static_cast<float>(fallback[w].TouchX) &&
+                        stale.Y == static_cast<float>(fallback[w].TouchY),
+                    "A stale (160, 117) pane matrix must fall back to the layout table");
+            // c. Fallback table agrees with the layout + icon offset within 1 unit (3 px at 720p).
+            snap.CourseSelectNodePosValidMask = 0U;
+            const auto fb = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, snap);
+            if (onScreen) {
+                const float ex = layout[w][0] + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetX;
+                const float ey = layout[w][1] + Nsmb2NsmbudOverlay::kWorldIconVisualOffsetY;
+                Require(std::fabs(fb.X - ex) <= 1.0F && std::fabs(fb.Y - ey) <= 1.0F,
+                        "Fallback World Select ring must match the layout within 1 unit for all 9 worlds");
+            }
+        }
+    }
+}
 
 void TestHdRumbleTablesAndWiring() {
     using namespace StarboardTitle;
@@ -1464,8 +1620,8 @@ void TestOverlayModesAndRendering() {
             if (txt == "L") sawL = true;
             if (txt == "P") sawP = true;
         }
-        Require(sawBubblePrompt && sawM && sawL && sawP && canvas2P.Triangles >= 6,
-                "2P Co-op CourseHud must draw Mario M + Luigi L corner badges, compact L+R Bubble medallion, and borderless active P2 P-Meter");
+        Require(!sawBubblePrompt && sawM && sawL && sawP && canvas2P.Triangles >= 6,
+                "2P Co-op CourseHud must draw Mario M + Luigi L corner badges and active P2 P-Meter without the removed L+R Bubble GUI");
 
         // Toad's House clean HUD: hides BOTH Reserve medallions AND all 3 empty Star Coin slots,
         // and D-Pad Up swallows Up without touching StockIcon!
@@ -3649,14 +3805,16 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
         mem.Write32(kCwState + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
         mem.Write8(kCw + Nsmb2UiOffsets::kCommonWindowLayoutType, 2U); // Menu2 Course Pause
         mem.Write32(a.PlaySceneRadarInstance, kRadar);
-        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, 1U);
+        mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgValidOff, 1U);
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagChangedOff, 0U);
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, 1U);
         const float cLen = 2000.0F;
         const float midProg = 0.50F;
         const float p1Prog = 0.65F;
         mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarCourseLenOff, std::bit_cast<uint32_t>(cLen));
         mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff, std::bit_cast<uint32_t>(midProg));
         mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarInitializedOff, 1U);
-        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedAOff, 1U);
+        mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarMidFlagToucherOff, 0U);
         mem.Write32(kRadar + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff, std::bit_cast<uint32_t>(p1Prog));
         mem.Write8(kRadar + Nsmb2UiOffsets::kPlaySceneRadarVisibleOff, 1U);
         mem.Write32(a.PlayerMgrInstance, kPlayerMgr);
@@ -3679,6 +3837,79 @@ void TestWave12bSavingUiCoursePauseAndStarCoinConsistency() {
                     snap.CourseP2ProgressValid &&
                     std::fabs(snap.CourseP2Progress - 0.55F) < 0.01F,
                 "Course Pause snapshot must populate world/stage, best coins, and live 1P+2P radar progress");
+
+        // 2d. Issue 2B regression: PlaySceneRadar_00 field roles from EUR code.bin.
+        //   0x0036C798: N_Mario_00 (+0x158).tx from [+0x194], gated by [+0x174].
+        //   0x0036CB5C: N_Flag_00  (+0x15C).tx from [+0x208], only if [+0x1F4] && [+0x1F5].
+        //   0x0036C654 / 0x0036C960: [+0x1F6] picks the reached-flag icon object.
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarPlayerProgValidOff == 0x0174U);
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff == 0x0194U);
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff == 0x0208U);
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarMidFlagChangedOff == 0x01F4U);
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff == 0x01F5U);
+        static_assert(Nsmb2UiOffsets::kPlaySceneRadarMidFlagToucherOff == 0x01F6U);
+        {
+            // Player at 0.30 (+0x194), checkpoint at 0.70 (+0x208): the two values must
+            // never come back swapped (img_09: Mario drawn at the flag and vice versa).
+            const auto radarSnap = [&](uint32_t progValid, float playerProg, float flagProg,
+                                       uint8_t hasA, uint8_t hasB, uint8_t reached) {
+                MockMemory rm;
+                constexpr uint32_t kR = 0x08722000U;
+                constexpr uint32_t kCwR = 0x08723000U;
+                constexpr uint32_t kCwStateR = 0x08723800U;
+                rm.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                           static_cast<uint16_t>(Nsmb2SceneId::Course));
+                rm.Write32(a.CommonWindowAInstance, kCwR);
+                rm.Write32(kCwR + Nsmb2UiOffsets::kStateMgrCurrentState, kCwStateR);
+                rm.Write32(kCwStateR + Nsmb2UiOffsets::kStateObjectStateId, a.StateIdActive);
+                rm.Write8(kCwR + Nsmb2UiOffsets::kCommonWindowLayoutType, 2U);
+                rm.Write32(a.PlaySceneRadarInstance, kR);
+                rm.Write8(kR + Nsmb2UiOffsets::kPlaySceneRadarVisibleOff, 1U);
+                rm.Write8(kR + Nsmb2UiOffsets::kPlaySceneRadarInitializedOff, 1U);
+                rm.Write32(kR + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgValidOff, progValid);
+                rm.Write32(kR + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff, std::bit_cast<uint32_t>(playerProg));
+                rm.Write32(kR + Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff, std::bit_cast<uint32_t>(flagProg));
+                rm.Write8(kR + Nsmb2UiOffsets::kPlaySceneRadarMidFlagChangedOff, hasA);
+                rm.Write8(kR + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, hasB);
+                rm.Write8(kR + Nsmb2UiOffsets::kPlaySceneRadarMidFlagToucherOff, reached);
+                return ReadNsmb2UiGuestSnapshot(rm, a);
+            };
+            const auto both = radarSnap(1U, 0.30F, 0.70F, 1U, 1U, 0U);
+            Require(both.CourseProgressValid && both.CourseHasMidFlag &&
+                        std::fabs(both.CourseP1Progress - 0.30F) < 1e-4F &&
+                        std::fabs(both.CourseMidFlagProgress - 0.70F) < 1e-4F &&
+                        both.CourseMidFlagReached,
+                    "Radar: Mario must come from +0x194 and the checkpoint flag from +0x208 (not swapped)");
+            const auto reached = radarSnap(1U, 0.82F, 0.45F, 1U, 1U, 1U);
+            Require(reached.CourseHasMidFlag && reached.CourseMidFlagReached &&
+                        std::fabs(reached.CourseP1Progress - 0.82F) < 1e-4F &&
+                        std::fabs(reached.CourseMidFlagProgress - 0.45F) < 1e-4F,
+                    "Radar: Luigi touching the flag (+0x1F6 == 1) keeps it reached; positions stay put");
+            // The real steady state on every frame after the checkpoint: the
+            // change pulse +0x1F4 is already 0, +0x1F5 stays 1, Mario (+0x1F6 == 0)
+            // touched it. The flag MUST stay on the Course Pause bar.
+            const auto steady = radarSnap(1U, 0.72F, 0.45F, 0U, 1U, 0U);
+            Require(steady.CourseProgressValid && steady.CourseHasMidFlag &&
+                        steady.CourseMidFlagReached &&
+                        std::fabs(steady.CourseMidFlagProgress - 0.45F) < 1e-4F &&
+                        std::fabs(steady.CourseP1Progress - 0.72F) < 1e-4F &&
+                        steady.CourseP1Progress > steady.CourseMidFlagProgress,
+                    "Radar: steady state (+0x1F4 == 0, +0x1F5 == 1) keeps the Mid Flag at +0x208 and Mario at +0x194");
+            const auto notReady = radarSnap(0U, 0.55F, 0.40F, 1U, 1U, 0U);
+            Require(notReady.CourseProgressValid && notReady.CourseP1Progress == 0.0F &&
+                        notReady.CourseHasMidFlag,
+                    "Radar: +0x174 == 0 keeps Mario at the start, like the game's 0x0036C798");
+            for (const auto& ab : {std::pair<uint8_t, uint8_t>{1U, 0U}, {0U, 0U}}) {
+                const auto noFlag = radarSnap(1U, 0.50F, 0.40F, ab.first, ab.second, 2U);
+                Require(noFlag.CourseProgressValid && !noFlag.CourseHasMidFlag &&
+                            !noFlag.CourseMidFlagReached &&
+                            std::fabs(noFlag.CourseP1Progress - 0.50F) < 1e-4F,
+                        "Radar: no Midway Flag while +0x1F5 == 0 (checkpoint id -1), whatever +0x1F4 says");
+            }
+            const auto edgeFlag = radarSnap(1U, 0.50F, 0.99F, 1U, 1U, 0U);
+            Require(!edgeFlag.CourseHasMidFlag && std::fabs(edgeFlag.CourseP1Progress - 0.50F) < 1e-4F,
+                    "Radar: a flag value at the goal end is not a checkpoint");
+        }
 
         // Render Course Pause and verify borderless NSMBU-Deluxe course info strip
         // cleanly surfaces Course Name, Best Coins, Star Coins, Reserve Item, and
@@ -4186,8 +4417,8 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
                 "Story ScCourse must leave LowerMenuLifts empty and keep standard 1P Reserve touch center");
     }
 
-    // 4. 2P Co-op Bubble HUD medallion geometry & rendering (zero overlap with
-    //    Reserve medallion, P-Meter, or Star Coins; rendered ONLY in 2P Co-op).
+    // 4. Clean 2P Co-op HUD: the unnecessary L+R Bubble GUI badge is removed in
+    //    both 2P and 1P while 2P Reserve medallions & P-Meters stay non-overlapping.
     {
         auto rectsOverlap = [](const StarboardCtr::TitleOverlayRect& a,
                                const StarboardCtr::TitleOverlayRect& b) noexcept {
@@ -4197,13 +4428,10 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
         for (const float cw : {1280.0F, 1200.0F}) {
             constexpr float ch = 720.0F;
             for (uint8_t p = 0U; p < 2U; ++p) {
-                const auto bub = Nsmb2NsmbudOverlay::ComputeBubbleBadgeRect(cw, ch, p);
                 const auto resBox = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, p);
                 const auto pmBox = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, p);
-                Require(bub.Valid() && bub.X >= 0.0F && bub.X + bub.W <= cw &&
-                            bub.Y >= 0.0F && bub.Y + bub.H < resBox.Y &&
-                            !rectsOverlap(bub, resBox) && !rectsOverlap(bub, pmBox),
-                        "2P Bubble HUD medallion must sit cleanly above Reserve medallion with zero overlap against Reserve/P-Meter");
+                Require(resBox.Valid() && pmBox.Valid() && !rectsOverlap(resBox, pmBox),
+                        "2P Reserve medallion and P-Meter must sit cleanly with zero overlap");
             }
         }
 
@@ -4234,10 +4462,10 @@ void TestCoinRushUiModesLiftsTouchAndCourseHud() {
             }
             return bubbleLabels;
         };
-        Require(drawAndCountBubbleLabels(true) == 2,
-                "2P CourseHud must render both P1 and P2 L+R Bubble HUD indicators");
+        Require(drawAndCountBubbleLabels(true) == 0,
+                "2P CourseHud must NOT render the removed L+R Bubble GUI badge");
         Require(drawAndCountBubbleLabels(false) == 0,
-                "1P CourseHud must NOT render 2P Bubble HUD indicators");
+                "1P CourseHud must NOT render any L+R Bubble GUI badge");
     }
 }
 
@@ -4452,6 +4680,134 @@ void TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters() {
                     (filteredSnap.CourseSelectNodePosValidMask & (1U << 0U)) == 0U &&
                     (filteredSnap.CourseSelectNodePosValidMask & (1U << 5U)) != 0U,
                 "Offscreen B_OnOff_08 (sx=361) and uninitialized zero mGlbMtx must be rejected cleanly");
+    }
+
+    // 2b. Issue 2A regression (100% save: W2 and W-Mushroom drew the ring at the
+    //     screen center and A missed them). Layout proof, from CourseSelect_00.bclyt
+    //     and EUR code.bin: world -> bounding slot 0x00582882 = {0,1,2,4,3,8,6,5,7},
+    //     bounding names 0x005032A4 = {01,02,03,05,04,07,00,08,06}, world -> null
+    //     pane 0x00582870 = {12,3,6,9,15,18,2,21,25} (N_W_01,02,03,04,05,06,00,07,08).
+    static_assert(Nsmb2UiOffsets::kCourseSelectWorldButtonIndex ==
+                  std::array<uint8_t, 9U>{0U, 1U, 2U, 4U, 3U, 8U, 6U, 5U, 7U});
+    {
+        // Every world's layout center is plausible for that world only, in both layouts
+        // (W-Star is off screen in the Star-Locked layout, so only its unlocked center).
+        for (uint32_t w = 0U; w < 9U; ++w) {
+            const auto& un = Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked[w];
+            const auto& lo = Nsmb2UiOffsets::kCourseSelectNodeStarLocked[w];
+            Require(Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, un[0], un[1]) &&
+                        Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, lo[0], lo[1]) == (w != 8U),
+                    "Each world's Star-Unlocked and on-screen Star-Locked B_OnOff center must be accepted");
+            Require(!Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, 160.0F, 117.5F) &&
+                        !Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, 160.0F, 120.0F),
+                    "The screen center (stale W2 / W-Mushroom matrix) must never be accepted");
+            for (uint32_t o = 0U; o < 9U; ++o) {
+                if (o == w) {
+                    continue;
+                }
+                const auto& ou = Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked[o];
+                const auto& ol = Nsmb2UiOffsets::kCourseSelectNodeStarLocked[o];
+                Require(!Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, ou[0], ou[1]) &&
+                            !Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, ol[0], ol[1]),
+                        "A world's node must never accept another world's center");
+            }
+        }
+        Require(!Nsmb2UiOffsets::IsPlausibleCourseSelectNode(9U, 86.0F, 110.0F),
+                "World IDs past W-Star must be rejected");
+
+        // Builds a 100% save (or Star-Locked) CourseSelect guest where W2 and W-Mushroom's
+        // B_OnOff matrices hold the screen center, as in img_01 / img_06.
+        const auto& a = kNsmb2UiAddrsEurV0;
+        const auto readNodes = [&](bool starUnlocked) {
+            MockMemory mem;
+            constexpr uint32_t kGd = 0x09180000U;
+            constexpr uint32_t kCs = 0x09190000U;
+            constexpr uint32_t kBndBase = 0x091A0000U;
+            mem.Write16(a.SceneMgrStateAddr + Nsmb2UiOffsets::kSceneMgrCurrentId,
+                        static_cast<uint16_t>(Nsmb2SceneId::CourseSelect));
+            mem.Write32(a.GameDataInstance, kGd);
+            mem.Write32(kGd + Nsmb2UiOffsets::kGameDataUnlockedWorlds, starUnlocked ? 0xFFFFFFFFU : 0x000000FFU);
+            mem.Write32(kGd + Nsmb2UiOffsets::kGameDataCurrentWorld, 0U);
+            mem.Write32(a.CourseSelectInstance, kCs);
+            const auto& table = starUnlocked ? Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked
+                                             : Nsmb2UiOffsets::kCourseSelectNodeStarLocked;
+            for (uint32_t w = 0U; w < 9U; ++w) {
+                const uint32_t slot = Nsmb2UiOffsets::kCourseSelectWorldButtonIndex[w];
+                const uint32_t paneAddr = kBndBase + slot * 0x100U;
+                mem.Write32(kCs + Nsmb2UiOffsets::kCourseSelectBoundingArray + slot * 4U, paneAddr);
+                const bool stale = (w == 1U || w == 6U);
+                const float glbTx = stale ? 0.0F : table[w][0] - 160.0F;
+                const float glbTy = stale ? 2.5F : 120.0F - table[w][1];
+                mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTxOff, std::bit_cast<uint32_t>(glbTx));
+                mem.Write32(paneAddr + Nsmb2UiOffsets::kLytPaneGlbMtxTyOff, std::bit_cast<uint32_t>(glbTy));
+            }
+            return ReadNsmb2UiGuestSnapshot(mem, a, true);
+        };
+
+        for (const bool starUnlocked : {true, false}) {
+            const auto live = readNodes(starUnlocked);
+            const uint16_t expMask = static_cast<uint16_t>(
+                (starUnlocked ? 0x01FFU : 0x00FFU) & ~((1U << 1U) | (1U << 6U)));
+            Require(live.CourseSelectValid && live.CourseSelectNodePosValidMask == expMask,
+                    "Stale W2 / W-Mushroom B_OnOff centers must be rejected; every other on-screen world kept");
+            const auto& layout = starUnlocked ? Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked
+                                              : Nsmb2UiOffsets::kCourseSelectNodeStarLocked;
+            const uint8_t worldCount = starUnlocked ? 9U : 8U;
+            for (uint8_t w = 0U; w < worldCount; ++w) {
+                const auto touchPt = Nsmb2NsmbudOverlay::ResolveWorldNodeTouchCenter(w, live);
+                const auto ringPt = Nsmb2NsmbudOverlay::ResolveWorldNodeRingCenter(w, live);
+                Require(std::fabs(touchPt.X - layout[w][0]) <= 1.5F &&
+                            std::fabs(touchPt.Y - layout[w][1]) <= 1.5F,
+                        "Touch center must land on the world's own B_OnOff (both layouts, all worlds)");
+                Require(std::fabs(ringPt.X - layout[w][0]) <= 1.5F &&
+                            std::fabs(ringPt.Y - layout[w][1]) <= 1.5F,
+                        "Ring must sit on the world's own icon (both layouts, all worlds)");
+
+                // A in the Full World Map view must touch the world's own button.
+                Nsmb2NsmbudOverlay ov;
+                ov.DisableAssetLoadForTest(true);
+                ov.SetLanguageOverrideForTest("en");
+                Nsmb2UiGuestSnapshot snap = live;
+                snap.ActiveSaveSlot = 0U;
+                snap.SaveSlots[0] = {true, false, 1U, 5U, 1110U};
+                snap.CourseSelectCurrentWorld = w;
+                StarboardCtr::TitleOverlayInput in{};
+                in.Seconds = 30.0 + static_cast<double>(w);
+                in.LowerHudPresent = false;
+                in.Pressed = B::Minus;
+                (void)ov.HandleInput(in, snap);
+                Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView && ov.FullWorldMapCursor() == w,
+                        "Full World Map must open on the current world");
+                in.Seconds += 0.1;
+                in.Pressed = 0U;
+                in.Held = B::A;
+                const auto res = ov.HandleInput(in, snap);
+                const float halfBnd = 55.0F * 0.8F * 0.5F; // B_OnOff 55x55 inside N_W_0X at scale 0.8
+                Require(res.GuestTouch &&
+                            std::fabs(static_cast<float>(res.GuestTouchX) - layout[w][0]) < halfBnd &&
+                            std::fabs(static_cast<float>(res.GuestTouchY) - layout[w][1]) < halfBnd &&
+                            std::fabs(static_cast<float>(res.GuestTouchX) - layout[w][0]) <= 2.0F &&
+                            std::fabs(static_cast<float>(res.GuestTouchY) - layout[w][1]) <= 2.0F,
+                        "A must touch inside the selected world's B_OnOff (W2 and W-Mushroom included)");
+            }
+        }
+
+        // The overlay must also refuse an implausible center even if a snapshot marks it valid.
+        Nsmb2UiGuestSnapshot bad{};
+        bad.Valid = true;
+        bad.Scene = Nsmb2SceneId::CourseSelect;
+        bad.CourseSelectValid = true;
+        bad.UnlockedWorldsMask = 0x01FFU;
+        bad.CourseSelectNodePosValidMask = 0x01FFU;
+        bad.CourseSelectNodeX.fill(160.0F);
+        bad.CourseSelectNodeY.fill(117.5F);
+        for (uint8_t w = 0U; w < 9U; ++w) {
+            const auto touchPt = Nsmb2NsmbudOverlay::ResolveWorldNodeTouchCenter(w, bad);
+            Require(!Nsmb2NsmbudOverlay::HasLiveWorldNode(w, bad) &&
+                        std::fabs(touchPt.X - Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked[w][0]) <= 1.5F &&
+                        std::fabs(touchPt.Y - Nsmb2UiOffsets::kCourseSelectNodeStarUnlocked[w][1]) <= 1.5F,
+                    "Overlay must fall back to the Star-Unlocked layout when a live center is implausible");
+        }
     }
 
     // 3. Full World Map 100%-save cursor init (W6/W-M/W-F/W-S), D-Pad wrap across all 9 worlds,
@@ -4774,11 +5130,9 @@ void TestV013BugFixesAndPerElementHudToggles() {
                         "Bug 1: 1P Reserve bottom edge stays pinned clear of FPS pills and clears P-Meter");
                 for (uint8_t p = 0U; p < 2U; ++p) {
                     const auto res2p = Nsmb2NsmbudOverlay::ComputeReserveBoxRect(cw, ch, true, p, hs);
-                    const auto bub2p = Nsmb2NsmbudOverlay::ComputeBubbleBadgeRect(cw, ch, p, hs);
                     const auto pm2p = Nsmb2NsmbudOverlay::ComputePMeterRect(cw, ch, true, p, hs);
-                    Require(!rectsOverlap(res2p, bub2p) && !rectsOverlap(res2p, pm2p) &&
-                                !rectsOverlap(bub2p, pm2p) && bub2p.Y + bub2p.H < res2p.Y,
-                            "Bug 1: 2P Reserve, Bubble, and P-Meter must scale with zero overlap");
+                    Require(!rectsOverlap(res2p, pm2p),
+                            "Bug 1: 2P Reserve and P-Meter must scale with zero overlap");
                 }
 
                 // World Map strip layout tracks PICA bottom-flush scale cleanly.
@@ -5155,6 +5509,36 @@ void TestV013BugFixesAndPerElementHudToggles() {
         RecordingCanvas cAll(1280.0F, 720.0F);
         ov.Draw(cAll, 240.1);
         Require(cAll.Circles > 0 && cAll.Triangles > 0, "Feature 5: Default HUD draws Star Coins, Reserve, and P-Meter");
+        {
+            // v0.1.4: controller-aware Reserve Item badge (D-Pad Up cross -> X on a sideways Joy-Con).
+            Require(!cAll.HasGlyph(StarboardCtr::TitleOverlayButton::X),
+                    "v0.1.4: Full controller Reserve Item badge must be the D-Pad Up cross (no X glyph)");
+            ov.SetP1SidewaysJoyCon(true);
+            RecordingCanvas cSide(1280.0F, 720.0F);
+            ov.Draw(cSide, 240.15);
+            Require(cSide.HasGlyph(StarboardCtr::TitleOverlayButton::X),
+                    "v0.1.4: Single sideways Joy-Con Reserve Item badge must show X");
+            ov.SetP1SidewaysJoyCon(false);
+
+            // v0.1.4: Coins toggle parks UpperHudRegions[0] and [14] off screen in CourseHud,
+            // alone and combined with Lives / Star Coins hidden.
+            for (int combo = 0; combo < 4; ++combo) {
+                Nsmb2HudVisibility noCoins{};
+                noCoins.ShowCoins = false;
+                noCoins.ShowLives = (combo & 1) == 0;
+                noCoins.ShowStarCoins = (combo & 2) == 0;
+                ov.SetHudVisibility(noCoins);
+                const auto rc = ov.HandleInput(in, snap);
+                Require(ov.Mode() == Nsmb2OverlayMode::CourseHud &&
+                            rc.UpperHudRegionOffsetY[0] == Nsmb2NsmbudOverlay::kHiddenCoinsOffsetY &&
+                            rc.UpperHudRegionOffsetY[14] == Nsmb2NsmbudOverlay::kHiddenCoinsOffsetY,
+                        "v0.1.4: Coins=Off must park the Coin counter and 2P underline off screen");
+            }
+            ov.SetHudVisibility(Nsmb2HudVisibility{});
+            const auto rs = ov.HandleInput(in, snap);
+            Require(rs.UpperHudRegionOffsetY[0] == 0.0F && rs.UpperHudRegionOffsetY[14] == 0.0F,
+                    "v0.1.4: Coins=On restores the native Coin row");
+        }
 
         vis = {};
         vis.ShowPMeter = false;
@@ -5187,11 +5571,11 @@ void TestV013BugFixesAndPerElementHudToggles() {
                 "Feature 5: ShowReserveItem=false still releases stored item via D-Pad Up");
         RecordingCanvas cNoRes(1280.0F, 720.0F);
         ov.Draw(cNoRes, 240.4);
-        bool sawBubblePill = false;
+        bool sawReserveBadgeText = false;
         for (const auto& t : cNoRes.Texts) {
-            if (t == "L+R") sawBubblePill = true;
+            if (t == "M" || t == "L" || t == "L+R") sawReserveBadgeText = true;
         }
-        Require(!sawBubblePill, "Feature 5: ShowReserveItem=false hides 2P Reserve medallions and L+R bubble indicator");
+        Require(!sawReserveBadgeText, "Feature 5: ShowReserveItem=false hides 2P Reserve medallions and M/L tags");
 
         vis.ShowStarCoins = false;
         vis.ShowReserveItem = false;
@@ -5928,9 +6312,468 @@ void TestV013OpusAuditFixesAndTopLeftHudCompaction() {
     }
 }
 
+// v0.1.4: single sideways Joy-Con (Player 1) controls that make sense without a
+// D-pad or Select, layered under Button Mapping (a rebind always wins).
+void TestV014SingleJoyConSidewaysControls() {
+    using namespace StarboardTitle;
+    namespace B = StarboardCtr::TitleOverlayButton;
+    const auto press = [](StarboardCtr::TitleOverlayInput in, uint32_t physical, uint32_t guest) {
+        in.Held = physical;
+        in.GuestPadValid = true;
+        in.GuestHeld = guest;
+        in.GuestPressed = guest;
+        return in;
+    };
+    StarboardCtr::TitleOverlayInput courseIn{};
+    courseIn.Seconds = 6.0;
+    courseIn.LowerHudPresent = true;
+    courseIn.GuestPadValid = true;
+    courseIn.LowerMarkCount = 1U;
+    courseIn.LowerMarks[0] = {Nsmb2NsmbudOverlay::kProbeMarioIcon, 217.0F, 5.0F, 245.0F, 35.0F};
+    Nsmb2UiGuestSnapshot course{};
+    course.Valid = true;
+    course.Scene = Nsmb2SceneId::Course;
+    course.ReserveItemValid = true;
+    course.ReserveItemP1 = 0U;
+
+    // 1. Active course gameplay.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.SetP1SidewaysJoyCon(true);
+        (void)ov.HandleInput(courseIn, course);
+        (void)ov.HandleInput(courseIn, course);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && ov.P1SidewaysJoyCon(),
+                "v0.1.4: single Joy-Con course reaches CourseHud");
+
+        auto r = ov.HandleInput(press(courseIn, B::X, B::X), course);
+        Require(r.GuestTouch && r.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    r.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY &&
+                    (r.SwallowButtons & B::X) != 0U && ov.SidewaysReserveHeld() &&
+                    !ov.SidewaysSpinHeld(),
+                "v0.1.4: single Joy-Con X drops the P1 Reserve Item and never Runs");
+        r = ov.HandleInput(courseIn, course);
+        Require(!r.GuestTouch && !ov.SidewaysReserveHeld(),
+                "v0.1.4: releasing single Joy-Con X stops the Reserve Item touch");
+
+        r = ov.HandleInput(press(courseIn, B::A, B::A), course);
+        Require(ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) != 0U && !r.GuestTouch &&
+                    !ov.SidewaysReserveHeld(),
+                "v0.1.4: single Joy-Con A is Spin Jump (A stripped, mirrored into R)");
+        r = ov.HandleInput(courseIn, course);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: releasing single Joy-Con A ends the Spin Jump");
+
+        for (const uint32_t keep : {B::B, B::Y}) {
+            r = ov.HandleInput(press(courseIn, keep, keep), course);
+            Require((r.SwallowButtons & (keep | B::A | B::X)) == 0U && !r.GuestTouch &&
+                        !ov.SidewaysSpinHeld() && !ov.SidewaysReserveHeld(),
+                    "v0.1.4: single Joy-Con B (Jump) and Y (Run) pass through untouched");
+            (void)ov.HandleInput(courseIn, course);
+        }
+
+        r = ov.HandleInput(press(courseIn, B::L3, 0U), course);
+        Require(!r.GuestTouch && !ov.SidewaysReserveHeld() && !ov.SidewaysSpinHeld() &&
+                    (r.SwallowButtons & (B::A | B::X | B::Up)) == 0U,
+                "v0.1.4: single Joy-Con stick click never drops the Reserve Item (Settings only)");
+        (void)ov.HandleInput(courseIn, course);
+
+        // Button Mapping: physical X rebound to guest Y -> plain Y (Run).
+        r = ov.HandleInput(press(courseIn, B::X, B::Y), course);
+        Require(!r.GuestTouch && !ov.SidewaysReserveHeld() && (r.SwallowButtons & B::X) == 0U,
+                "v0.1.4: a rebound single Joy-Con X keeps its Button Mapping meaning");
+        (void)ov.HandleInput(courseIn, course);
+        // Another physical button rebound onto guest X -> plain X as well.
+        r = ov.HandleInput(press(courseIn, B::Y, B::X), course);
+        Require(!r.GuestTouch && !ov.SidewaysReserveHeld(),
+                "v0.1.4: a button rebound onto guest X keeps plain X");
+        (void)ov.HandleInput(courseIn, course);
+        // Physical A rebound to guest B -> plain Jump, no Spin.
+        r = ov.HandleInput(press(courseIn, B::A, B::B), course);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: a rebound single Joy-Con A keeps its Button Mapping meaning");
+        (void)ov.HandleInput(courseIn, course);
+
+        // Spin held into Pause stays swallowed, but Spin stops; fresh A in Pause confirms.
+        (void)ov.HandleInput(press(courseIn, B::A, B::A), course);
+        auto paused = course;
+        paused.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        paused.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        r = ov.HandleInput(press(courseIn, B::A, B::A), paused);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) != 0U,
+                "v0.1.4: single Joy-Con Spin A held into Pause stays hidden until released");
+        (void)ov.HandleInput(courseIn, paused);
+        r = ov.HandleInput(press(courseIn, B::A, B::A), paused);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: single Joy-Con A confirms in Course Pause");
+        (void)ov.HandleInput(courseIn, paused);
+        r = ov.HandleInput(press(courseIn, B::X, B::X), paused);
+        Require(!r.GuestTouch && !ov.SidewaysReserveHeld() && (r.SwallowButtons & B::X) == 0U,
+                "v0.1.4: single Joy-Con X stays X in Course Pause");
+        (void)ov.HandleInput(courseIn, paused);
+        (void)ov.HandleInput(courseIn, course);
+        (void)ov.HandleInput(courseIn, course);
+
+        // Toad House: A stays Jump; X never touches the Reserve Item.
+        auto toad = course;
+        toad.IsToadHouse = true;
+        r = ov.HandleInput(press(courseIn, B::A, B::A), toad);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: single Joy-Con A stays Jump inside a Toad House");
+        (void)ov.HandleInput(courseIn, toad);
+        r = ov.HandleInput(press(courseIn, B::X, B::X), toad);
+        Require(!r.GuestTouch, "v0.1.4: single Joy-Con X never touches the Reserve Item in a Toad House");
+        (void)ov.HandleInput(courseIn, course);
+
+        // Upright controllers are unchanged.
+        ov.SetP1SidewaysJoyCon(false);
+        (void)ov.HandleInput(courseIn, course);
+        r = ov.HandleInput(press(courseIn, B::X, B::X), course);
+        Require(!r.GuestTouch && (r.SwallowButtons & B::X) == 0U && !ov.SidewaysReserveHeld(),
+                "v0.1.4: upright X stays Run (Reserve Item stays on D-Pad Up)");
+        r = ov.HandleInput(press(courseIn, B::A, B::A), course);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: upright A stays Jump");
+    }
+
+    // 2. A held from the World Map into the course never becomes a Spin.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.SetP1SidewaysJoyCon(true);
+        StarboardCtr::TitleOverlayInput mapIn{};
+        mapIn.Seconds = 4.0;
+        Nsmb2UiGuestSnapshot map{};
+        map.Valid = true;
+        map.Scene = Nsmb2SceneId::CourseSelect;
+        (void)ov.HandleInput(press(mapIn, B::A, B::A), map);
+        (void)ov.HandleInput(press(courseIn, B::A, B::A), course);
+        const auto r = ov.HandleInput(press(courseIn, B::A, B::A), course);
+        Require(!ov.SidewaysSpinHeld() && (r.SwallowButtons & B::A) == 0U,
+                "v0.1.4: single Joy-Con A held from the World Map stays a Jump until pressed again");
+    }
+
+    // 3. World Map: X toggles the Full World Map; A / B stay Enter / Back.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.SetP1SidewaysJoyCon(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 4.0;
+        in.LowerHudPresent = false;
+        in.GuestPadValid = true;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::CourseSelect;
+        snap.CourseSelectValid = true;
+        snap.UnlockedWorldsMask = 0x1FFU;
+        snap.ActiveSaveSlot = 0U;
+        snap.SaveSlots[0] = {true, false, 0U, 1U, 8U};
+        (void)ov.HandleInput(in, snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud, "v0.1.4: single Joy-Con World Map HUD");
+        auto r = ov.HandleInput(press(in, B::A, B::A), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud && (r.SwallowButtons & B::A) == 0U &&
+                    !ov.SidewaysSpinHeld(),
+                "v0.1.4: single Joy-Con A on the World Map stays Enter");
+        (void)ov.HandleInput(in, snap);
+        r = ov.HandleInput(press(in, B::X, B::X), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView && (r.SwallowButtons & B::X) != 0U,
+                "v0.1.4: single Joy-Con X opens the Full World Map (no Select on one Joy-Con)");
+        r = ov.HandleInput(press(in, B::X, B::X), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView && (r.SwallowButtons & B::X) != 0U,
+                "v0.1.4: holding single Joy-Con X does not flicker the Full World Map");
+        (void)ov.HandleInput(in, snap);
+        r = ov.HandleInput(press(in, B::X, B::X), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                "v0.1.4: single Joy-Con X closes the Full World Map again");
+        (void)ov.HandleInput(in, snap);
+        r = ov.HandleInput(press(in, B::X, B::X), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView, "v0.1.4: single Joy-Con X reopens");
+        (void)ov.HandleInput(in, snap);
+        r = ov.HandleInput(press(in, B::B, B::B), snap);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapHud,
+                "v0.1.4: single Joy-Con B backs out of the Full World Map");
+        (void)ov.HandleInput(in, snap);
+        // World Map pause panel open: X does nothing special.
+        auto wmPause = snap;
+        wmPause.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        (void)ov.HandleInput(in, wmPause);
+        r = ov.HandleInput(press(in, B::X, B::X), wmPause);
+        Require(ov.Mode() != Nsmb2OverlayMode::WorldMapFullView && (r.SwallowButtons & B::X) == 0U,
+                "v0.1.4: single Joy-Con X never opens the Full World Map over the World Map Pause");
+        (void)ov.HandleInput(in, snap);
+        // Upright controllers: X does not open the Full World Map.
+        Nsmb2NsmbudOverlay upright;
+        (void)upright.HandleInput(in, snap);
+        r = upright.HandleInput(press(in, B::X, B::X), snap);
+        Require(upright.Mode() == Nsmb2OverlayMode::WorldMapHud && (r.SwallowButtons & B::X) == 0U,
+                "v0.1.4: upright X does not toggle the Full World Map (Minus does)");
+    }
+
+    // 4. Menus (File Select / Title): A confirm and B back pass straight through.
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.SetP1SidewaysJoyCon(true);
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 9.0;
+        in.GuestPadValid = true;
+        Nsmb2UiGuestSnapshot snap{};
+        snap.Valid = true;
+        snap.Scene = Nsmb2SceneId::TitleMenu;
+        snap.FileSelectState = Nsmb2PanelLifecycle::Active;
+        (void)ov.HandleInput(in, snap);
+        for (const uint32_t b : {B::A, B::B, B::X, B::Y}) {
+            const auto r = ov.HandleInput(press(in, b, b), snap);
+            Require((r.SwallowButtons & b) == 0U && !r.GuestTouch && !ov.SidewaysSpinHeld() &&
+                        !ov.SidewaysReserveHeld(),
+                    "v0.1.4: single Joy-Con face buttons keep their menu meaning (A confirm, B back)");
+            (void)ov.HandleInput(in, snap);
+        }
+    }
+}
+
+void TestIssue3ReserveItemTriggerOverlayAndBadges() {
+    using namespace StarboardTitle;
+    namespace TB = StarboardCtr::TitleOverlayButton;
+
+    // 1. Setting index decoder + Stick Up cone threshold helpers.
+    Require(Nsmb2ReserveItemTriggerFromSettingIndex(0) == Nsmb2ReserveItemTrigger::DpadUp &&
+                Nsmb2ReserveItemTriggerFromSettingIndex(1) == Nsmb2ReserveItemTrigger::StickUp &&
+                Nsmb2ReserveItemTriggerFromSettingIndex(2) == Nsmb2ReserveItemTrigger::Minus &&
+                Nsmb2ReserveItemTriggerFromSettingIndex(3) == Nsmb2ReserveItemTrigger::R3 &&
+                Nsmb2ReserveItemTriggerFromSettingIndex(-1) == Nsmb2ReserveItemTrigger::DpadUp &&
+                Nsmb2ReserveItemTriggerFromSettingIndex(99) == Nsmb2ReserveItemTrigger::DpadUp,
+            "Issue #3: Nsmb2ReserveItemTriggerFromSettingIndex must decode 0..3 and clamp invalid indices to DpadUp");
+
+    Require(IsNsmb2StickUpReserveActive(0.0F, 0.50F) &&
+                IsNsmb2StickUpReserveActive(0.45F, 0.60F) &&
+                IsNsmb2StickUpReserveActive(-0.45F, 0.60F) &&
+                !IsNsmb2StickUpReserveActive(0.0F, 0.49F) &&
+                !IsNsmb2StickUpReserveActive(0.80F, 0.55F) &&
+                !IsNsmb2StickUpReserveActive(0.0F, -0.90F),
+            "Issue #3: IsNsmb2StickUpReserveActive must enforce >= 0.50 upward deflection within +-45 deg cone");
+    Require(IsNsmb2CirclePadUpReserveActive(0, 78) &&
+                IsNsmb2CirclePadUpReserveActive(60, 90) &&
+                !IsNsmb2CirclePadUpReserveActive(0, 77) &&
+                !IsNsmb2CirclePadUpReserveActive(120, 90) &&
+                !IsNsmb2CirclePadUpReserveActive(0, -100),
+            "Issue #3: IsNsmb2CirclePadUpReserveActive must enforce >= 78 upward deflection within +-45 deg cone");
+
+    // 2. Dynamic HUD Reserve badge resolution across all 4 triggers + single sideways Joy-Con override.
+    Require(Nsmb2NsmbudOverlay::ResolveReserveBadgeKind(false, Nsmb2ReserveItemTrigger::DpadUp) ==
+                    Nsmb2ReserveBadgeKind::DpadUp &&
+                Nsmb2NsmbudOverlay::ResolveReserveBadgeKind(false, Nsmb2ReserveItemTrigger::StickUp) ==
+                    Nsmb2ReserveBadgeKind::StickUp &&
+                Nsmb2NsmbudOverlay::ResolveReserveBadgeKind(false, Nsmb2ReserveItemTrigger::Minus) ==
+                    Nsmb2ReserveBadgeKind::Minus &&
+                Nsmb2NsmbudOverlay::ResolveReserveBadgeKind(false, Nsmb2ReserveItemTrigger::R3) ==
+                    Nsmb2ReserveBadgeKind::R3,
+            "Issue #3: Full controller badge kind must follow all 4 Reserve Item triggers");
+    for (const auto trig : {Nsmb2ReserveItemTrigger::DpadUp, Nsmb2ReserveItemTrigger::StickUp,
+                            Nsmb2ReserveItemTrigger::Minus, Nsmb2ReserveItemTrigger::R3}) {
+        Require(Nsmb2NsmbudOverlay::ResolveReserveBadgeKind(true, trig) == Nsmb2ReserveBadgeKind::X &&
+                    Nsmb2NsmbudOverlay::ReserveItemHintButton(true, trig) == TB::X,
+                "Issue #3: Single sideways Joy-Con badge must ALWAYS stay X regardless of setting");
+    }
+
+    // 3. HandleInput behavior in active course gameplay across StickUp, Minus, and R3!
+    Nsmb2UiGuestSnapshot course{};
+    course.Valid = true;
+    course.Scene = Nsmb2SceneId::Course;
+    course.CourseStarCoinsValid = true;
+    course.ReserveItemValid = true;
+    course.ReserveItemP1 = 1U; // Fire Flower
+    course.ReserveItemP2 = 0U; // Mushroom
+
+    // 3a. StickUp: D-Pad Up stays pure movement (doors/pipes!), Left Stick Up drops item & swallows stick!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::StickUp);
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 20.0;
+        in.LowerHudPresent = true;
+        in.GuestPadValid = true;
+        // D-Pad Up alone must NOT drop Reserve Item and must NOT swallow B::Up!
+        in.Held = TB::Up;
+        in.GuestHeld = TB::Up;
+        in.DpadHeld = TB::Up;
+        in.StickX = 0.0F;
+        in.StickY = 0.0F;
+        const auto dpadRes = ov.HandleInput(in, course);
+        Require(ov.Mode() == Nsmb2OverlayMode::CourseHud && !dpadRes.GuestTouch &&
+                    (dpadRes.SwallowButtons & TB::Up) == 0U && !dpadRes.SwallowSticks,
+                "Issue #3 StickUp: D-Pad Up must pass through cleanly for doors/vines/pipes with zero item drop");
+
+        // Left Stick horizontal / shallow diagonal must NOT drop Reserve Item!
+        in.Held = TB::Right;
+        in.GuestHeld = TB::Right;
+        in.DpadHeld = 0U;
+        in.StickX = 0.90F;
+        in.StickY = 0.35F;
+        const auto diagRes = ov.HandleInput(in, course);
+        Require(!diagRes.GuestTouch && !diagRes.SwallowSticks,
+                "Issue #3 StickUp: horizontal / shallow-diagonal stick must NOT drop Reserve Item");
+
+        // Left Stick straight Up drops Reserve Item and swallows stick!
+        in.Held = TB::Up;
+        in.GuestHeld = TB::Up;
+        in.DpadHeld = 0U;
+        in.StickX = 0.0F;
+        in.StickY = 0.85F;
+        const auto stickRes = ov.HandleInput(in, course);
+        Require(stickRes.GuestTouch &&
+                    stickRes.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    stickRes.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY &&
+                    stickRes.SwallowSticks && (stickRes.SwallowButtons & TB::Up) == 0U,
+                "Issue #3 StickUp: Left Stick Up must drop Reserve Item and swallow sticks without swallowing D-Pad Up");
+
+        // HideHud=true still allows Stick Up Reserve Item release!
+        in.HideHud = true;
+        const auto hiddenRes = ov.HandleInput(in, course);
+        Require(hiddenRes.GuestTouch && hiddenRes.SwallowSticks,
+                "Issue #3 StickUp: HideHud=true must still allow Left Stick Up Reserve Item drop");
+        in.HideHud = false;
+
+        // Toad House suppresses GuestTouch while still swallowing sticks cleanly.
+        auto toad = course;
+        toad.IsToadHouse = true;
+        const auto toadRes = ov.HandleInput(in, toad);
+        Require(!toadRes.GuestTouch && toadRes.SwallowSticks,
+                "Issue #3 StickUp: Toad House must suppress Reserve Item touch");
+
+        // Single sideways Joy-Con under StickUp still uses X and NEVER drops or swallows on Stick Up!
+        ov.SetP1SidewaysJoyCon(true);
+        const auto sidewaysStickRes = ov.HandleInput(in, course);
+        Require(!sidewaysStickRes.GuestTouch && !sidewaysStickRes.SwallowSticks,
+                "Issue #3 StickUp: Single sideways Joy-Con must ignore Stick Up trigger so its movement stick works");
+        ov.SetP1SidewaysJoyCon(false);
+
+        // Draw verifies Stick Up badge renders upward arrow triangle (no Minus/R3/X glyph).
+        in.StickY = 0.0F;
+        in.Held = 0U;
+        in.GuestHeld = 0U;
+        (void)ov.HandleInput(in, course);
+        RecordingCanvas cStick(1280.0F, 720.0F);
+        ov.Draw(cStick, 20.5);
+        Require(cStick.Triangles >= 1 && cStick.Circles >= 4 && !cStick.HasGlyph(TB::Minus) &&
+                    !cStick.HasGlyph(TB::R3) && !cStick.HasGlyph(TB::X),
+                "Issue #3 StickUp: CourseHud must draw geometric Stick Up arrow+dome badge");
+    }
+
+    // 3b. Minus: Minus drops item in courses, both D-Pad Up & Stick Up stay free, World Map Minus still opens map!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::Minus);
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 30.0;
+        in.LowerHudPresent = true;
+        in.GuestPadValid = true;
+        in.Held = TB::Up;
+        in.GuestHeld = TB::Up;
+        in.DpadHeld = TB::Up;
+        in.StickY = 0.90F;
+        const auto dirRes = ov.HandleInput(in, course);
+        Require(!dirRes.GuestTouch && (dirRes.SwallowButtons & TB::Up) == 0U && !dirRes.SwallowSticks,
+                "Issue #3 Minus: neither D-Pad Up nor Stick Up drops item or gets swallowed");
+
+        in.Held = TB::Minus;
+        in.GuestHeld = TB::Minus;
+        in.DpadHeld = 0U;
+        in.StickY = 0.0F;
+        const auto minusRes = ov.HandleInput(in, course);
+        Require(minusRes.GuestTouch &&
+                    minusRes.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    minusRes.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY &&
+                    (minusRes.SwallowButtons & TB::Minus) != 0U,
+                "Issue #3 Minus: Minus drops Reserve Item and swallows B::Minus in courses");
+
+        RecordingCanvas cMinus(1280.0F, 720.0F);
+        ov.Draw(cMinus, 30.5);
+        Require(cMinus.HasGlyph(TB::Minus),
+                "Issue #3 Minus: CourseHud must draw Switch Minus (-) badge on Reserve medallion");
+
+        // World Map Minus must still open WorldMapFullView!
+        Nsmb2UiGuestSnapshot wm{};
+        wm.Valid = true;
+        wm.Scene = Nsmb2SceneId::CourseSelect;
+        wm.CourseSelectValid = true;
+        wm.UnlockedWorldsMask = 0x0001U;
+        StarboardCtr::TitleOverlayInput wmIn{};
+        wmIn.Seconds = 31.0;
+        wmIn.GuestPadValid = true;
+        wmIn.LowerHudMatchedMask = Nsmb2NsmbudOverlay::kWorldMapStripRegionMask;
+        wmIn.LowerHudComposedActive = true;
+        (void)ov.HandleInput(wmIn, wm);
+        wmIn.Held = TB::Minus;
+        wmIn.Pressed = TB::Minus;
+        wmIn.GuestHeld = TB::Minus;
+        wmIn.GuestPressed = TB::Minus;
+        (void)ov.HandleInput(wmIn, wm);
+        Require(ov.Mode() == Nsmb2OverlayMode::WorldMapFullView,
+                "Issue #3 Minus: World Map Minus must still open the Full World Map");
+    }
+
+    // 3c. R3: R3 alone drops item; L3+R3 Settings chord does NOT drop; badge renders wide R3 glyph!
+    {
+        Nsmb2NsmbudOverlay ov;
+        ov.DisableAssetLoadForTest(true);
+        ov.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::R3);
+
+        StarboardCtr::TitleOverlayInput in{};
+        in.Seconds = 40.0;
+        in.LowerHudPresent = true;
+        in.GuestPadValid = true;
+        // D-Pad Up, Stick Up, and Minus all stay untouched under R3.
+        in.Held = TB::Up | TB::Minus;
+        in.GuestHeld = TB::Up | TB::Minus;
+        in.DpadHeld = TB::Up;
+        in.StickY = 0.90F;
+        const auto otherRes = ov.HandleInput(in, course);
+        Require(!otherRes.GuestTouch && otherRes.SwallowButtons == 0U && !otherRes.SwallowSticks,
+                "Issue #3 R3: D-Pad Up, Stick Up, and Minus must not drop Reserve Item");
+
+        // L3 + R3 (Settings shortcut chord) must NOT drop Reserve Item!
+        in.Held = TB::L3 | TB::R3;
+        in.GuestHeld = 0U;
+        in.DpadHeld = 0U;
+        in.StickY = 0.0F;
+        const auto chordRes = ov.HandleInput(in, course);
+        Require(!chordRes.GuestTouch,
+                "Issue #3 R3: L3+R3 Settings shortcut chord must NOT drop Reserve Item");
+
+        // R3 alone (even with GuestPadValid=true and GuestHeld=0) drops Reserve Item!
+        in.Held = TB::R3;
+        const auto r3Res = ov.HandleInput(in, course);
+        Require(r3Res.GuestTouch &&
+                    r3Res.GuestTouchX == Nsmb2NsmbudOverlay::kReserve1PTouchX &&
+                    r3Res.GuestTouchY == Nsmb2NsmbudOverlay::kReserve1PTouchY,
+                "Issue #3 R3: R3 click alone must drop Reserve Item in courses");
+
+        RecordingCanvas cR3(1280.0F, 720.0F);
+        ov.Draw(cR3, 40.5);
+        Require(cR3.HasGlyph(TB::R3) && cR3.FillRects >= 2 && cR3.StrokeRects >= 1,
+                "Issue #3 R3: CourseHud must draw wide Switch R3 pill badge on Reserve medallion");
+
+        // Course Pause info strip also reflects the active R3 badge cleanly!
+        auto paused = course;
+        paused.CoursePauseTopState = Nsmb2PanelLifecycle::Active;
+        paused.CommonWindowState = Nsmb2PanelLifecycle::Active;
+        paused.CommonWindowLayoutType = 2U;
+        in.Held = 0U;
+        (void)ov.HandleInput(in, paused);
+        RecordingCanvas cPauseR3(1280.0F, 720.0F);
+        ov.Draw(cPauseR3, 41.0);
+        Require(cPauseR3.HasGlyph(TB::R3),
+                "Issue #3 R3: Course Pause info strip must reflect active R3 Reserve badge");
+    }
+}
+
 } // namespace
 
 int main() {
+    TestV014SingleJoyConSidewaysControls();
+    TestIssue3ReserveItemTriggerOverlayAndBadges();
     TestHdRumbleTablesAndWiring();
     TestProfileInvariants();
     TestGuestSnapshotReader();
@@ -5946,6 +6789,7 @@ int main() {
     TestIssue1FullWorldMapAll9WorldsAndLivePaneCenters();
     TestV013BugFixesAndPerElementHudToggles();
     TestV013OpusAuditFixesAndTopLeftHudCompaction();
+    TestV014CoinsToggleControllerHintsAndPartialSaveRing();
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_nsmbud_ui_tests: %d failure(s)\n", gFailures);
         return 1;

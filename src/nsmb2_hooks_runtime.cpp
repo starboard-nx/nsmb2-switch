@@ -224,24 +224,35 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
            (st.attributes & kHandheldConnMask) != 0U;
 }
 
-[[nodiscard]] uint32_t GamepadMaskToCtrHidButtons(uint32_t gbMask) noexcept {
-    // ThreeDsRecomp::Input::GamepadButton bits 0..16 -> 3DS HID bits.
-    uint32_t hid = 0U;
-    if ((gbMask & (1U << 0U)) != 0U)  hid |= (1U << 0U);  // A
-    if ((gbMask & (1U << 1U)) != 0U)  hid |= (1U << 1U);  // B
-    if ((gbMask & (1U << 2U)) != 0U)  hid |= (1U << 10U); // X
-    if ((gbMask & (1U << 3U)) != 0U)  hid |= (1U << 11U); // Y
-    if ((gbMask & (1U << 4U)) != 0U)  hid |= (1U << 2U);  // Back / Minus -> Select
-    if ((gbMask & (1U << 6U)) != 0U)  hid |= (1U << 3U);  // Start / Plus -> Start
-    if ((gbMask & (1U << 9U)) != 0U)  hid |= (1U << 9U);  // LeftShoulder -> L
-    if ((gbMask & (1U << 10U)) != 0U) hid |= (1U << 8U);  // RightShoulder -> R
-    if ((gbMask & (1U << 11U)) != 0U) hid |= (1U << 6U);  // DpadUp
-    if ((gbMask & (1U << 12U)) != 0U) hid |= (1U << 7U);  // DpadDown
-    if ((gbMask & (1U << 13U)) != 0U) hid |= (1U << 5U);  // DpadLeft
-    if ((gbMask & (1U << 14U)) != 0U) hid |= (1U << 4U);  // DpadRight
-    if ((gbMask & (1U << 15U)) != 0U) hid |= (1U << 14U); // LeftTrigger -> ZL
-    if ((gbMask & (1U << 16U)) != 0U) hid |= (1U << 15U); // RightTrigger -> ZR
-    return hid;
+// Player 1 is a single sideways Joy-Con: the same rule as starboard-ctr's
+// PollNativeA32Input (no handheld pair, Npad No1 is JoyLeft / JoyRight alone).
+[[nodiscard]] bool DetectP1SidewaysJoyCon() noexcept {
+    if (IsSwitchHandheldConnected()) {
+        return false;
+    }
+    return Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(DetectSwitchNpadStyle(HidNpadIdType_No1));
+}
+
+void ReadP1SwitchStickClicks(bool& l3Out, bool& r3Out) noexcept {
+    l3Out = false;
+    r3Out = false;
+    if (IsSwitchHandheldConnected()) {
+        HidNpadHandheldState st{};
+        if (hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &st, 1U) > 0U &&
+            (st.attributes & static_cast<u32>(HidNpadAttribute_IsConnected)) != 0U) {
+            l3Out = (st.buttons & HidNpadButton_StickL) != 0U;
+            r3Out = (st.buttons & HidNpadButton_StickR) != 0U;
+        }
+        return;
+    }
+    Sm3dlNativeGame::SwitchNpadStyleKind style = Sm3dlNativeGame::SwitchNpadStyleKind::None;
+    uint64_t rawButtons = 0U;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    if (ReadSwitchNpadRaw(HidNpadIdType_No1, style, rawButtons, lx, ly, rx, ry) &&
+        !Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style)) {
+        l3Out = (rawButtons & HidNpadButton_StickL) != 0U;
+        r3Out = (rawButtons & HidNpadButton_StickR) != 0U;
+    }
 }
 
 [[nodiscard]] bool LaunchSwitchCoopControllerApplet() noexcept {
@@ -372,9 +383,13 @@ bool ReadNsmb2GuestPauseMenuActive(void*) noexcept {
 
 Nsmb2CoopHooks& CoopHooks() noexcept;
 
-[[nodiscard]] StarboardCtr::CoopPortInput ReadNsmb2Port1Input(void*) noexcept {
+[[nodiscard]] Nsmb2P2PadSample ReadNsmb2Port1Sample(void*) noexcept {
     if (StarboardCtr::IsCoopPortScripted(1U)) {
-        return StarboardCtr::ReadCoopPort(1U);
+        Nsmb2P2PadSample scripted{};
+        scripted.Port = StarboardCtr::ReadCoopPort(1U);
+        scripted.OwnSlotHid = Nsmb2OwnSlotHidFromMapping(
+            scripted.Port, Nsmb2ActiveButtonMappingForStyle(scripted.Port.Sideways));
+        return scripted;
     }
 #if defined(__SWITCH__)
     if (!CoopHooks().Enabled()) {
@@ -386,50 +401,43 @@ Nsmb2CoopHooks& CoopHooks() noexcept;
     const bool connected = ReadSwitchNpadRaw(
         HidNpadIdType_No2, style, rawButtons, lx, ly, rx, ry);
 
-    StarboardCtr::CoopPortInput out{};
-    out.Joined = true;
-    out.Connected = connected;
+    Nsmb2P2PadSample idle{};
+    idle.Port.Joined = true;
+    idle.Port.Connected = connected;
     if (!connected) {
-        return out;
+        return idle;
     }
     // Suppress P2 gameplay buttons/sticks while the Starboard Settings menu or
     // another host modal holds input (including P2's L3+R3 / B release hold
     // right after closing Settings), while preserving Connected=true so Luigi
     // never triggers a false disconnect-bubble!
     if (HostUiHoldingInput().load(std::memory_order_acquire)) {
-        return out;
+        return idle;
     }
 
     StarboardCtr::HdRumble::SetPlayer2NpadSlot(1U);
-    const bool sideways = Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style);
-    const uint32_t gbMask = Sm3dlNativeGame::MapSwitchNpadStyleButtonsToGamepadMask(
-        rawButtons, style, /*crossShoulders=*/false);
-    const auto sticks = Sm3dlNativeGame::MapSwitchNpadStyleSticks(
-        lx, ly, rx, ry, style);
-
-    const int32_t cpx = std::clamp((static_cast<int32_t>(sticks.LeftX) * 154) / 32767, -154, 154);
-    const int32_t cpy = std::clamp((static_cast<int32_t>(sticks.LeftY) * 154) / 32767, -154, 154);
-    const int32_t csx = std::clamp((static_cast<int32_t>(sticks.RightX) * 154) / 32767, -154, 154);
-    const int32_t csy = std::clamp((static_cast<int32_t>(sticks.RightY) * 154) / 32767, -154, 154);
-    out.CirclePadX = static_cast<int16_t>(cpx);
-    out.CirclePadY = static_cast<int16_t>(cpy);
-    out.CStickX = static_cast<int16_t>(csx);
-    out.CStickY = static_cast<int16_t>(csy);
-    out.Sideways = sideways;
-    out.GuestButtons = GamepadMaskToCtrHidButtons(gbMask) |
-                       StarboardCtr::CoopCirclePadDirections(out.CirclePadX, out.CirclePadY);
-    // On a single sideways Joy-Con, stick click sets DpadUp (bit 11 in gbMask).
-    out.ReserveItemTriggered = sideways && ((gbMask & (1U << 11U)) != 0U);
-    return out;
+    // Rotated single sideways Joy-Con buttons, its Settings stick click
+    // stripped, through Player 1's active Button Mapping; X on its own slot is
+    // its Reserve Item button (see Nsmb2CoopPadFromSwitchNpad).
+    return Nsmb2CoopPadFromSwitchNpad(style, rawButtons, lx, ly, rx, ry);
 #else
-    return StarboardCtr::ReadCoopPort(1U);
+    Nsmb2P2PadSample desktop{};
+    desktop.Port = StarboardCtr::ReadCoopPort(1U);
+    desktop.OwnSlotHid = Nsmb2OwnSlotHidFromMapping(
+        desktop.Port, Nsmb2ActiveButtonMappingForStyle(desktop.Port.Sideways));
+    return desktop;
 #endif
+}
+
+[[nodiscard]] StarboardCtr::CoopPortInput ReadNsmb2Port1Input(void* context) noexcept {
+    return ReadNsmb2Port1Sample(context).Port;
 }
 
 Nsmb2CoopHooks& CoopHooks() noexcept {
     static Nsmb2CoopHooks hooks;
     static const bool initialized = [&]() noexcept {
         hooks.SetPort1Source(&ReadNsmb2Port1Input, nullptr);
+        hooks.SetPort1SampleSource(&ReadNsmb2Port1Sample, nullptr);
         hooks.SetTwoControllersLinkedSource(&HasTwoControllersLinked, nullptr);
         hooks.SetConnectedControllerCountSource(&CountConnectedSwitchControllers, nullptr);
         hooks.SetP1ZrSource(&ReadNsmb2P1ZrHeld, nullptr);
@@ -525,17 +533,19 @@ struct Nsmb2HudVisibilityAtomics {
     std::atomic<bool> ShowReserveItem{true};
     std::atomic<bool> ShowPMeter{true};
     std::atomic<bool> ShowWorldMap{true};
+    std::atomic<bool> ShowCoins{true};
 
     [[nodiscard]] Nsmb2HudVisibility Load() const noexcept {
-        return {
-            ShowLives.load(std::memory_order_acquire),
-            ShowStarCoins.load(std::memory_order_acquire),
-            ShowTimer.load(std::memory_order_acquire),
-            ShowScore.load(std::memory_order_acquire),
-            ShowReserveItem.load(std::memory_order_acquire),
-            ShowPMeter.load(std::memory_order_acquire),
-            ShowWorldMap.load(std::memory_order_acquire),
-        };
+        Nsmb2HudVisibility vis{};
+        vis.ShowLives = ShowLives.load(std::memory_order_acquire);
+        vis.ShowStarCoins = ShowStarCoins.load(std::memory_order_acquire);
+        vis.ShowTimer = ShowTimer.load(std::memory_order_acquire);
+        vis.ShowScore = ShowScore.load(std::memory_order_acquire);
+        vis.ShowReserveItem = ShowReserveItem.load(std::memory_order_acquire);
+        vis.ShowPMeter = ShowPMeter.load(std::memory_order_acquire);
+        vis.ShowWorldMap = ShowWorldMap.load(std::memory_order_acquire);
+        vis.ShowCoins = ShowCoins.load(std::memory_order_acquire);
+        return vis;
     }
 };
 
@@ -576,6 +586,19 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
 
     const bool desiredCoop = CoopHooks().DesiredCoopActive(snap.Valid && snap.NetCoopActive);
     NsmbudOverlay().SetCoopActiveForDisplay(desiredCoop);
+#if defined(__SWITCH__)
+    const bool p1Sideways = DetectP1SidewaysJoyCon();
+    const bool p2Sideways = desiredCoop &&
+        Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(DetectSwitchNpadStyle(HidNpadIdType_No2));
+#else
+    const bool p1Sideways = NsmbudOverlay().P1SidewaysJoyCon();
+    const bool p2Sideways = NsmbudOverlay().P2SidewaysJoyCon();
+#endif
+    const Nsmb2ReserveItemTrigger reserveTrigger = CoopHooks().ReserveItemTrigger();
+    NsmbudOverlay().SetP1SidewaysJoyCon(p1Sideways);
+    NsmbudOverlay().SetP2SidewaysJoyCon(p2Sideways);
+    CoopHooks().SetP1SidewaysJoyCon(p1Sideways);
+    NsmbudOverlay().SetReserveItemTrigger(reserveTrigger);
     NsmbudOverlay().SetAlwaysSaveOnMapForDisplay(CoopHooks().AlwaysSaveOnMapEnabled());
     NsmbudOverlay().SetHideTimerForDisplay(GameplayCheats().ShouldShiftScoreForHiddenTimer());
     NsmbudOverlay().SetHudVisibility(HudVisibilityAtomics().Load());
@@ -589,6 +612,20 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
         IsPanelVisible(snap.CommonWindowState) &&
         snap.CommonWindowLayoutType <= 2U && !snap.CommonWindowWaitSpinner;
     StarboardCtr::TitleOverlayInput mergedInput = input;
+#if defined(__SWITCH__)
+    if (reserveTrigger == Nsmb2ReserveItemTrigger::R3 && !p1Sideways &&
+        !input.Blocked && !input.SettingsMenuOpen) {
+        bool l3Held = false;
+        bool r3Held = false;
+        ReadP1SwitchStickClicks(l3Held, r3Held);
+        if (l3Held) {
+            mergedInput.Held |= StarboardCtr::TitleOverlayButton::L3;
+        }
+        if (r3Held) {
+            mergedInput.Held |= StarboardCtr::TitleOverlayButton::R3;
+        }
+    }
+#endif
     if (desiredCoop && worldMapPauseActive && !input.Blocked && !input.SettingsMenuOpen) {
         const uint32_t curP2Btns = CoopPortToOverlayPauseButtons(ReadNsmb2Port1Input(nullptr));
         const uint32_t prevP2Btns = PrevP2WorldMapPauseButtons().exchange(
@@ -644,10 +681,16 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
         }
     }
     const uint32_t heldButtons = input.GuestPadValid ? input.GuestHeld : input.Held;
-    const bool zrHeld = !input.Blocked && !input.SettingsMenuOpen &&
-                        (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::R |
-                                               StarboardCtr::TitleOverlayButton::ZR)) == 0U &&
-                        (heldButtons & StarboardCtr::TitleOverlayButton::ZR) != 0U;
+    // Single sideways Joy-Con: A held as Spin Jump rides the ZR -> R mirror.
+    const bool sidewaysSpin = NsmbudOverlay().SidewaysSpinHeld();
+    const bool zrPhysical = !input.Blocked && !input.SettingsMenuOpen &&
+                            (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::R |
+                                                   StarboardCtr::TitleOverlayButton::ZR)) == 0U &&
+                            (heldButtons & StarboardCtr::TitleOverlayButton::ZR) != 0U;
+    const bool zrHeld = zrPhysical || sidewaysSpin;
+    CoopHooks().SetP1SpinFromFaceOnly(
+        sidewaysSpin && !zrPhysical &&
+        (heldButtons & StarboardCtr::TitleOverlayButton::R) == 0U);
     const bool zlHeld = !input.Blocked && !input.SettingsMenuOpen &&
                         (res.SwallowButtons & (StarboardCtr::TitleOverlayButton::L |
                                                StarboardCtr::TitleOverlayButton::ZL)) == 0U &&
@@ -658,8 +701,14 @@ StarboardCtr::TitleOverlayInputResult Nsmb2OverlayHandleInput(
     const bool guestPauseMenu = !input.Blocked && !input.SettingsMenuOpen && snap.Valid &&
                                 (IsPanelVisible(snap.CommonWindowState) ||
                                  IsPanelVisible(snap.CoursePauseTopState));
-    const bool dpadUpHeld = !input.Blocked && !input.SettingsMenuOpen &&
-                            (input.DpadHeld & StarboardCtr::TitleOverlayButton::Up) != 0U;
+    // P1 Reserve Item: active reserve_item_button trigger on full controllers
+    // (D-Pad Up / Stick Up / Minus / R3), or X on a single sideways Joy-Con in
+    // active course gameplay (its stick click is reserved for Starboard Settings).
+    const bool dpadUpHeld =
+        !input.Blocked && !input.SettingsMenuOpen &&
+        (p1Sideways
+             ? NsmbudOverlay().SidewaysReserveHeld()
+             : Nsmb2NsmbudOverlay::IsFullControllerReserveTriggerHeld(mergedInput, reserveTrigger));
     P1ZrHeld().store(zrHeld, std::memory_order_release);
     P1ZlHeld().store(zlHeld, std::memory_order_release);
     P1DpadUpHeld().store(dpadUpHeld, std::memory_order_release);
@@ -1040,10 +1089,53 @@ size_t Nsmb2CheatsFormatPerfMetrics(char* out, size_t size) noexcept {
     return len;
 }
 
+[[nodiscard]] bool WriteFileAtomically(const std::filesystem::path& path,
+                                       std::string_view contents) noexcept {
+    try {
+        std::filesystem::path tmpPath = path;
+        tmpPath += ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+            if (!out.good()) {
+                return false;
+            }
+            out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+            out.flush();
+            if (!out.good()) {
+                out.close();
+                std::error_code rmEc;
+                std::filesystem::remove(tmpPath, rmEc);
+                return false;
+            }
+        }
+        std::error_code renEc;
+        std::filesystem::rename(tmpPath, path, renEc);
+        if (renEc) {
+            // Switch FAT32/exFAT rename may fail if target exists; fall back cleanly.
+            std::error_code rmDstEc;
+            std::filesystem::remove(path, rmDstEc);
+            renEc.clear();
+            std::filesystem::rename(tmpPath, path, renEc);
+            if (renEc) {
+                std::error_code rmTmpEc;
+                std::filesystem::remove(tmpPath, rmTmpEc);
+                return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 } // namespace
 
 void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
-    if (key == "coop_enabled") {
+    if (key == "reserve_item_button") {
+        const Nsmb2ReserveItemTrigger trigger = Nsmb2ReserveItemTriggerFromSettingIndex(valueIndex);
+        CoopHooks().SetReserveItemTrigger(trigger);
+        NsmbudOverlay().SetReserveItemTrigger(trigger);
+    } else if (key == "coop_enabled") {
         CoopHooks().SetEnabled(valueIndex == 1);
         SyncNsmb2CoopExtraPorts();
     } else if (key == "coop_camera") {
@@ -1052,10 +1144,17 @@ void OnNsmb2SettingChanged(std::string_view key, int valueIndex) noexcept {
     } else if (key == "coop_player_collision") {
         // Option 0 = "Off" ("0", Wonder-style pass-through), Option 1 = "On" (default vanilla NSMB collision).
         CoopHooks().SetPlayerCollisionEnabled(valueIndex != 0);
+    } else if (key == "camera_distance") {
+        // Option 0 = "Normal" (default, native framing), 1 = "Far" (1.15x), 2 = "Very far" (1.28x);
+        // Solo AND 2P Co-op (the floor of Dynamic co-op zoom).
+        CoopHooks().SetCameraDistance(
+            (valueIndex >= 0 && valueIndex <= 2) ? static_cast<uint8_t>(valueIndex) : uint8_t{0U});
     } else if (key == "hud_show_lives") {
         HudVisibilityAtomics().ShowLives.store(valueIndex != 0, std::memory_order_release);
     } else if (key == "hud_show_star_coins") {
         HudVisibilityAtomics().ShowStarCoins.store(valueIndex != 0, std::memory_order_release);
+    } else if (key == "hud_show_coins") {
+        HudVisibilityAtomics().ShowCoins.store(valueIndex != 0, std::memory_order_release);
     } else if (key == "hud_show_timer") {
         const bool show = (valueIndex != 0);
         HudVisibilityAtomics().ShowTimer.store(show, std::memory_order_release);
@@ -1202,11 +1301,7 @@ bool Nsmb2MigrateGraphicsDefaultsInDir(const char* configDir) noexcept {
         return true;
     };
     const auto writeAtomic = [](const std::string& path, std::string_view contents) noexcept {
-        std::ofstream f(path, std::ios::out | std::ios::binary | std::ios::trunc);
-        if (f.good()) {
-            f.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-            f.flush();
-        }
+        (void)WriteFileAtomically(std::filesystem::path(path), contents);
     };
 
     std::string cur;
@@ -1339,29 +1434,28 @@ bool Nsmb2SeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept {
             if (!existing.good()) {
                 return false;
             }
-            std::string firstLine;
-            std::getline(existing, firstLine);
+            const std::string existingContents(
+                (std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
+            // Up to date with our current managed revision and byte-complete: no write needed.
+            if (existingContents == kNsmb2ExtraFragmentStatesText) {
+                return false;
+            }
+            const size_t lineEnd = existingContents.find('\n');
+            std::string firstLine = (lineEnd == std::string::npos)
+                                        ? existingContents
+                                        : existingContents.substr(0U, lineEnd);
             while (!firstLine.empty() && (firstLine.back() == '\r' || firstLine.back() == '\n')) {
                 firstLine.pop_back();
             }
-            // Up to date with our current managed revision: no disk write needed.
-            if (firstLine == kNsmb2ExtraFragmentStatesBanner) {
-                return false;
-            }
-            // Preserve any user-authored custom extra_fragment_states.txt that does
-            // not carry our managed version banner.
-            if (firstLine.rfind(kNsmb2ExtraFragmentStatesManagedPrefix, 0U) != 0U) {
+            // Preserve any non-empty user-authored custom extra_fragment_states.txt
+            // that does not carry our managed version banner, while auto-repairing
+            // truncated managed or empty files.
+            if (!existingContents.empty() &&
+                firstLine.rfind(kNsmb2ExtraFragmentStatesManagedPrefix, 0U) != 0U) {
                 return false;
             }
         }
-        std::ofstream out(statesPath, std::ios::out | std::ios::binary | std::ios::trunc);
-        if (!out.good()) {
-            return false;
-        }
-        out.write(kNsmb2ExtraFragmentStatesText.data(),
-                  static_cast<std::streamsize>(kNsmb2ExtraFragmentStatesText.size()));
-        out.flush();
-        return out.good();
+        return WriteFileAtomically(statesPath, kNsmb2ExtraFragmentStatesText);
     } catch (...) {
         return false;
     }
@@ -1557,7 +1651,7 @@ void PlanNsmb2BootRomFsWarm(
     std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
     uint64_t* outSyncPrefixBytes) {
     // CtrLayeredRomFs::BuildWithWarmPlan invokes PlanBootWarmRanges after
-    // BuildVirtualFiles has already promoted the <= 24 MiB sync prefix to
+    // BuildVirtualFiles has already promoted the <= 4 MiB sync prefix to
     // MemoryBuffer (filtered out by reader.LocateFile), so syncSkipBudgetBytes=0.
     const auto warmStats = PlanNsmb2BootRomFsWarmRanges(
         reader, outRanges, outSyncPrefixBytes,

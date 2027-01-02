@@ -30,6 +30,17 @@
 #include "nsmb2_coop_camera.h"
 #include "nsmb2_coop_signatures.h"
 #include "nsmb2_ui_guest_state.h"
+#include "sm3dl_native_hid_edge_capture.h"
+#include "starboard_button_mapping.h"
+#if defined(__has_include)
+#if __has_include("starboard_single_joycon_mapping.h")
+#include "starboard_single_joycon_mapping.h"
+#define NSMB2_HAS_SINGLE_JOYCON_MAPPING 1
+#endif
+#endif
+#ifndef NSMB2_HAS_SINGLE_JOYCON_MAPPING
+#define NSMB2_HAS_SINGLE_JOYCON_MAPPING 0
+#endif
 #include "starboard_coop.h"
 #include "starboard_coop_input.h"
 #include "starboard_title_hooks.h"
@@ -46,6 +57,103 @@
 #include <utility>
 
 namespace StarboardTitle {
+
+// Player 2's pad read straight from its own Npad slot, after the ACTIVE
+// Starboard Button Mapping (the same table Player 1's buttons go through,
+// starboard_button_mapping.h), plus the 3DS buttons held on their own slot:
+// the same-named controller button is held and Button Mapping left it there.
+// A single sideways Joy-Con's extra meanings (X = Reserve Item, A = Spin Jump
+// in active course gameplay) only apply to buttons on their own slot, exactly
+// like Player 1's (Nsmb2NsmbudOverlay::SidewaysFaceHeld): a rebind always wins.
+struct Nsmb2P2PadSample {
+    StarboardCtr::CoopPortInput Port{};
+    uint32_t OwnSlotHid = 0U;
+    bool R3Held = false;
+};
+
+// Own-slot buttons of a port whose controller buttons are not known (the
+// desktop / scripted ReadCoopPort path, already mapped by starboard-ctr): its
+// held 3DS buttons whose same-named controller button was not rebound.
+[[nodiscard]] inline uint32_t Nsmb2OwnSlotHidFromMapping(
+    const StarboardCtr::CoopPortInput& port, const StarboardCtr::ButtonMappingTable& table) noexcept {
+    uint32_t keep = 0U;
+    for (unsigned bit = 0U; bit < StarboardCtr::kButtonMappingGamepadBits; ++bit) {
+        if (!table.IsRebound(bit)) {
+            keep |= StarboardCtr::CanonicalCtrHidForGamepadBit(bit);
+        }
+    }
+    return (port.GuestButtons | port.TapLatchedButtons) & keep;
+}
+
+// Player 2's co-op port sample from one Horizon Npad reading (style, raw
+// buttons and sticks). Single sideways Joy-Cons are rotated; their stick click
+// is reserved for the Starboard Settings shortcut (stripped here, so it never
+// reaches gameplay). Buttons go through `table` (the active Button Mapping by
+// default). ReserveItemTriggered is the single Joy-Con's X (top face button)
+// on its own slot: the co-op hooks turn it into a Reserve Item drop in active
+// course gameplay only, everywhere else the mapped button stays what it is.
+[[nodiscard]] inline Nsmb2P2PadSample Nsmb2CoopPadFromSwitchNpad(
+    Sm3dlNativeGame::SwitchNpadStyleKind style, uint64_t rawButtons,
+    int32_t lx, int32_t ly, int32_t rx, int32_t ry,
+    const StarboardCtr::ButtonMappingTable& table) noexcept {
+    Nsmb2P2PadSample sample{};
+    StarboardCtr::CoopPortInput& out = sample.Port;
+    out.Joined = true;
+    out.Connected = style != Sm3dlNativeGame::SwitchNpadStyleKind::None;
+    if (!out.Connected) {
+        return sample;
+    }
+    constexpr uint32_t kHidX = 1U << 10U;
+    constexpr uint32_t kGbLeftStick = 1U << 7U;
+    constexpr uint32_t kGbRightStick = 1U << 8U;
+    const bool sideways = Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style);
+    const uint32_t gbMask = Sm3dlNativeGame::StripSingleJoyConSettingsStick(
+        Sm3dlNativeGame::MapSwitchNpadStyleButtonsToGamepadMask(
+            rawButtons, style, /*crossShoulders=*/false),
+        style);
+    const auto sticks = Sm3dlNativeGame::MapSwitchNpadStyleSticks(lx, ly, rx, ry, style);
+    const auto scale = [](int32_t v) noexcept {
+        const int32_t s = (v * 154) / 32767;
+        return static_cast<int16_t>(s < -154 ? -154 : (s > 154 ? 154 : s));
+    };
+    out.CirclePadX = scale(static_cast<int32_t>(sticks.LeftX));
+    out.CirclePadY = scale(static_cast<int32_t>(sticks.LeftY));
+    out.CStickX = scale(static_cast<int32_t>(sticks.RightX));
+    out.CStickY = scale(static_cast<int32_t>(sticks.RightY));
+    out.Sideways = sideways;
+    out.GuestButtons = table.Map(gbMask) |
+                       StarboardCtr::CoopCirclePadDirections(out.CirclePadX, out.CirclePadY);
+    sample.OwnSlotHid = table.OwnSlotHid(gbMask);
+    sample.R3Held = !sideways && (gbMask & kGbRightStick) != 0U && (gbMask & kGbLeftStick) == 0U;
+    out.ReserveItemTriggered = sideways && (sample.OwnSlotHid & kHidX) != 0U;
+    return sample;
+}
+// Active Button Mapping for a controller seat: uses the dedicated single
+// sideways Joy-Con profile when available in starboard-ctr and the seat is
+// held sideways, or the full-controller Button Mapping otherwise.
+[[nodiscard]] inline StarboardCtr::ButtonMappingTable Nsmb2ActiveButtonMappingForStyle(
+    bool sideways) noexcept {
+#if NSMB2_HAS_SINGLE_JOYCON_MAPPING
+    return sideways ? StarboardCtr::ActiveSingleJoyConButtonMapping()
+                    : StarboardCtr::ActiveButtonMapping();
+#else
+    (void)sideways;
+    return StarboardCtr::ActiveButtonMapping();
+#endif
+}
+
+[[nodiscard]] inline Nsmb2P2PadSample Nsmb2CoopPadFromSwitchNpad(
+    Sm3dlNativeGame::SwitchNpadStyleKind style, uint64_t rawButtons,
+    int32_t lx, int32_t ly, int32_t rx, int32_t ry) noexcept {
+    return Nsmb2CoopPadFromSwitchNpad(
+        style, rawButtons, lx, ly, rx, ry,
+        Nsmb2ActiveButtonMappingForStyle(Sm3dlNativeGame::IsSwitchNpadSidewaysStyle(style)));
+}
+[[nodiscard]] inline StarboardCtr::CoopPortInput Nsmb2CoopPortFromSwitchNpad(
+    Sm3dlNativeGame::SwitchNpadStyleKind style, uint64_t rawButtons,
+    int32_t lx, int32_t ly, int32_t rx, int32_t ry) noexcept {
+    return Nsmb2CoopPadFromSwitchNpad(style, rawButtons, lx, ly, rx, ry).Port;
+}
 
 // Translates a live co-op port sample (P2 Switch controller) into host
 // TitleOverlayButton bits for World Map Pause overlay navigation/confirm/cancel
@@ -92,7 +200,33 @@ inline constexpr std::array<StarboardCtr::TitleSettingOption, 2U> kNsmb2CoopCame
     {"Dynamic", std::nullopt},
 }};
 
-inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 10U> kNsmb2CoopSettingsRows{{
+// Camera distance (Solo AND 2P Co-op): option index -> base zoom multiplier via
+// Nsmb2DynamicCoopCamera::DistanceZoomForSetting (Normal 1.00x, Far 1.15x, Very far 1.28x).
+inline constexpr std::array<StarboardCtr::TitleSettingOption, 3U> kNsmb2CameraDistanceOptions{{
+    {"Normal", std::nullopt},
+    {"Far", "far"},
+    {"Very far", "very_far"},
+}};
+
+// Reserve Item trigger button for full controllers (Solo AND 2P Co-op):
+// option index -> Nsmb2ReserveItemTrigger (0 D-Pad Up, 1 Stick Up, 2 Minus, 3 R3).
+inline constexpr std::array<StarboardCtr::TitleSettingOption, 4U> kNsmb2ReserveItemButtonOptions{{
+    {"D-Pad Up", std::nullopt},
+    {"Stick Up", "stick_up"},
+    {"Minus", "minus"},
+    {"R3", "r3"},
+}};
+
+inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 13U> kNsmb2CoopSettingsRows{{
+    {"reserve_item_button",
+     "reserve_item_button",
+     "NSMB2_RESERVE_ITEM_BUTTON",
+     "Reserve item button",
+     "Choose which button drops your stored item in courses (Stick Up lets D-Pad Up enter doors and pipes cleanly; single Joy-Con always uses X)",
+     kNsmb2ReserveItemButtonOptions,
+     "Controls",
+     false,
+     nullptr},
     {"coop_enabled",
      "coop_enabled",
      "NSMB2_COOP",
@@ -120,6 +254,15 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 10U> kNsmb2CoopSe
      "Controls",
      false,
      nullptr},
+    {"camera_distance",
+     "camera_distance",
+     "NSMB2_CAMERA_DISTANCE",
+     "Camera distance",
+     "Pull the course camera back for a wider view in solo and co-op play (never past the edges of the level)",
+     kNsmb2CameraDistanceOptions,
+     "Display",
+     false,
+     nullptr},
     {"hud_show_lives",
      "hud_show_lives",
      "NSMB2_HUD_SHOW_LIVES",
@@ -134,6 +277,15 @@ inline constexpr std::array<StarboardCtr::TitleSettingRowSpec, 10U> kNsmb2CoopSe
      "NSMB2_HUD_SHOW_STAR_COINS",
      "Star Coins",
      "Show the Star Coin and Moon Coin slots during courses",
+     {},
+     "Display",
+     true,
+     "HUD"},
+    {"hud_show_coins",
+     "hud_show_coins",
+     "NSMB2_HUD_SHOW_COINS",
+     "Coins",
+     "Show the coin counter during courses",
      {},
      "Display",
      true,
@@ -315,6 +467,9 @@ class Nsmb2CoopHooks {
     };
 
     using Port1SourceFn = StarboardCtr::CoopPortInput (*)(void* context) noexcept;
+    // Like Port1SourceFn, plus the 3DS buttons held on their own slot (see
+    // Nsmb2P2PadSample). When set it takes precedence over the Port1 source.
+    using Port1SampleSourceFn = Nsmb2P2PadSample (*)(void* context) noexcept;
     using P1ZrSourceFn = bool (*)(void* context) noexcept;
     using P1ZlSourceFn = bool (*)(void* context) noexcept;
     using P1DpadUpSourceFn = bool (*)(void* context) noexcept;
@@ -479,6 +634,19 @@ class Nsmb2CoopHooks {
         return mDynamicCameraEnabled.load(std::memory_order_acquire);
     }
 
+    // Camera distance setting index (0 Normal, 1 Far, 2 Very far; anything else -> Normal).
+    void SetCameraDistance(uint8_t index) noexcept {
+        mCameraDistance.store(index <= 2U ? index : uint8_t{0U}, std::memory_order_release);
+    }
+
+    [[nodiscard]] uint8_t CameraDistance() const noexcept {
+        return mCameraDistance.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool CameraDistanceActive() const noexcept {
+        return CameraDistance() != 0U;
+    }
+
     void SetSoloCameraEnabled(bool enabled) noexcept {
         mSoloCameraEnabled.store(enabled, std::memory_order_release);
     }
@@ -570,6 +738,12 @@ class Nsmb2CoopHooks {
         mPort1Source = (fn != nullptr) ? fn : &DefaultPort1Source;
         mPort1Context = context;
     }
+    void SetPort1SampleSource(Port1SampleSourceFn fn, void* context) noexcept {
+        mPort1SampleSource = fn;
+        mPort1SampleContext = context;
+    }
+    // 3DS buttons P2 held on their own slot in the last poll.
+    [[nodiscard]] uint32_t LastPort1OwnSlotHid() const noexcept { return mLastPort1OwnSlotHid; }
 
     void SetP1ZrSource(P1ZrSourceFn fn, void* context) noexcept {
         mP1ZrSource = (fn != nullptr) ? fn : &DefaultP1ZrSource;
@@ -579,6 +753,31 @@ class Nsmb2CoopHooks {
     void SetP1ZlSource(P1ZlSourceFn fn, void* context) noexcept {
         mP1ZlSource = (fn != nullptr) ? fn : &DefaultP1ZlSource;
         mP1ZlContext = context;
+    }
+
+    // Player 1's single sideways Joy-Con A is currently mirrored into R as
+    // Spin Jump while no physical R / ZR is held: the 2P Bubble chord (L + R)
+    // then needs SL + SR, never SL + A.
+    void SetP1SpinFromFaceOnly(bool spinOnlyFromFace) noexcept {
+        mP1SpinFromFaceOnly.store(spinOnlyFromFace, std::memory_order_release);
+    }
+    [[nodiscard]] bool P1SpinFromFaceOnly() const noexcept {
+        return mP1SpinFromFaceOnly.load(std::memory_order_acquire);
+    }
+
+    void SetP1SidewaysJoyCon(bool sideways) noexcept {
+        mP1SidewaysJoyCon.store(sideways, std::memory_order_release);
+    }
+    [[nodiscard]] bool P1SidewaysJoyCon() const noexcept {
+        return mP1SidewaysJoyCon.load(std::memory_order_acquire);
+    }
+
+    void SetReserveItemTrigger(Nsmb2ReserveItemTrigger trigger) noexcept {
+        mReserveItemTrigger.store(static_cast<uint8_t>(trigger), std::memory_order_release);
+    }
+    [[nodiscard]] Nsmb2ReserveItemTrigger ReserveItemTrigger() const noexcept {
+        return Nsmb2ReserveItemTriggerFromSettingIndex(
+            static_cast<int>(mReserveItemTrigger.load(std::memory_order_acquire)));
     }
 
     void SetP1DpadUpSource(P1DpadUpSourceFn fn, void* context) noexcept {
@@ -629,7 +828,9 @@ class Nsmb2CoopHooks {
         }
         return mSupport == BuildSupport::NotChecked || !mStats.TitleMatchPatched ||
                !mStats.TitleModePatched || !mStats.WipeMgrPatched || EffectiveEnabled() ||
-               SoloCameraEnabled() || AlwaysReturnToMapEnabled() ||
+               SoloCameraEnabled() || CameraDistanceActive() ||
+               ReserveItemTrigger() != Nsmb2ReserveItemTrigger::DpadUp ||
+               AlwaysReturnToMapEnabled() ||
                AlwaysSaveOnMapEnabled() || AutosaveAfterLevelEnabled() ||
                mStats.RootTaskPatched || mStats.CoursePausePatched ||
                mStats.MapPauseSavePatched || mStats.CourseSceneExecPatched ||
@@ -744,6 +945,11 @@ class Nsmb2CoopHooks {
         mPrevP1DpadUpHeld = false;
         mPrevP2DpadUpHeld = false;
         mPrevP2SidewaysReserveHeld = false;
+        mPrevP2SidewaysSpinHeld = false;
+        mP2SidewaysReserveLatch = false;
+        mP2SidewaysSpinLatch = false;
+        mLastPort1R3Held = false;
+        mP1SpinFromFaceOnly.store(false, std::memory_order_release);
         mTitleCoopSelected.store(false, std::memory_order_release);
         mWorldMapCoopSelected.store(false, std::memory_order_release);
         mWorldMapCoopDisabledPending.store(false, std::memory_order_release);
@@ -897,7 +1103,8 @@ class Nsmb2CoopHooks {
 
         const bool wantCoopHooks = EffectiveEnabled() || mGuestCoopActive;
         const bool wantCoursePauseHook = wantCoopHooks || AlwaysReturnToMapEnabled();
-        const bool wantCameraHooks = wantCoopHooks || SoloCameraEnabled();
+        // Camera distance arms the StageCamera hooks in Solo courses too.
+        const bool wantCameraHooks = wantCoopHooks || SoloCameraEnabled() || CameraDistanceActive();
 
         if (wantCoopHooks) {
             if (mStats.WipeMgrPatched) {
@@ -1278,7 +1485,7 @@ class Nsmb2CoopHooks {
             static_cast<nsmb2_coop::Nsmb2SceneId>(mStats.LastSceneId) ==
                 nsmb2_coop::Nsmb2SceneId::Course;
         bool inCourse = inCoopCourse;
-        if (!inCourse && SoloCameraEnabled()) {
+        if (!inCourse && (SoloCameraEnabled() || CameraDistanceActive())) {
             uint16_t rawSceneId = mStats.LastSceneId;
             if (mem.Read16(
                     kAddr.SceneMgrStateAddr + nsmb2_coop::Nsmb2CoopOffsets::kSceneMgrCurrentId,
@@ -1299,6 +1506,10 @@ class Nsmb2CoopHooks {
                 nsmb2_coop::Nsmb2DynamicCameraSuspendReason::NotInCoopCourse;
             return origPc;
         }
+
+        // Camera distance (Normal / Far / Very far) for Solo AND 2P Co-op.
+        camIn.DistanceZoom =
+            nsmb2_coop::Nsmb2DynamicCoopCamera::DistanceZoomForSetting(CameraDistance());
 
         // Right-Stick course camera panning is disabled (matching NSMBUD's
         // automatic course camera framing; keeps 2P dynamic zoom and 16:9
@@ -2627,8 +2838,18 @@ class Nsmb2CoopHooks {
             return kAddr.RootTaskCalcOrigPc;
         }
 
-        mLastPort1 = (mPort1Source != nullptr) ? mPort1Source(mPort1Context)
-                                               : StarboardCtr::CoopPortInput{};
+        if (mPort1SampleSource != nullptr) {
+            const Nsmb2P2PadSample sample = mPort1SampleSource(mPort1SampleContext);
+            mLastPort1 = sample.Port;
+            mLastPort1OwnSlotHid = sample.OwnSlotHid;
+            mLastPort1R3Held = sample.R3Held;
+        } else {
+            mLastPort1 = (mPort1Source != nullptr) ? mPort1Source(mPort1Context)
+                                                   : StarboardCtr::CoopPortInput{};
+            mLastPort1OwnSlotHid =
+                Nsmb2OwnSlotHidFromMapping(mLastPort1, StarboardCtr::ActiveButtonMapping());
+            mLastPort1R3Held = false;
+        }
         const bool sessionSelected =
             mTitleCoopSelected.load(std::memory_order_acquire) ||
             mWorldMapCoopSelected.load(std::memory_order_acquire);
@@ -2888,6 +3109,8 @@ class Nsmb2CoopHooks {
                 }
                 if (onCourse || onWorldMap) {
                     const bool courseUnpaused = onCourse && !IsCoursePaused();
+                    const Nsmb2ReserveItemTrigger reserveTrigger = ReserveItemTrigger();
+                    const bool p1Sideways = P1SidewaysJoyCon();
                     const uint32_t zlTargetBit =
                         courseUnpaused
                             ? nsmb2_coop::kSeadBtnDown
@@ -2897,31 +3120,57 @@ class Nsmb2CoopHooks {
                     const bool zlHeldNow =
                         (zlTargetBit != 0U) && (mP1ZlSource != nullptr) &&
                         mP1ZlSource(mP1ZlContext);
-                    const bool dpadUpHeldNow =
+                    const bool reserveHeldNow =
                         courseUnpaused && (mP1DpadUpSource != nullptr) &&
                         mP1DpadUpSource(mP1DpadUpContext);
+                    const bool stripStickUpNow =
+                        courseUnpaused && !p1Sideways &&
+                        reserveTrigger == Nsmb2ReserveItemTrigger::StickUp;
                     // Skip all 5 SyncedPadP1 guest RAM reads on idle 1P frames
-                    // when none of ZR, ZL, or unpaused D-Pad Up is active/releasing!
+                    // when none of ZR, ZL, active reserve trigger, or StickUp stripping is needed!
                     if (zrHeldNow || mPrevP1ZrHeld || zlHeldNow || mPrevP1ZlBit != 0U ||
-                        dpadUpHeldNow || mPrevP1DpadUpHeld) {
+                        reserveHeldNow || mPrevP1DpadUpHeld || stripStickUpNow) {
                         nsmb2_coop::Nsmb2SyncedPad p1Pad{};
                         if (ReadSyncedPad(mem, kAddr.SyncedPadP1Addr, &p1Pad)) {
                             bool modified = MirrorP1ZrIntoPad(p1Pad, true);
                             modified = MirrorP1ZlIntoPad(p1Pad, zlTargetBit) || modified;
-                            if (courseUnpaused &&
-                                ((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) &
-                                 nsmb2_coop::kSeadBtnUp) != 0U) {
-                                p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
-                                p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
-                                p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
-                                modified = true;
+                            if (courseUnpaused && !p1Sideways) {
+                                if (reserveTrigger == Nsmb2ReserveItemTrigger::DpadUp) {
+                                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) &
+                                         nsmb2_coop::kSeadBtnUp) != 0U) {
+                                        p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
+                                        p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
+                                        p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
+                                        modified = true;
+                                    }
+                                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::StickUp) {
+                                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) &
+                                         nsmb2_coop::kSeadStickUp) != 0U ||
+                                        p1Pad.StickY > 0.0F) {
+                                        p1Pad.Hold &= ~nsmb2_coop::kSeadStickUp;
+                                        p1Pad.Trig &= ~nsmb2_coop::kSeadStickUp;
+                                        p1Pad.Release &= ~nsmb2_coop::kSeadStickUp;
+                                        if (p1Pad.StickY > 0.0F) {
+                                            p1Pad.StickY = 0.0F;
+                                        }
+                                        modified = true;
+                                    }
+                                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::Minus) {
+                                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) &
+                                         nsmb2_coop::kSeadBtnSelect) != 0U) {
+                                        p1Pad.Hold &= ~nsmb2_coop::kSeadBtnSelect;
+                                        p1Pad.Trig &= ~nsmb2_coop::kSeadBtnSelect;
+                                        p1Pad.Release &= ~nsmb2_coop::kSeadBtnSelect;
+                                        modified = true;
+                                    }
+                                }
                             }
                             if (modified) {
                                 WriteSyncedPad(mem, kAddr.SyncedPadP1Addr, p1Pad);
                             }
                         }
                     }
-                    mPrevP1DpadUpHeld = dpadUpHeldNow;
+                    mPrevP1DpadUpHeld = reserveHeldNow;
                 } else {
                     mPrevP1ZrHeld = false;
                     mPrevP1ZlBit = 0U;
@@ -2989,23 +3238,69 @@ class Nsmb2CoopHooks {
             mPrevP1ZrHeld = false;
             mPrevP1ZlBit = 0U;
         }
-        const bool p1DpadUpRaw =
-            ((mP1DpadUpSource != nullptr) && mP1DpadUpSource(mP1DpadUpContext)) ||
-            (haveP1Pad && ((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadBtnUp) != 0U);
+        const Nsmb2ReserveItemTrigger reserveTrigger = ReserveItemTrigger();
+        const bool p1Sideways = P1SidewaysJoyCon();
+        const bool p1SourceReserve =
+            (mP1DpadUpSource != nullptr) && mP1DpadUpSource(mP1DpadUpContext);
+        bool p1PadReserve = false;
+        if (haveP1Pad && !p1Sideways) {
+            switch (reserveTrigger) {
+            case Nsmb2ReserveItemTrigger::DpadUp:
+                p1PadReserve = ((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadBtnUp) != 0U;
+                break;
+            case Nsmb2ReserveItemTrigger::StickUp:
+                p1PadReserve =
+                    IsNsmb2StickUpReserveActive(p1Pad.StickX, p1Pad.StickY) ||
+                    (((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadStickUp) != 0U &&
+                     p1Pad.StickX == 0.0F && p1Pad.StickY == 0.0F);
+                break;
+            case Nsmb2ReserveItemTrigger::Minus:
+                p1PadReserve = ((p1Pad.Hold | p1Pad.Trig) & nsmb2_coop::kSeadBtnSelect) != 0U;
+                break;
+            case Nsmb2ReserveItemTrigger::R3:
+                p1PadReserve = false;
+                break;
+            }
+        }
+        const bool p1ReserveRaw = p1SourceReserve || p1PadReserve;
         if (haveP1Pad && inCourse && !coursePaused) {
-            if (p1DpadUpRaw && !mPrevP1DpadUpHeld && !inToadHouse) {
+            if (p1ReserveRaw && !mPrevP1DpadUpHeld && !inToadHouse) {
                 p1Reserve = true;
                 ++mStats.P1ReserveItems;
             }
-            // Strip ONLY physical 3DS D-Pad Up (0x00010000); preserve kSeadStickUp
-            // (0x00100000) and StickY so L-Stick Up enters doors/vines/up-pipes natively!
-            if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) & nsmb2_coop::kSeadBtnUp) != 0U) {
-                p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
-                p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
-                p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
-                p1PadDirty = true;
+            if (!p1Sideways) {
+                if (reserveTrigger == Nsmb2ReserveItemTrigger::DpadUp) {
+                    // Strip ONLY physical 3DS D-Pad Up (0x00010000); preserve kSeadStickUp
+                    // (0x00100000) and StickY so L-Stick Up enters doors/vines/up-pipes natively!
+                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) & nsmb2_coop::kSeadBtnUp) != 0U) {
+                        p1Pad.Hold &= ~nsmb2_coop::kSeadBtnUp;
+                        p1Pad.Trig &= ~nsmb2_coop::kSeadBtnUp;
+                        p1Pad.Release &= ~nsmb2_coop::kSeadBtnUp;
+                        p1PadDirty = true;
+                    }
+                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::StickUp) {
+                    // Strip ONLY Left Stick Up (kSeadStickUp + positive StickY); preserve D-Pad Up!
+                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) & nsmb2_coop::kSeadStickUp) != 0U ||
+                        p1Pad.StickY > 0.0F) {
+                        p1Pad.Hold &= ~nsmb2_coop::kSeadStickUp;
+                        p1Pad.Trig &= ~nsmb2_coop::kSeadStickUp;
+                        p1Pad.Release &= ~nsmb2_coop::kSeadStickUp;
+                        if (p1Pad.StickY > 0.0F) {
+                            p1Pad.StickY = 0.0F;
+                        }
+                        p1PadDirty = true;
+                    }
+                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::Minus) {
+                    if (((p1Pad.Hold | p1Pad.Trig | p1Pad.Release) & nsmb2_coop::kSeadBtnSelect) != 0U) {
+                        p1Pad.Hold &= ~nsmb2_coop::kSeadBtnSelect;
+                        p1Pad.Trig &= ~nsmb2_coop::kSeadBtnSelect;
+                        p1Pad.Release &= ~nsmb2_coop::kSeadBtnSelect;
+                        p1PadDirty = true;
+                    }
+                }
             }
-            if (nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
+            if (!P1SpinFromFaceOnly() &&
+                nsmb2_coop::DetectChordRisingEdge(p1Pad.Hold, p1Pad.Trig,
                                                   nsmb2_coop::kSeadBubbleChord)) {
                 p1Bubble = true;
                 mP1ChordLatched = true;
@@ -3020,34 +3315,107 @@ class Nsmb2CoopHooks {
         } else {
             mP1ChordLatched = false;
         }
-        mPrevP1DpadUpHeld = inCourse ? p1DpadUpRaw : false;
+        mPrevP1DpadUpHeld = inCourse ? p1ReserveRaw : false;
 
         // 3. Translate P2 Switch controller into native 20-byte SyncedPad[1]:
         //    - P2 ZL (HID bit 14) -> D-Pad Down (Ground Pound / Crouch) in-course
         //      (stripping kHidKeyZl so ZL never triggers kSeadBtnL!).
         //    - P2 ZR (HID bit 15) -> R (Spin / Twirl).
-        //    - P2 D-Pad Up (upright) or sideways stick-click -> Reserve Item drop
-        //      (stripping ONLY kHidKeyDpadUp during unpaused courses so P2 L-Stick Up
-        //      enters doors/vines/up-pipes natively while D-Pad Up never enters doors!).
+        //    - P2 Reserve Item trigger (full controller follows reserve_item_button:
+        //      D-Pad Up / Stick Up / Minus / R3; single sideways Joy-Con always X),
+        //      stripping ONLY the active trigger's guest direction/button during
+        //      unpaused courses so the remaining direction enters doors/pipes cleanly!
         //    - P2 + (Start; or +/- on sideways Joy-Con) -> Pause on Course & World Map.
         //    - During native guest pause/confirm menus, pass P2 D-pad/Stick/A/B live
         //      into SyncedPad[0] so P2 can fully navigate/confirm/cancel!
+        constexpr uint32_t kHidKeySelect = 1U << 2U;
         constexpr uint32_t kHidKeyDpadUp = 1U << 6U;
         constexpr uint32_t kHidKeyDpadDown = 1U << 7U;
         constexpr uint32_t kHidKeyZl = 1U << 14U;
         constexpr uint32_t kHidKeyZr = 1U << 15U;
         constexpr uint32_t kHidKeyR = 1U << 8U;
+        constexpr uint32_t kHidKeyA = 1U << 0U;
+        constexpr uint32_t kHidKeyX = 1U << 10U;
+        constexpr uint32_t kHidKeyStickUp = 1U << 30U;
         uint32_t p2RawHid = mLastPort1.GuestButtons | mLastPort1.TapLatchedButtons;
         const bool p2RawDpadUp = (p2RawHid & kHidKeyDpadUp) != 0U;
+        const bool p2RawSelect = (p2RawHid & kHidKeySelect) != 0U;
+        const bool p2RawStickUp =
+            IsNsmb2CirclePadUpReserveActive(mLastPort1.CirclePadX, mLastPort1.CirclePadY) ||
+            ((p2RawHid & kHidKeyStickUp) != 0U &&
+             mLastPort1.CirclePadX == 0 && mLastPort1.CirclePadY == 0);
+        const bool p2RawR3 = mLastPort1R3Held;
+        bool p2FullReserveNow = false;
+        if (!mLastPort1.Sideways) {
+            switch (reserveTrigger) {
+            case Nsmb2ReserveItemTrigger::DpadUp:  p2FullReserveNow = p2RawDpadUp;  break;
+            case Nsmb2ReserveItemTrigger::StickUp: p2FullReserveNow = p2RawStickUp; break;
+            case Nsmb2ReserveItemTrigger::Minus:   p2FullReserveNow = p2RawSelect;  break;
+            case Nsmb2ReserveItemTrigger::R3:      p2FullReserveNow = p2RawR3;      break;
+            }
+        }
         const bool p2ZlHeld = (p2RawHid & kHidKeyZl) != 0U;
+        // Single sideways Joy-Con (P2) in active course gameplay, like P1's:
+        //   X (top face button) -> Drop Reserve Item (stripped, never Run),
+        //   A (right face button) -> Spin Jump (R; never a second Jump),
+        //   B Jump / Swim, Y Run / Fireball / Grab, SL / SR Spin, SL + SR Bubble.
+        // Only fresh presses inside active gameplay take the new meaning; a
+        // latched button stays stripped until released (also across Pause).
+        const bool p2Live = mLastPort1.Joined && mLastPort1.Connected;
+        const bool p2SidewaysCourse = p2Live && mLastPort1.Sideways && inCourse && !coursePaused;
+        // Both only while the button is on its own slot in the active Button
+        // Mapping (exact parity with P1): a rebound X / A keeps its new meaning.
+        const uint32_t p2OwnSlot = mLastPort1OwnSlotHid;
+        const bool p2SidewaysX = p2Live && mLastPort1.Sideways && (p2OwnSlot & kHidKeyX) != 0U;
+        const bool p2SidewaysA = p2Live && mLastPort1.Sideways && (p2RawHid & kHidKeyA) != 0U &&
+                                 (p2OwnSlot & kHidKeyA) != 0U;
+        bool p2SidewaysReserveEdge = false;
+        if (!p2SidewaysX) {
+            mP2SidewaysReserveLatch = false;
+        } else if (p2SidewaysCourse && !mPrevP2SidewaysReserveHeld) {
+            mP2SidewaysReserveLatch = true;
+            p2SidewaysReserveEdge = true;
+        }
+        mPrevP2SidewaysReserveHeld = p2SidewaysX;
+        if (!p2SidewaysA) {
+            mP2SidewaysSpinLatch = false;
+        } else if (p2SidewaysCourse && !inToadHouse && !mPrevP2SidewaysSpinHeld) {
+            mP2SidewaysSpinLatch = true;
+        }
+        mPrevP2SidewaysSpinHeld = p2SidewaysA;
+        bool p2SpinFromFaceOnly = false;
+        if (mP2SidewaysReserveLatch) {
+            p2RawHid &= ~kHidKeyX;
+        }
+        if (mP2SidewaysSpinLatch) {
+            p2RawHid &= ~kHidKeyA;
+            if (p2SidewaysCourse) {
+                p2SpinFromFaceOnly = (p2RawHid & (kHidKeyR | kHidKeyZr)) == 0U;
+                p2RawHid |= kHidKeyR;
+            }
+        }
+        int16_t p2CirclePadY = mLastPort1.CirclePadY;
         if (inCourse) {
             p2RawHid &= ~kHidKeyZl;
             if (p2ZlHeld && !coursePaused) {
                 p2RawHid |= kHidKeyDpadDown;
             }
-            if (!coursePaused || mLastPort1.Sideways) {
-                // Strip ONLY physical D-Pad Up (bit 6); keep CirclePadY & bit 30 intact!
+            if (mLastPort1.Sideways) {
+                // Single sideways Joy-Con has no D-Pad; keep stray D-Pad Up stripped.
                 p2RawHid &= ~kHidKeyDpadUp;
+            } else if (!coursePaused) {
+                if (reserveTrigger == Nsmb2ReserveItemTrigger::DpadUp) {
+                    // Strip ONLY physical D-Pad Up (bit 6); keep CirclePadY & bit 30 intact!
+                    p2RawHid &= ~kHidKeyDpadUp;
+                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::StickUp) {
+                    // Strip ONLY Left Stick Up (bit 30 + positive CirclePadY); keep D-Pad Up intact!
+                    p2RawHid &= ~kHidKeyStickUp;
+                    if (p2CirclePadY > 0) {
+                        p2CirclePadY = 0;
+                    }
+                } else if (reserveTrigger == Nsmb2ReserveItemTrigger::Minus) {
+                    p2RawHid &= ~kHidKeySelect;
+                }
             }
         }
         if ((p2RawHid & kHidKeyZr) != 0U) {
@@ -3059,7 +3427,7 @@ class Nsmb2CoopHooks {
             mLastPort1.Connected,
             p2RawHid,
             mLastPort1.CirclePadX,
-            mLastPort1.CirclePadY,
+            p2CirclePadY,
             false,
             false);
 
@@ -3068,7 +3436,8 @@ class Nsmb2CoopHooks {
         if (inCourse) {
             if (mP2State.Joined && mP2State.Connected) {
                 if (!coursePaused) {
-                    if (nsmb2_coop::DetectChordRisingEdge(mP2State.Pad.Hold, mP2State.Pad.Trig,
+                    if (!p2SpinFromFaceOnly &&
+                        nsmb2_coop::DetectChordRisingEdge(mP2State.Pad.Hold, mP2State.Pad.Trig,
                                                           nsmb2_coop::kSeadBubbleChord)) {
                         p2Bubble = true;
                         mP2ChordLatched = true;
@@ -3078,26 +3447,22 @@ class Nsmb2CoopHooks {
                     } else if ((mP2State.Pad.Hold & nsmb2_coop::kSeadBubbleChord) == 0U) {
                         mP2ChordLatched = false;
                     }
-                    // Rising edge of D-Pad Up on upright controllers OR stick-click on
-                    // sideways single Joy-Con drops P2's independent Reserve Item cleanly.
-                    const bool p2DpadReserve =
-                        !mLastPort1.Sideways && p2RawDpadUp && !mPrevP2DpadUpHeld;
-                    const bool p2SidewaysReserve =
-                        mLastPort1.Sideways && mLastPort1.ReserveItemTriggered &&
-                        !mPrevP2SidewaysReserveHeld;
-                    if ((p2DpadReserve || p2SidewaysReserve) && !inToadHouse) {
+                    // Rising edge of active Reserve Item trigger on upright controllers
+                    // OR X on a sideways single Joy-Con drops P2's independent Reserve Item.
+                    const bool p2FullReserve =
+                        !mLastPort1.Sideways && p2FullReserveNow && !mPrevP2DpadUpHeld;
+                    const bool p2SidewaysReserve = p2SidewaysReserveEdge;
+                    if ((p2FullReserve || p2SidewaysReserve) && !inToadHouse) {
                         p2Reserve = true;
                         ++mStats.P2ReserveItems;
                     }
                 } else {
                     mP2ChordLatched = false;
                 }
-                mPrevP2DpadUpHeld = p2RawDpadUp;
-                mPrevP2SidewaysReserveHeld = mLastPort1.ReserveItemTriggered;
+                mPrevP2DpadUpHeld = p2FullReserveNow;
             } else {
                 mP2ChordLatched = false;
                 mPrevP2DpadUpHeld = false;
-                mPrevP2SidewaysReserveHeld = false;
                 // Mid-course P2 leave or temporary controller disconnect: PlayerMgr +0x50
                 // (mActiveMask) bit 1 is 1 while Luigi is alive & unbubbled and cleared by
                 // PlayerObject::onEnterBubble (0x002724DC), so pulsing P2 Bubble while bit 1
@@ -3110,7 +3475,6 @@ class Nsmb2CoopHooks {
         } else {
             mP2ChordLatched = false;
             mPrevP2DpadUpHeld = false;
-            mPrevP2SidewaysReserveHeld = false;
         }
 
         // Allow P2 to open/close Pause on both Courses and the World Map
@@ -3342,6 +3706,7 @@ class Nsmb2CoopHooks {
     std::atomic<bool> mSettingsEnabled{false};
     std::atomic<bool> mPlayerCollisionEnabled{true}; // Default: Vanilla (1)
     std::atomic<bool> mDynamicCameraEnabled{true};   // Default: Dynamic (1)
+    std::atomic<uint8_t> mCameraDistance{0U};        // Default: Normal (0)
     std::atomic<bool> mSoloCameraEnabled{false};     // Enabled by runtime for 16:9 narrow-room centering
     std::atomic<bool> mAlwaysReturnToMap{false};     // QoL: unlock Return to Map on uncleared courses
     std::atomic<bool> mAlwaysSaveOnMap{false};       // QoL: unlock Save on World Map before W6 Bowser
@@ -3388,7 +3753,17 @@ class Nsmb2CoopHooks {
     bool mPrevP1DpadUpHeld = false;
     bool mPrevP2DpadUpHeld = false;
     bool mPrevP2SidewaysReserveHeld = false;
+    bool mPrevP2SidewaysSpinHeld = false;
+    bool mP2SidewaysReserveLatch = false;
+    bool mP2SidewaysSpinLatch = false;
+    std::atomic<bool> mP1SpinFromFaceOnly{false};
+    std::atomic<bool> mP1SidewaysJoyCon{false};
+    std::atomic<uint8_t> mReserveItemTrigger{0U};
     Port1SourceFn mPort1Source = &DefaultPort1Source;
+    Port1SampleSourceFn mPort1SampleSource = nullptr;
+    void* mPort1SampleContext = nullptr;
+    uint32_t mLastPort1OwnSlotHid = 0U;
+    bool mLastPort1R3Held = false;
     void* mPort1Context = nullptr;
     P1ZrSourceFn mP1ZrSource = &DefaultP1ZrSource;
     void* mP1ZrContext = nullptr;

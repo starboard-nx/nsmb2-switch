@@ -129,7 +129,7 @@ void Nsmb2InstallGraphicsDefaultsOutOfLine() noexcept;
 [[nodiscard]] bool Nsmb2SeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept;
 void Nsmb2SeedExtraFragmentStatesOnSwitch() noexcept;
 
-// Phase 1 boot-time RomFS mount hook: preloads the <= 24 MiB sync boot prefix
+// Phase 1 boot-time RomFS mount hook: preloads the <= 4 MiB sync boot prefix
 // into CtrLayeredRomFs static memory extents (overlapped on romFsSetupThread)
 // and registers NSMB2's 16-frame 4x AI gold coin dynamic-atlas sub-tile
 // replacement rules from the player's own /Unit/J_*.sarc.
@@ -138,7 +138,7 @@ void BuildNsmb2VirtualRomFsAndSubTileRules(
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
 
 // Phase 2 metadata-only async boot RomFS warm planner: queues the remaining
-// hot NSMB2 RomFS archives (up to the active RAM tier budget: ~89 MiB on Full
+// hot NSMB2 RomFS archives (up to the active RAM tier budget: ~109 MiB on Full
 // 116 MiB Switch sessions) for non-blocking background warming into the shared
 // 192 MiB CtrRomFsBlockCache with zero payload reads on the boot critical path.
 void PlanNsmb2BootRomFsWarm(

@@ -78,11 +78,39 @@ void DrawSwitchDpadUpBadge(Canvas& canvas, float cx, float cy, float radius,
     canvas.FillCircle(cx, cy, arm * 0.42F, ScaleAlpha(Rgba(26, 30, 42, 220), alpha));
 }
 
+// Draws a crisp Switch Left Stick Up badge (matching Switch charcoal + warm rim
+// palette: bold pure-white upward arrow over a two-tone analog thumbstick dome).
+void DrawSwitchStickUpBadge(Canvas& canvas, float cx, float cy, float radius,
+                            float s, float alpha) noexcept {
+    const float rad = std::max(5.0F, radius);
+    const float rimW = std::max(1.0F, 1.05F * s);
+    canvas.FillCircle(cx, cy + 1.0F * s, rad, ScaleAlpha(Rgba(10, 12, 18, 145), alpha));
+    canvas.FillCircle(cx, cy, rad, ScaleAlpha(Rgba(18, 22, 32, 224), alpha));
+    canvas.StrokeCircle(cx, cy, rad, ScaleAlpha(Rgba(248, 240, 210, 224), alpha), rimW);
+
+    // Crisp upward arrow above the analog stick dome.
+    const uint32_t litUp = ScaleAlpha(Rgba(255, 255, 255, 255), alpha);
+    canvas.FillTriangle(
+        cx, cy - rad * 0.78F,
+        cx - rad * 0.38F, cy - rad * 0.32F,
+        cx + rad * 0.38F, cy - rad * 0.32F,
+        litUp);
+
+    // Analog thumbstick cap below center (clean separation from arrow base).
+    const float stickCy = cy + rad * 0.24F;
+    const float stickR = rad * 0.42F;
+    canvas.FillCircle(cx, stickCy, stickR, ScaleAlpha(Rgba(170, 178, 194, 240), alpha));
+    canvas.FillCircle(cx, stickCy, stickR * 0.68F, ScaleAlpha(Rgba(68, 76, 94, 236), alpha));
+    canvas.StrokeCircle(cx, stickCy, stickR, ScaleAlpha(Rgba(248, 248, 252, 235), alpha),
+                        std::max(1.0F, 0.95F * s));
+}
+
 // Draws a compact Switch button-cap badge with soft dark circle backing (SM3DL style).
 void DrawCompactSwitchBadge(Canvas& canvas, uint32_t buttonBit, float cx, float cy,
                             float glyphSize, float s, float alpha) noexcept {
     const bool wide = (buttonBit == B::ZL || buttonBit == B::ZR ||
-                       buttonBit == B::L || buttonBit == B::R);
+                       buttonBit == B::L || buttonBit == B::R ||
+                       buttonBit == B::L3 || buttonBit == B::R3);
     if (wide) {
         const float pw = glyphSize * 1.44F;
         const float ph = glyphSize * 0.88F;
@@ -112,12 +140,38 @@ void DrawCompactSwitchBadge(Canvas& canvas, uint32_t buttonBit, float cx, float 
     return StarboardCtr::ComputeCenteredInkOrigin(ink, cx, cy);
 }
 
+// Reserve Item hint badge matching the active trigger: D-Pad Up cross, Left
+// Stick Up dome+arrow, Minus (-) cap, R3 wide pill cap, or X cap for single
+// sideways Joy-Con.
+void DrawReserveHintBadge(Canvas& canvas, Nsmb2ReserveBadgeKind kind, float cx, float cy,
+                          float radius, float s, float alpha) noexcept {
+    const float rad = std::max(5.0F, radius);
+    switch (kind) {
+    case Nsmb2ReserveBadgeKind::DpadUp:
+        DrawSwitchDpadUpBadge(canvas, cx, cy, rad, s, alpha);
+        return;
+    case Nsmb2ReserveBadgeKind::StickUp:
+        DrawSwitchStickUpBadge(canvas, cx, cy, rad, s, alpha);
+        return;
+    case Nsmb2ReserveBadgeKind::Minus:
+        DrawCompactSwitchBadge(canvas, B::Minus, cx, cy, rad / 0.56F, s, alpha);
+        return;
+    case Nsmb2ReserveBadgeKind::R3:
+        DrawCompactSwitchBadge(canvas, B::R3, cx, cy, rad / 0.50F, s, alpha);
+        return;
+    case Nsmb2ReserveBadgeKind::X:
+        DrawCompactSwitchBadge(canvas, B::X, cx, cy, rad / 0.56F, s, alpha);
+        return;
+    }
+}
+
 // Draws a compact Switch button-cap + label hint pair, returning total width consumed.
 float DrawSwitchHintPair(Canvas& canvas, uint32_t buttonBit, std::string_view label,
                          float x, float cy, float glyphSize, float fontSize,
                          uint32_t textCol, float s, float alpha) noexcept {
     const bool wide = (buttonBit == B::ZL || buttonBit == B::ZR ||
-                       buttonBit == B::L || buttonBit == B::R);
+                       buttonBit == B::L || buttonBit == B::R ||
+                       buttonBit == B::L3 || buttonBit == B::R3);
     const float halfW = wide ? glyphSize * 0.72F : glyphSize * 0.52F;
     canvas.ButtonGlyph(buttonBit, x + halfW, cy, glyphSize, alpha);
     const float textX = x + halfW * 2.0F + 6.0F * s;
@@ -860,13 +914,28 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         }
     }
 
+    // Single sideways Joy-Con face buttons (see SetP1SidewaysJoyCon): fresh
+    // presses are tracked here so a button already held when a scene starts
+    // (A held from entering a course on the map) never takes a new meaning.
+    mSidewaysSpinHeld = false;
+    mSidewaysReserveHeld = false;
+    const bool sidewaysXHeld = mP1Sideways && SidewaysFaceHeld(input, B::X);
+    const bool sidewaysAHeld = mP1Sideways && SidewaysFaceHeld(input, B::A);
+    const bool sidewaysXFresh = sidewaysXHeld && (mPrevSidewaysFaceMask & B::X) == 0U;
+    const bool sidewaysAFresh = sidewaysAHeld && (mPrevSidewaysFaceMask & B::A) == 0U;
+    mPrevSidewaysFaceMask = (sidewaysXHeld ? B::X : 0U) | (sidewaysAHeld ? B::A : 0U);
+
     // Minus (-) toggles the full real 3DS CourseSelect_00 world graph on World Map
     // (decoupled from HideHud so Show HUD = Off never breaks World Map travel!).
+    // A single sideways Joy-Con has no Select: its X (top face button) does it.
     if (onWorldMap && !worldMapWipeActive && !input.SettingsMenuOpen && !input.Blocked &&
         (!snap.Valid ? !input.LowerScreenShown : true)) {
-        if ((pressedButtons & B::Minus) != 0U) {
+        const bool worldMapModal = snap.Valid && (IsPanelVisible(snap.CoursePauseTopState) ||
+                                                  IsPanelVisible(snap.CommonWindowState));
+        const bool sidewaysToggle = sidewaysXFresh && !worldMapModal && !input.DialogVisible;
+        if ((pressedButtons & B::Minus) != 0U || sidewaysToggle) {
             mFullWorldMapOpen = !mFullWorldMapOpen;
-            res.SwallowButtons |= B::Minus;
+            res.SwallowButtons |= sidewaysToggle ? B::X : B::Minus;
             if (mFullWorldMapOpen) {
                 mWorldMapCursor = ResolveInitialWorldMapCursor(snap);
             }
@@ -1019,7 +1088,8 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         if (!input.SettingsMenuOpen && !input.Blocked) {
             res.SwallowSticks = true;
             res.SwallowButtons |= (B::Up | B::Down | B::Left | B::Right |
-                                   B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR);
+                                   B::A | B::B | B::Minus | B::L | B::R | B::ZL | B::ZR |
+                                   (mP1Sideways ? B::X : 0U));
 
             if ((pressedButtons & B::B) != 0U) {
                 mFullWorldMapOpen = false;
@@ -1231,10 +1301,11 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
         // Score is enabled.
         const bool isCoinRush = snap.Valid && snap.CourseIsCoinRush;
         const auto topLeftCompact = ComputeTopLeftHudCompactOffsets(
-            mHudVis.ShowLives, mHudVis.ShowStarCoins, isCoinRush);
+            mHudVis.ShowLives, mHudVis.ShowStarCoins, isCoinRush, mHudVis.ShowCoins);
         // Compact Top-Left Coins (UpperHudRegions[0]: 1P & 2P Coins) and the 2P
         // Coins golden underline (UpperHudRegions[14]: P_Coin2PBase) upward cleanly
-        // when Lives and/or Star Coins are hidden.
+        // when Lives and/or Star Coins are hidden, or park both off screen when
+        // Coins is hidden.
         res.UpperHudRegionOffsetY[0] = topLeftCompact.CoinsOffsetY;
         res.UpperHudRegionOffsetY[14] = topLeftCompact.CoinsOffsetY;
         if (isCoinRush) {
@@ -1325,9 +1396,54 @@ StarboardCtr::TitleOverlayInputResult Nsmb2NsmbudOverlay::HandleInput(
             input.UpperFadeAlpha < 0.05F) ||
            (!snap.Valid && input.LowerHudPresent && !input.LowerScreenShown &&
             !input.DialogVisible && input.UpperFadeAlpha < 0.05F && courseActiveSeen))));
-    if (allowCourseReserveDpadUp && (input.DpadHeld & B::Up) != 0U) {
-        res.SwallowButtons |= B::Up;
-        if (!(mSnap.Valid && mSnap.IsToadHouse)) {
+    // Single sideways Joy-Con in active course gameplay: X = Drop Reserve Item
+    // (stripped from the guest so it never Runs / throws a Fireball) and A =
+    // Spin Jump (stripped from the guest; the caller mirrors it into R, so SL /
+    // SR keep spinning and SL + SR stays the 2P Bubble). B stays Jump and Swim,
+    // Y stays Run / Fireball / Grab. Toad Houses keep A as a plain Jump.
+    const bool inToadHouse = mSnap.Valid && mSnap.IsToadHouse;
+    const bool sidewaysCourse = mP1Sideways && allowCourseReserveDpadUp && !input.DialogVisible;
+    if (!sidewaysXHeld) {
+        mSidewaysReserveLatch = false;
+    } else if (sidewaysXFresh && sidewaysCourse) {
+        mSidewaysReserveLatch = true;
+    }
+    if (!sidewaysAHeld) {
+        mSidewaysSpinLatch = false;
+    } else if (sidewaysAFresh && sidewaysCourse && !inToadHouse) {
+        mSidewaysSpinLatch = true;
+    }
+    // A latched button stays hidden from the guest until released (also if
+    // the course pauses meanwhile), so it never reaches the pause menu as A / X.
+    if (mSidewaysReserveLatch) {
+        res.SwallowButtons |= B::X;
+    }
+    if (mSidewaysSpinLatch) {
+        res.SwallowButtons |= B::A;
+    }
+    mSidewaysReserveHeld = mSidewaysReserveLatch && sidewaysCourse;
+    mSidewaysSpinHeld = mSidewaysSpinLatch && sidewaysCourse;
+
+    const bool fullReserveActive =
+        allowCourseReserveDpadUp && !mP1Sideways &&
+        IsFullControllerReserveTriggerHeld(input, mReserveItemTrigger);
+    if (fullReserveActive || mSidewaysReserveHeld) {
+        if (fullReserveActive) {
+            switch (mReserveItemTrigger) {
+            case Nsmb2ReserveItemTrigger::DpadUp:
+                res.SwallowButtons |= B::Up;
+                break;
+            case Nsmb2ReserveItemTrigger::StickUp:
+                res.SwallowSticks = true;
+                break;
+            case Nsmb2ReserveItemTrigger::Minus:
+                res.SwallowButtons |= B::Minus;
+                break;
+            case Nsmb2ReserveItemTrigger::R3:
+                break;
+            }
+        }
+        if (!inToadHouse) {
             res.GuestTouch = true;
             if (mSnap.Valid && mSnap.CourseIsCoinRush) {
                 res.GuestTouchX = kReserveCoinRushTouchX;
@@ -1443,8 +1559,6 @@ Nsmb2NsmbudOverlay::BuildPreloadedAssetBundle() noexcept {
         cache, "Layout/StarCoin_00.arc", "km_StarCoin40_00.bclim", 128U);
     bundle.MoonCoinGold = LoadDarcBclimPixels(
         cache, "Layout/StarCoin_00.arc", "km_MoonCoin40_00.bclim", 128U);
-    bundle.BubbleIcon = LoadDarcBclimPixels(
-        cache, "Layout/BubbleIcon.arc", "ht_Bubble_00.bclim", 128U);
 
     // Real NSMB2 CommonWindowA 3DS Pause button slices colorized with exact
     // CommonWindowA_00.bclyt CLYT Black=(114,61,10) / White=(255,255,255).
@@ -1535,7 +1649,6 @@ void Nsmb2NsmbudOverlay::UploadPreloadedBundle(PreloadedAssetBundle& bundle) noe
     upload(mTexStarCoinSlot, bundle.StarCoinSlot);
     upload(mTexStarCoinGold, bundle.StarCoinGold);
     upload(mTexMoonCoinGold, bundle.MoonCoinGold);
-    upload(mTexBubbleIcon, bundle.BubbleIcon);
     upload(mTexReserveRing, bundle.ReserveRing);
     upload(mTexPauseCardBg, bundle.PauseCardBg);
     upload(mTexPauseCardBgCompact, bundle.PauseCardBgCompact);
@@ -1678,7 +1791,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
     if (showStarCoins) {
         const float starCoinOffsetY = ComputeTopLeftHudCompactOffsets(
             mHudVis.ShowLives, mHudVis.ShowStarCoins,
-            mSnap.Valid && mSnap.CourseIsCoinRush).StarCoinsOffsetY;
+            mSnap.Valid && mSnap.CourseIsCoinRush, mHudVis.ShowCoins).StarCoinsOffsetY;
         for (size_t i = 0U; i < 3U; ++i) {
             slotGeom[i] = ComputeStarCoinSlotRect(i, w, h, mIs2PCourse, hs, starCoinOffsetY);
             if (mCollected[i]) {
@@ -1854,7 +1967,7 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             ? (cx - outerR * 0.72F)
             : (cx + outerR * 0.72F);
         const float badgeCy = cy + outerR * 0.72F;
-        DrawSwitchDpadUpBadge(canvas, badgeCx, badgeCy, badgeR, sHud, 0.98F);
+        DrawReserveHintBadge(canvas, ReserveBadgeKind(p), badgeCx, badgeCy, badgeR, sHud, 0.98F);
 
         if (mIs2PCourse) {
             const float tagR = 4.2F * scale * hs;
@@ -1869,55 +1982,6 @@ void Nsmb2NsmbudOverlay::DrawCourseHud(Canvas& canvas, double seconds) noexcept 
             canvas.StrokeCircle(tagCx, tagCy, tagR, Rgba(255, 250, 232, 235), std::max(1.0F, 1.0F * sHud));
             const float fSz = tagR * 1.38F;
             canvas.TextCentered(Font::Title, fSz, tagCx, tagCy, kColWhite, tagText);
-        }
-    }
-
-    // Pass 6b: 2P Co-op Bubble HUD medallion directly above each player's Reserve
-    // medallion using original 3DS BubbleIcon_00 (ht_Bubble_00.bclim) + compact
-    // "L+R" chord pill so both players always see the Bubble action indicator!
-    if (showReserve && mIs2PCourse) {
-        for (uint8_t p = 0U; p < 2U; ++p) {
-            const Rect br = ComputeBubbleBadgeRect(w, h, p, hs);
-            if (!br.Valid()) {
-                continue;
-            }
-            const float bcx = br.X + br.W * 0.5F;
-            const float bcy = br.Y + br.H * 0.5F;
-            const float bRad = br.W * 0.5F;
-            const bool isRightCorner = (p == 1U);
-            const uint32_t rimCol = (p == 0U)
-                ? Rgba(236, 72, 64, 224)
-                : Rgba(64, 206, 94, 224);
-
-            canvas.FillCircle(bcx, bcy + shadowOffY, bRad * 0.92F, Rgba(10, 14, 24, 118));
-            canvas.FillCircle(bcx, bcy, bRad * 0.88F, Rgba(24, 48, 76, 132));
-            if (mTexBubbleIcon != 0U) {
-                const float iconSz = br.W * 0.86F;
-                canvas.Image(mTexBubbleIcon,
-                             {bcx - iconSz * 0.5F, bcy - iconSz * 0.5F + shadowOffY * 0.7F, iconSz, iconSz},
-                             0.0F, 0.0F, 1.0F, 1.0F, Rgba(10, 14, 24, 110));
-                canvas.Image(mTexBubbleIcon,
-                             {bcx - iconSz * 0.5F, bcy - iconSz * 0.5F, iconSz, iconSz},
-                             0.0F, 0.0F, 1.0F, 1.0F, kColWhite);
-            } else {
-                // Host-test vector fallback when .bclim assets are disabled.
-                canvas.FillCircle(bcx, bcy, bRad * 0.62F, Rgba(136, 214, 255, 196));
-                canvas.StrokeCircle(bcx, bcy, bRad * 0.62F, Rgba(232, 248, 255, 232), std::max(1.2F, 1.6F * sHud));
-            }
-            canvas.StrokeCircle(bcx, bcy, bRad * 0.90F, rimCol, std::max(1.2F, 1.8F * sHud));
-
-            const float pillW = 24.5F * sHud;
-            const float pillH = 12.5F * sHud;
-            const float pillCx = isRightCorner
-                ? (bcx - bRad * 0.68F)
-                : (bcx + bRad * 0.68F);
-            const float pillCy = bcy + bRad * 0.72F;
-            const Rect pill{pillCx - pillW * 0.5F, pillCy - pillH * 0.5F, pillW, pillH};
-            canvas.FillRect({pill.X, pill.Y + 0.9F * sHud, pill.W, pill.H},
-                            Rgba(10, 12, 18, 150), pillH * 0.48F);
-            canvas.FillRect(pill, Rgba(18, 22, 32, 228), pillH * 0.48F);
-            canvas.StrokeRect(pill, Rgba(248, 240, 210, 220), pillH * 0.48F, std::max(1.0F, 1.0F * sHud));
-            canvas.TextCentered(Font::Title, 8.8F * sHud, pillCx, pillCy, kColWhite, "L+R");
         }
     }
 
@@ -2013,7 +2077,8 @@ void Nsmb2NsmbudOverlay::DrawWorldMapHud(Canvas& canvas, double /*seconds*/) noe
     const Rect& m = card.MapScreenRect;
     const float glyphSz = std::max(14.0F, 18.0F * sHud);
     const Nsmb2Point badgeCenter = ComputeWorldMapMinusBadgeCenter(m, h, mHudScale);
-    DrawCompactSwitchBadge(canvas, B::Minus, badgeCenter.X, badgeCenter.Y, glyphSz, sHud, 1.0F);
+    DrawCompactSwitchBadge(canvas, WorldMapToggleBadgeButton(), badgeCenter.X, badgeCenter.Y,
+                           glyphSz, sHud, 1.0F);
 }
 
 void Nsmb2NsmbudOverlay::DrawWorldMapFullView(Canvas& canvas, double seconds) noexcept {
@@ -2516,8 +2581,9 @@ void Nsmb2NsmbudOverlay::DrawCoursePauseInfoStrip(
                 }
                 if (p == 0U || is2P) {
                     const float badgeR = 8.0F * s;
-                    DrawSwitchDpadUpBadge(canvas, rcx + outerR * 0.72F, rcy + outerR * 0.72F,
-                                          badgeR, s, animAlpha * 0.96F);
+                    DrawReserveHintBadge(canvas, ReserveBadgeKind(p),
+                                         rcx + outerR * 0.72F, rcy + outerR * 0.72F,
+                                         badgeR, s, animAlpha * 0.96F);
                 }
             }
         }
@@ -3088,7 +3154,6 @@ void Nsmb2NsmbudOverlay::Shutdown() noexcept {
     freeTex(mTexStarCoinSlot);
     freeTex(mTexStarCoinGold);
     freeTex(mTexMoonCoinGold);
-    freeTex(mTexBubbleIcon);
     freeTex(mTexReserveRing);
     freeTex(mTexPauseCardBg);
     freeTex(mTexPauseCardBgCompact);

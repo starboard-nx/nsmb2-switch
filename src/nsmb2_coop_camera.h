@@ -86,6 +86,17 @@ struct Nsmb2CoopCameraTuning {
     static constexpr float kMinZoom                    = 1.0F;
     static constexpr float kMaxDynamicZoom             = 1.45F;
 
+    // Camera distance setting (Normal / Far / Very far): base zoom multiplier on
+    // top of the native StageCamera zoom, in Solo AND 2P Co-op. Very far (1.28x,
+    // 436.9 x 245.8 world units at 16:9) stays below kMaxDynamicZoom so 2P dynamic
+    // zoom keeps headroom above it, and every value is still capped per zone by
+    // ClampZoomToBounds (zone width / 341.333u, zone height / 192u), so a narrow
+    // or short room simply keeps its native framing (zero out-of-bounds void).
+    static constexpr float kDistanceZoomNormal         = 1.00F;
+    static constexpr float kDistanceZoomFar            = 1.15F;
+    static constexpr float kDistanceZoomVeryFar        = 1.28F;
+    static constexpr float kDistanceActiveEpsilon      = 0.0005F;
+
     // Total horizontal & vertical edge comfort padding before zoom-out begins:
     //   X: 128u total (64u/side) -> zoom starts past 192u (12 tiles) apart
     //   Y:  76u total (38u/edge) -> normal jumps stay steady; vertical splits zoom out
@@ -154,6 +165,8 @@ struct Nsmb2DynamicCameraInput {
     bool CoopCourseActive = false;
     bool CourseActive = false;     // True in ANY ScCourse (Solo or 2P Co-op) for R-Stick peek & narrow-room centering
     bool DynamicSettingEnabled = true;
+    // Camera distance setting multiplier (1.00 Normal, 1.15 Far, 1.28 Very far).
+    float DistanceZoom = 1.0F;
     uint32_t StageCameraAddr = 0U;
     bool CameraActive = false;
 
@@ -200,6 +213,9 @@ struct Nsmb2DynamicCameraOutput {
     float BlendWeight = 0.0F;
     float TargetZoom = 1.0F;
     float MaxZoneZoom = 1.0F;
+    // True when only the camera distance is applied (Solo, Classic, or one player
+    // bubbled): NSMB2's own camera center is kept and only the zoom widens.
+    bool DistanceOnly = false;
     Nsmb2DynamicCameraSuspendReason SuspendReason = Nsmb2DynamicCameraSuspendReason::None;
 };
 
@@ -240,6 +256,20 @@ class Nsmb2DynamicCoopCamera {
     [[nodiscard]] float CurrentPeekX() const noexcept { return mPeekX; }
     [[nodiscard]] float CurrentPeekY() const noexcept { return mPeekY; }
     [[nodiscard]] float CurrentLookAheadX() const noexcept { return mLookAheadX; }
+
+    // Maps the camera_distance setting index (0 Normal, 1 Far, 2 Very far) to its
+    // base zoom multiplier; any other index falls back to Normal.
+    [[nodiscard]] static constexpr float DistanceZoomForSetting(uint8_t index) noexcept {
+        return index == 1U ? Tuning::kDistanceZoomFar
+                           : (index == 2U ? Tuning::kDistanceZoomVeryFar : Tuning::kDistanceZoomNormal);
+    }
+
+    [[nodiscard]] static float SanitizeDistanceZoom(float distanceZoom) noexcept {
+        if (!std::isfinite(distanceZoom)) {
+            return Tuning::kDistanceZoomNormal;
+        }
+        return std::clamp(distanceZoom, Tuning::kDistanceZoomNormal, Tuning::kDistanceZoomVeryFar);
+    }
 
     [[nodiscard]] static float ClampZoomToBounds(float desiredZoom,
                                                  float nativeZoom,
@@ -336,6 +366,10 @@ class Nsmb2DynamicCoopCamera {
 
         const float nativeCx = in.NativeRect.CenterX();
         const float nativeCy = in.NativeRect.CenterY();
+        // Previous frame's native center (for camera-distance ride-along below).
+        const bool hadPrevNative = mInitialized;
+        const float prevNativeCx = mLastNativeCx;
+        const float prevNativeCy = mLastNativeCy;
 
         // Detect genuine stage reload, zone change, or sudden camera teleport
         // (e.g. pipe warp / respawn) and snap internal state to native camera so
@@ -502,6 +536,22 @@ class Nsmb2DynamicCoopCamera {
         }
         out.SuspendReason = suspend;
 
+        // Camera distance (Normal / Far / Very far). In 2P dynamic mode it is the
+        // zoom floor; without the 2P midpoint (Solo, Classic, one player bubbled)
+        // it widens NSMB2's own camera around its own center. Hard suspensions
+        // (boss / fixed-zoom room, autoscroll, goal / special zoom, override, wipe,
+        // event) still yield smoothly back to the native camera.
+        const float distanceZoom = SanitizeDistanceZoom(in.DistanceZoom);
+        const bool distanceWanted =
+            distanceZoom > Tuning::kDistanceZoomNormal + Tuning::kDistanceActiveEpsilon;
+        const float distanceFloorZoom = in.NativeZoom * distanceZoom;
+        const bool distanceOnly =
+            distanceWanted && hardSuspend == Nsmb2DynamicCameraSuspendReason::None &&
+            (suspend == Nsmb2DynamicCameraSuspendReason::NotInCoopCourse ||
+             suspend == Nsmb2DynamicCameraSuspendReason::DisabledOrClassic ||
+             suspend == Nsmb2DynamicCameraSuspendReason::SingleOrNoPlayer);
+        out.DistanceOnly = distanceOnly;
+
         // Continuously smoothed leader weight (0.0 = P1 leads, 1.0 = P2 leads)
         // so leader handoffs in 2P co-op glide smoothly with zero discontinuous jumps.
         if (in.P1Trackable && in.P2Trackable) {
@@ -543,27 +593,7 @@ class Nsmb2DynamicCoopCamera {
             }
         };
 
-        if (suspend == Nsmb2DynamicCameraSuspendReason::None) {
-            // Fresh ramp-in from rest: seed directly at native camera so frame 0 has zero pop!
-            if (mBlend <= Tuning::kBlendActiveEpsilon) {
-                mSmoothCx = nativeCx;
-                mSmoothCy = nativeCy;
-                mTargetVertAnchor = nativeCy;
-                mSmoothZoom = in.NativeZoom;
-                mHasPrevMidX = false;
-                mLookAheadX = 0.0F;
-                mLeaderWeight = (in.P2IsLeader && !in.P1IsLeader) ? 1.0F : 0.0F;
-            }
-            mBlend = std::min(1.0F, mBlend + Tuning::kBlendInStep);
-
-            const float dx = std::fabs(in.P1X - in.P2X);
-            const float dy = std::fabs(in.P1Y - in.P2Y);
-            const float reqZoomX = (dx + Tuning::kHorizComfortPadding) / Tuning::kBaseViewWidth;
-            const float reqZoomY = (dy + Tuning::kVertComfortPadding) / Tuning::kBaseViewHeight;
-            const float rawDesiredZoom = std::max(in.NativeZoom, std::max(reqZoomX, reqZoomY));
-            const float targetZoom = ClampZoomToBounds(rawDesiredZoom, in.NativeZoom, activeBounds);
-            out.TargetZoom = targetZoom;
-
+        const auto stepSmoothZoomToward = [&](float targetZoom) noexcept {
             // Asymmetric zoom smoothing with per-frame slew cap: open up crisply
             // when spreading apart, ease gently back in, zero abrupt snaps!
             const float zoomAlpha =
@@ -571,6 +601,56 @@ class Nsmb2DynamicCoopCamera {
             const float zoomDelta = std::clamp((targetZoom - mSmoothZoom) * zoomAlpha,
                                                -Tuning::kMaxZoomStep, Tuning::kMaxZoomStep);
             mSmoothZoom = ClampZoomToBounds(mSmoothZoom + zoomDelta, in.NativeZoom, activeBounds);
+        };
+
+        if (suspend == Nsmb2DynamicCameraSuspendReason::None || distanceOnly) {
+            // Fresh ramp-in from rest: seed directly at native camera so frame 0 has zero pop!
+            // (The blend weight alone ramps the camera distance in, so the distance zoom is
+            // seeded at its zone-clamped target.)
+            if (mBlend <= Tuning::kBlendActiveEpsilon) {
+                mSmoothCx = nativeCx;
+                mSmoothCy = nativeCy;
+                mTargetVertAnchor = nativeCy;
+                mSmoothZoom = distanceWanted
+                    ? ClampZoomToBounds(distanceFloorZoom, in.NativeZoom, activeBounds)
+                    : in.NativeZoom;
+                mHasPrevMidX = false;
+                mLookAheadX = 0.0F;
+                mLeaderWeight = (in.P2IsLeader && !in.P1IsLeader) ? 1.0F : 0.0F;
+            }
+            mBlend = std::min(1.0F, mBlend + Tuning::kBlendInStep);
+        }
+
+        if (distanceOnly) {
+            const float targetZoom = ClampZoomToBounds(distanceFloorZoom, in.NativeZoom, activeBounds);
+            out.TargetZoom = targetZoom;
+            stepSmoothZoomToward(targetZoom);
+            // Ride along with NSMB2's own camera exactly (so the player is framed just
+            // like the native camera frames them), easing out any offset left over from
+            // the 2P midpoint (e.g. P2 just got bubbled) with the usual pan caps.
+            if (hadPrevNative && !zoneChanged) {
+                mSmoothCx += nativeCx - prevNativeCx;
+                mSmoothCy += nativeCy - prevNativeCy;
+            }
+            mSmoothCx += std::clamp((nativeCx - mSmoothCx) * Tuning::kFollowXAlpha,
+                                    -Tuning::kMaxPanStepX, Tuning::kMaxPanStepX);
+            mSmoothCy += std::clamp((nativeCy - mSmoothCy) * Tuning::kFollowYVerticalSplitAlpha,
+                                    -Tuning::kMaxPanStepY, Tuning::kMaxPanStepY);
+            mTargetVertAnchor = mSmoothCy;
+            mHasPrevMidX = false;
+            mLookAheadX += (0.0F - mLookAheadX) * Tuning::kYieldFollowAlpha;
+        } else if (suspend == Nsmb2DynamicCameraSuspendReason::None) {
+            const float dx = std::fabs(in.P1X - in.P2X);
+            const float dy = std::fabs(in.P1Y - in.P2Y);
+            const float reqZoomX = (dx + Tuning::kHorizComfortPadding) / Tuning::kBaseViewWidth;
+            const float reqZoomY = (dy + Tuning::kVertComfortPadding) / Tuning::kBaseViewHeight;
+            // The camera distance is the floor: P1 & P2 start wider and still zoom
+            // out further (up to the zone-safe kMaxDynamicZoom) when they separate.
+            const float rawDesiredZoom =
+                std::max(std::max(in.NativeZoom, distanceFloorZoom), std::max(reqZoomX, reqZoomY));
+            const float targetZoom = ClampZoomToBounds(rawDesiredZoom, in.NativeZoom, activeBounds);
+            out.TargetZoom = targetZoom;
+            stepSmoothZoomToward(targetZoom);
 
             // Horizontal midpoint + gentle damped midpoint-velocity look-ahead (+/-24u, alpha=0.04).
             const float rawMidX = 0.5F * (in.P1X + in.P2X);
@@ -718,8 +798,15 @@ class Nsmb2DynamicCoopCamera {
         // Velocity-limit final camera output across consecutive non-teleport frames
         // while always honoring hard ZoneBounds safety!
         if (mHasPrevOutput && !zoneChanged) {
-            const float prevCx = mPrevOutRect.CenterX();
-            const float prevCy = mPrevOutRect.CenterY();
+            // In distance-only mode the pan cap is measured against NSMB2's own camera
+            // motion, so a fast native scroll (long falls, P-Switch runs) is never held
+            // back and the player stays framed exactly as the native camera frames them.
+            const float rideX =
+                (distanceOnly && hadPrevNative) ? (nativeCx - prevNativeCx) : 0.0F;
+            const float rideY =
+                (distanceOnly && hadPrevNative) ? (nativeCy - prevNativeCy) : 0.0F;
+            const float prevCx = mPrevOutRect.CenterX() + rideX;
+            const float prevCy = mPrevOutRect.CenterY() + rideY;
             const float limitedZoom = ClampZoomToBounds(
                 mPrevOutZoom + std::clamp(finalZoom - mPrevOutZoom,
                                           -Tuning::kMaxZoomStep, Tuning::kMaxZoomStep),

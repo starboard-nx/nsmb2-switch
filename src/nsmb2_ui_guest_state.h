@@ -58,6 +58,44 @@ enum class Nsmb2PanelLifecycle : uint8_t {
     return state != Nsmb2PanelLifecycle::Hidden;
 }
 
+// Player-configurable Reserve Item drop trigger for full controllers
+// (single sideways Joy-Cons always use X in active course gameplay).
+enum class Nsmb2ReserveItemTrigger : uint8_t {
+    DpadUp  = 0U, // Default: D-Pad Up drops Reserve Item (Left Stick Up enters doors/vines/pipes)
+    StickUp = 1U, // Flipped: Left Stick Up drops Reserve Item (D-Pad Up enters doors/vines/pipes)
+    Minus   = 2U, // Minus (-) drops Reserve Item (both D-Pad Up and Left Stick Up stay movement)
+    R3      = 3U, // Right Stick click (R3) drops Reserve Item (both D-Pad Up and Left Stick Up stay movement)
+};
+
+[[nodiscard]] constexpr Nsmb2ReserveItemTrigger Nsmb2ReserveItemTriggerFromSettingIndex(
+    int valueIndex) noexcept {
+    switch (valueIndex) {
+    case 1: return Nsmb2ReserveItemTrigger::StickUp;
+    case 2: return Nsmb2ReserveItemTrigger::Minus;
+    case 3: return Nsmb2ReserveItemTrigger::R3;
+    default: return Nsmb2ReserveItemTrigger::DpadUp;
+    }
+}
+
+// Left Stick Up activation threshold for Nsmb2ReserveItemTrigger::StickUp:
+// requires >= 50% upward travel (matching TitleOverlayButtonsFromGuestPad's
+// 78/156 threshold) strictly inside the upper +-45 degree cone (Y >= |X|) so
+// horizontal / shallow-diagonal movement never drops a stored item accidentally.
+inline constexpr float kNsmb2StickUpReserveThreshold = 0.50F;
+inline constexpr int16_t kNsmb2CirclePadUpReserveThreshold = 78;
+
+[[nodiscard]] constexpr bool IsNsmb2StickUpReserveActive(float stickX, float stickY) noexcept {
+    const float ax = stickX < 0.0F ? -stickX : stickX;
+    return stickY >= kNsmb2StickUpReserveThreshold && stickY >= ax;
+}
+
+[[nodiscard]] constexpr bool IsNsmb2CirclePadUpReserveActive(
+    int16_t circleX, int16_t circleY) noexcept {
+    const int32_t ax = circleX < 0 ? -static_cast<int32_t>(circleX) : static_cast<int32_t>(circleX);
+    const int32_t y = static_cast<int32_t>(circleY);
+    return y >= static_cast<int32_t>(kNsmb2CirclePadUpReserveThreshold) && y >= ax;
+}
+
 // Verified per-build (5 Standard + 5 Gold/Special Edition) UI state addresses.
 struct Nsmb2UiAddressTable {
     bool Supported = false;
@@ -438,6 +476,46 @@ inline constexpr uint32_t kLytPaneFlagsOffset = 0x00B7U;
 inline constexpr std::array<uint8_t, 9U> kCourseSelectWorldButtonIndex = {
     0U, 1U, 2U, 4U, 3U, 8U, 6U, 5U, 7U,
 };
+// Where each world's B_OnOff_0X must be, in 320x240 lower-screen units
+// (CourseSelect_00.bclyt: B_OnOff_0X sits at (0, 0) inside N_W_0X, which sits
+// inside N_WorldSelect_00 at (51, 17); screen = (160 + x, 120 - y)).
+// World -> pane: W1..W6 = N_W_01..06, Mushroom = N_W_00, Flower = N_W_07,
+// Star = N_W_08 (name table 0x00621020 filled at 0x00503018 in string order
+// 0x00503318, picked by the world -> null-pane table 0x00582870 =
+// {12, 3, 6, 9, 15, 18, 2, 21, 25}; bounding table 0x00620FD8 filled at
+// 0x00502F9C in string order 0x005032A4, picked by 0x00582882 above).
+// No CourseSelect_00 animation moves N_W_00..05, N_W_07 or any B_OnOff pane;
+// CourseSelect_00_Star.bclan moves N_WorldSelect_00 to x = 56 and N_W_06 /
+// N_W_08 to the top row / bottom-right. W-Star is off screen (361, 187) in
+// the Star-Locked layout, so it has no on-screen locked center.
+inline constexpr std::array<std::array<float, 2U>, 9U> kCourseSelectNodeStarLocked = {{
+    {33.0F, 149.0F}, {81.0F, 110.0F}, {128.0F, 149.0F}, {176.0F, 110.0F}, {225.0F, 149.0F},
+    {285.0F, 150.0F}, {81.0F, 188.0F}, {176.0F, 188.0F}, {361.0F, 187.0F},
+}};
+inline constexpr std::array<std::array<float, 2U>, 9U> kCourseSelectNodeStarUnlocked = {{
+    {38.0F, 149.0F}, {86.0F, 110.0F}, {133.0F, 149.0F}, {181.0F, 110.0F}, {230.0F, 149.0F},
+    {278.0F, 111.0F}, {86.0F, 188.0F}, {181.0F, 188.0F}, {277.0F, 187.0F},
+}};
+// Largest distance between a live B_OnOff center and its layout center that is
+// still accepted (a 55x55 button; the layouts differ by 5 units in x).
+inline constexpr float kCourseSelectNodeTolerance = 6.0F;
+
+// True when a live B_OnOff_0X center (320x240 units) is where the layout puts
+// world `worldId` in either the Star-Locked or the Star-Unlocked layout, and on
+// screen. A pane matrix that was never computed, is stale, or belongs to a
+// different pane (seen on a 100% save: W2 and W-Mushroom read as (160, ~117),
+// the screen center) is rejected so callers fall back to the layout tables.
+[[nodiscard]] constexpr bool IsPlausibleCourseSelectNode(uint32_t worldId, float sx, float sy) noexcept {
+    if (worldId >= 9U || !(sx >= 16.0F && sx <= 304.0F && sy >= 90.0F && sy <= 220.0F)) {
+        return false;
+    }
+    const auto near = [sx, sy](const std::array<float, 2U>& c) {
+        const float dx = sx - c[0];
+        const float dy = sy - c[1];
+        return dx * dx + dy * dy <= kCourseSelectNodeTolerance * kCourseSelectNodeTolerance;
+    };
+    return near(kCourseSelectNodeStarLocked[worldId]) || near(kCourseSelectNodeStarUnlocked[worldId]);
+}
 // Verified EUR 0x003601D0 (identical across all 10 worldwide retail builds):
 // [[GameDataInstance] + 0x0134] holds the live current World ID (0..8).
 inline constexpr uint32_t kGameDataCurrentWorld = 0x0134U;
@@ -623,14 +701,32 @@ inline constexpr uint16_t kPMeterMaxChargeLeaf = 126U;
 inline constexpr uint16_t kPMeterMaxChargeTanooki = 42U;
 inline constexpr uint16_t kPMeterMaxFlyTimer = 240U;
 
-// PlaySceneRadar_00 live course progress offsets (verified EUR 0x0036C5E0..0x0036CBAC).
-inline constexpr uint32_t kPlaySceneRadarHasMidFlagOff = 0x0174U;     // uint32_t (!= 0 has checkpoint)
-inline constexpr uint32_t kPlaySceneRadarCourseLenOff = 0x018CU;      // float (world units)
-inline constexpr uint32_t kPlaySceneRadarMidFlagProgOff = 0x0194U;    // float [0..1]
-inline constexpr uint32_t kPlaySceneRadarInitializedOff = 0x01ADU;    // uint8_t
-inline constexpr uint32_t kPlaySceneRadarMidFlagReachedAOff = 0x01F4U; // uint8_t
-inline constexpr uint32_t kPlaySceneRadarMidFlagReachedBOff = 0x01F5U; // uint8_t
-inline constexpr uint32_t kPlaySceneRadarPlayerProgOff = 0x0208U;     // float [0..1]
+// PlaySceneRadar_00 live course progress offsets (verified EUR code.bin):
+//   create (0x0036CCF4 -> name table 0x00626960, filled at 0x00515E34 from the
+//   strings at 0x00515FCC) stores +0x158 = N_Mario_00, +0x15C = N_Flag_00,
+//   +0x160 = N_Meter_00, +0x164 = N_MaterLine_00.
+//   0x0036C798 (every frame once [+0x1AD] != 0, caller 0x0036C8E8):
+//     N_Mario_00.tx = [+0x220] + [+0x21C] * (([+0x174] != 0) ? [+0x194] : 0.0f)
+//   0x0027F87C..0x0027F944 (r4 = radar + 0x170, r6 = [courseInfo + 0x60], the
+//   checkpoint id: -1 until a Midway Flag is touched, >= 0 from then on) and
+//   PlaySceneRadar_00::onAppear (0x0036C940):
+//     [+0x1F5] = (r6 != -1): the Midway Flag is active / reached. It stays 1 on
+//              EVERY frame after the checkpoint was touched.
+//     [+0x1F4] = (r6 != previous checkpoint id): a ONE-FRAME change pulse that
+//              is 0 again on the next frame. Requiring it made the flag vanish
+//              from the Course Pause bar every time.
+//     [+0x1F6] = who touched it (0 = Mario, 1 = Luigi; 2 before anyone did).
+//   0x0036CB5C: N_Flag_00.tx = [+0x220] + [+0x21C] * [+0x208]
+// So +0x194 is the player's progress and +0x208 the checkpoint flag's; the two
+// were swapped here before, which drew Mario at the flag and the flag at Mario.
+inline constexpr uint32_t kPlaySceneRadarPlayerProgValidOff = 0x0174U; // uint32_t (0 -> Mario at start)
+inline constexpr uint32_t kPlaySceneRadarCourseLenOff = 0x018CU;       // float (world units)
+inline constexpr uint32_t kPlaySceneRadarPlayerProgOff = 0x0194U;      // float [0..1] (N_Mario_00)
+inline constexpr uint32_t kPlaySceneRadarInitializedOff = 0x01ADU;     // uint8_t
+inline constexpr uint32_t kPlaySceneRadarMidFlagChangedOff = 0x01F4U;  // uint8_t (1-frame pulse only)
+inline constexpr uint32_t kPlaySceneRadarHasMidFlagOff = 0x01F5U;      // uint8_t (Midway Flag reached)
+inline constexpr uint32_t kPlaySceneRadarMidFlagToucherOff = 0x01F6U;  // uint8_t (0 Mario, 1 Luigi, 2 none)
+inline constexpr uint32_t kPlaySceneRadarMidFlagProgOff = 0x0208U;     // float [0..1] (N_Flag_00)
 inline constexpr uint32_t kPlaySceneRadarVisibleOff = 0x022CU;        // uint8_t (0 in Ghost House/Boss)
 } // namespace Nsmb2UiOffsets
 
@@ -1216,7 +1312,7 @@ template <typename Memory>
                     const float sx = 160.0F + std::bit_cast<float>(txBits);
                     const float sy = 120.0F - std::bit_cast<float>(tyBits);
                     if (std::isfinite(sx) && std::isfinite(sy) &&
-                        sx >= 16.0F && sx <= 304.0F && sy >= 90.0F && sy <= 220.0F) {
+                        Nsmb2UiOffsets::IsPlausibleCourseSelectNode(w, sx, sy)) {
                         snap.CourseSelectNodeX[w] = sx;
                         snap.CourseSelectNodeY[w] = sy;
                         snap.CourseSelectNodePosValidMask |= static_cast<uint16_t>(1U << w);
@@ -1571,32 +1667,31 @@ template <typename Memory>
         if (memory.Read32(addrs.PlaySceneRadarInstance, &radarPtr) &&
             ui_detail::IsValidGuestPtr(radarPtr)) {
             uint8_t radarVisible = 0U;
+            uint32_t p1Valid = 0U;
             uint32_t p1ProgBits = 0U;
             if (memory.Read8(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarVisibleOff, &radarVisible) &&
+                memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgValidOff, &p1Valid) &&
                 memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarPlayerProgOff, &p1ProgBits)) {
-                const float p1Prog = std::bit_cast<float>(p1ProgBits);
+                // Same rule as the game's 0x0036C798: no valid progress -> Mario at the start.
+                const float p1Prog = (p1Valid != 0U) ? std::bit_cast<float>(p1ProgBits) : 0.0F;
                 if (std::isfinite(p1Prog)) {
                     snap.CourseProgressValid = true;
                     snap.CourseProgressVisible = (radarVisible != 0U);
                     snap.CourseP1Progress = std::clamp(p1Prog, 0.0F, 1.0F);
-                    uint32_t hasFlag = 0U;
+                    // Midway Flag: gated ONLY on +0x1F5 (checkpoint id != -1, steady
+                    // once touched). +0x1F4 is a one-frame change pulse and is 0 by
+                    // the time the Course Pause opens, so it must not be required.
+                    uint8_t hasFlag = 0U;
                     uint32_t flagProgBits = 0U;
-                    if (memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, &hasFlag) &&
+                    if (memory.Read8(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarHasMidFlagOff, &hasFlag) &&
                         hasFlag != 0U &&
                         memory.Read32(radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagProgOff, &flagProgBits)) {
                         const float flagProg = std::bit_cast<float>(flagProgBits);
                         if (std::isfinite(flagProg) && flagProg > 0.02F && flagProg < 0.98F) {
                             snap.CourseHasMidFlag = true;
                             snap.CourseMidFlagProgress = flagProg;
-                            uint8_t reachedA = 0U;
-                            uint8_t reachedB = 0U;
-                            const bool hasA = memory.Read8(
-                                radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedAOff, &reachedA);
-                            const bool hasB = memory.Read8(
-                                radarPtr + Nsmb2UiOffsets::kPlaySceneRadarMidFlagReachedBOff, &reachedB);
-                            if (hasA || hasB) {
-                                snap.CourseMidFlagReached = (reachedA != 0U || reachedB != 0U);
-                            }
+                            // +0x1F5 != 0 literally means the checkpoint is reached.
+                            snap.CourseMidFlagReached = true;
                         }
                     }
                     if (netCoopActive && hasP1WorldX && hasP2WorldX) {

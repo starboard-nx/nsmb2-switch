@@ -17,6 +17,7 @@
 #include "sm3dl_native_settings_menu.h"
 #include "starboard_config_defaults.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -271,7 +272,7 @@ void TestIdentityAndHooks() {
             "NSMB2 MSAA targets (2x default / 4x optional) must auto-disable FXAA while keeping fxaa=1 fallback at 1x");
     Require(hooks.BuildVirtualRomFsFiles != nullptr &&
                 hooks.PlanBootRomFsWarmRanges != nullptr,
-            "NSMB2 must wire both BuildVirtualRomFsFiles (sync <= 24 MiB) and PlanBootRomFsWarmRanges (async)");
+            "NSMB2 must wire both BuildVirtualRomFsFiles (sync <= 4 MiB) and PlanBootRomFsWarmRanges (async)");
     Require(hooks.InstallGraphicsDefaults != nullptr,
             "NSMB2 must wire InstallGraphicsDefaults for one-time Switch SD graphics migration");
     Require(hooks.DefaultConfigFiles.size() == 8U,
@@ -3221,10 +3222,12 @@ void TestTitleSubPanelZeroBlinkAndBootPrewarm() {
 void TestBootRomFsPreload() {
     // 1. Verify all explicit RomFS preload lists: non-empty, pure printable ASCII,
     //    no leading/trailing slashes, no backslashes or "..", zero duplicates across all lists.
-    Require(!kNsmb2CoreRomFsPaths.empty() && !kNsmb2HotLayoutRomFsPaths.empty() &&
+    Require(!kNsmb2CoreRomFsPaths.empty() && !kNsmb2BootUiRomFsPaths.empty() &&
+                !kNsmb2WarmCoreRomFsPaths.empty() && !kNsmb2HotLayoutRomFsPaths.empty() &&
                 !kNsmb2HotGameplayRomFsPaths.empty() && !kNsmb2HotStreamRomFsPaths.empty(),
             "All NSMB2 RomFS preload path lists must be non-empty");
-    Require(!kNsmb2CoreDirPrefixes.empty() && !kNsmb2GameplayDirPrefixes.empty(),
+    Require(!kNsmb2CoreDirPrefixes.empty() && !kNsmb2WarmCoreDirPrefixes.empty() &&
+                !kNsmb2GameplayDirPrefixes.empty(),
             "All NSMB2 RomFS preload directory prefix lists must be non-empty");
 
     std::unordered_set<std::string_view> allExplicitPaths;
@@ -3237,6 +3240,8 @@ void TestBootRomFsPreload() {
         }
     };
     verifyExplicitList(kNsmb2CoreRomFsPaths);
+    verifyExplicitList(kNsmb2BootUiRomFsPaths);
+    verifyExplicitList(kNsmb2WarmCoreRomFsPaths);
     verifyExplicitList(kNsmb2HotLayoutRomFsPaths);
     verifyExplicitList(kNsmb2HotGameplayRomFsPaths);
     verifyExplicitList(kNsmb2HotStreamRomFsPaths);
@@ -3260,8 +3265,9 @@ void TestBootRomFsPreload() {
             "Full Switch Title-Override (~3.2 GiB heap) must select 116 MiB RomFS preload budget");
     Require(SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes,
             "Unknown memory info (0, 0) must default cleanly to 32 MiB lean budget");
-    Require(SelectNsmb2SyncBootPreloadBudgetBytes(440ULL * kMiB, 380ULL * kMiB) ==
-                kNsmb2RomFsPreloadBudgetAppletBytes &&
+    Require(kNsmb2RomFsSyncBootPreloadCapBytes == 4ULL * kMiB &&
+                SelectNsmb2SyncBootPreloadBudgetBytes(440ULL * kMiB, 380ULL * kMiB) ==
+                    kNsmb2RomFsSyncBootPreloadCapBytes &&
                 SelectNsmb2SyncBootPreloadBudgetBytes(1024ULL * kMiB, 1024ULL * kMiB) ==
                     kNsmb2RomFsSyncBootPreloadCapBytes &&
                 SelectNsmb2SyncBootPreloadBudgetBytes(3285ULL * kMiB, 1536ULL * kMiB) ==
@@ -3270,7 +3276,7 @@ void TestBootRomFsPreload() {
                     kNsmb2RomFsSyncBootPreloadCapBytes &&
                 SelectNsmb2SyncBootPreloadBudgetBytes(0U, 0U) ==
                     kNsmb2RomFsSyncBootPreloadCapBytes,
-            "Sync boot RomFS cap must stay <= 24 MiB across Lean/Medium/Full while keeping Applet at 16 MiB");
+            "Sync boot RomFS cap must stay 4 MiB across Applet/Lean/Medium/Full and unknown tiers");
 
     // 3. End-to-end preload against a synthetic multi-directory RomFS with out-of-order offsets,
     //    zero-byte entries, giant non-preloaded looping .bcstm streams, and oversized files.
@@ -3398,11 +3404,12 @@ void TestBootRomFsPreload() {
     Require(loadedPaths.count("Net/upload_dust.dat") == 0U,
             "Zero-byte files must not be emitted as virtual RomFS entries");
 
-    // 4. Tight budget enforcement: core Stage 1 (BigRedSound + Font = 5120 B) fits, while
-    //    lower-priority Stage 4 Model/Demo/peach.bcres (3072 B) is cleanly skipped within budget.
+    // 4. Tight budget enforcement: boot-critical Band 0a core (Font + Message + TitleTop = 2176 B)
+    //    fits first, while Band 0b BigRedSound.bcsar (4096 B, deferred to async warm head) and
+    //    Band 2 Model/Demo/peach.bcres (3072 B) are cleanly skipped within budget.
     mock.ReadOffsets.clear();
     std::vector<StarboardCtr::TitleVirtualRomFsFile> tightOut;
-    constexpr uint64_t kTightBudget = 6000U;
+    constexpr uint64_t kTightBudget = 2500U;
     const auto tightStats = BuildNsmb2BootVirtualRomFsFiles(mock.Reader(), tightOut, kTightBudget);
     Require(tightStats.BytesLoaded <= kTightBudget && tightStats.FilesSkippedBudget > 0U,
             "Tight budget must strictly cap BytesLoaded and account skipped files");
@@ -3410,10 +3417,12 @@ void TestBootRomFsPreload() {
     for (const auto& vf : tightOut) {
         tightPaths.insert(vf.Path);
     }
-    Require(tightPaths.count("Sound/BigRedSound.bcsar") == 1U &&
-                tightPaths.count("Font/MarioFont32.bcfnt") == 1U &&
+    Require(tightPaths.count("Font/MarioFont32.bcfnt") == 1U &&
+                tightPaths.count("Message/US_English/Common.msbt") == 1U &&
+                tightPaths.count("Layout/TitleTop.arc") == 1U &&
+                tightPaths.count("Sound/BigRedSound.bcsar") == 0U &&
                 tightPaths.count("Model/Demo/peach.bcres") == 0U,
-            "Tight budget must prioritize Stage 1 core sound/font over Stage 4 cutscene models");
+            "Tight budget must prioritize Band 0a boot core (Font/Message/TitleTop) ahead of async BigRedSound and Stage 4 models");
 
     // 5. Graceful handling of null reader, zero budget, and partial ReadRange failure.
     StarboardCtr::TitleRomFsReader nullReader{};
@@ -3440,15 +3449,16 @@ void TestBootRomFsPreload() {
     //       sync-preloaded files are promoted to MemoryBuffer and hidden from LocateFile):
     //       must emit ZERO double-skips, ZERO ReadRange calls, *outSyncPrefixBytes == 0,
     //       exact disjoint union sync U async == full 11 files (18560 B), and priority-band
-    //       ordering (hot Stage 3 before Stage 4, ascending base offset within each band).
+    //       ordering (Band 0b BigRedSound/Course before Band 1 hot gameplay/streams before
+    //       Band 2 Stage 4, ascending base offset within each band).
     mock.FailOffset = UINT64_MAX;
     mock.ReadOffsets.clear();
-    constexpr uint64_t kPhase1SyncCap = 8500U; // Fits Stage 1+2 (7040 B) + dv_Sora (1280 B) = 8320 B
+    constexpr uint64_t kPhase1SyncCap = 2500U; // Fits Band 0a Font+Message+TitleTop = 2176 B
     std::vector<StarboardCtr::TitleVirtualRomFsFile> phase1Out;
     const auto phase1Stats = BuildNsmb2BootVirtualRomFsFiles(mock.Reader(), phase1Out, kPhase1SyncCap);
-    Require(phase1Stats.BytesLoaded <= kPhase1SyncCap && phase1Stats.FilesLoaded > 0U &&
-                phase1Stats.FilesLoaded < 11U,
-            "Phase 1 sync cap must load a strict non-empty prefix of the synthetic RomFS");
+    Require(phase1Stats.BytesLoaded <= kPhase1SyncCap && phase1Stats.FilesLoaded == 3U &&
+                phase1Stats.BytesLoaded == 2176U,
+            "Phase 1 sync cap must load exactly the 3 Band 0a boot-core files (2176 B)");
 
     MockRomFs maskedMock = mock;
     maskedMock.ReadOffsets.clear();
@@ -3476,19 +3486,24 @@ void TestBootRomFsPreload() {
                 phase1Stats.FilesLoaded + maskedWarmStats.TotalRanges == 11U &&
                 phase1Stats.BytesLoaded + maskedWarmStats.TotalBytes == 18560U,
             "Masked Phase 1 + Phase 2 warm plan must cover 100% of eligible files with zero double-skip");
-    Require(maskedWarmStats.HotRanges > 0U && maskedWarmStats.Stage4Ranges == 1U,
-            "Phase 2 warm plan must separate hot Stage 3 files from Stage 4 Model/Demo/peach.bcres");
-    // Stage 4 Model/Demo/peach.bcres (offset 50000) must follow all Band 0/1 hot ranges.
-    Require(!maskedRanges.empty() && maskedRanges.back().AbsoluteOffset == 50000U &&
+    Require(maskedWarmStats.HotRanges == 7U && maskedWarmStats.Stage4Ranges == 1U,
+            "Phase 2 warm plan must emit 2 Band 0b + 5 Band 1 hot ranges before 1 Stage 4 range");
+    // Band 0b (Course/1-1.sarc @ 10000, BigRedSound.bcsar @ 90000) precedes Band 1 (5 ranges),
+    // and Stage 4 Model/Demo/peach.bcres (offset 50000) follows all Band 0/1 hot ranges.
+    Require(maskedRanges.size() == 8U &&
+                maskedRanges[0].AbsoluteOffset == 10000U &&
+                maskedRanges[1].AbsoluteOffset == 90000U &&
+                maskedRanges[1].Size == 4096U &&
+                maskedRanges.back().AbsoluteOffset == 50000U &&
                 maskedRanges.back().Size == 3072U,
-            "Stage 4 cutscene model must be queued after higher-priority Stage 3 hot ranges");
-    // Verify ascending offset order within the hot prefix and zero overlap with Phase 1 offsets.
+            "Band 0b (Course + BigRedSound) must lead Phase 2 async warm and Stage 4 must trail");
+    // Verify ascending offset order within Band 1 (indices 2..6) and zero overlap with Phase 1.
     for (size_t i = 0U; i < maskedRanges.size(); ++i) {
         Require(syncOffsets.count(maskedRanges[i].AbsoluteOffset) == 0U,
                 "Phase 2 warm plan must never duplicate a Phase 1 sync-resident file");
-        if (i > 0U && i < maskedWarmStats.HotRanges) {
+        if (i >= 3U && i < maskedWarmStats.HotRanges) {
             Require(maskedRanges[i - 1U].AbsoluteOffset < maskedRanges[i].AbsoluteOffset,
-                    "Phase 2 hot ranges must be sorted by ascending base RomFS byte offset");
+                    "Phase 2 Band 1 hot ranges must be sorted by ascending base RomFS byte offset");
         }
     }
 
@@ -3512,16 +3527,27 @@ void TestBootRomFsPreload() {
                 "Standalone and masked warm plans must emit bit-identical offset/size ranges");
     }
 
-    //    c) Applet tier (total == sync == 16 MiB), null reader, and hooked PlanNsmb2BootRomFsWarm
-    //       must behave cleanly with zero async ranges on Applet and non-empty ranges on default host.
+    //    c) 0-async boundary (4 MiB total == 4 MiB sync), Applet tier (16 MiB total / 4 MiB sync
+    //       -> 12 MiB async), null reader, and hooked PlanNsmb2BootRomFsWarm.
+    std::vector<StarboardCtr::TitleRomFsWarmRange> zeroAsyncRanges;
+    uint64_t zeroAsyncSyncPrefix = 77U;
+    const auto zeroAsyncWarmStats = PlanNsmb2BootRomFsWarmRanges(
+        maskedMock.Reader(), zeroAsyncRanges, &zeroAsyncSyncPrefix,
+        kNsmb2RomFsSyncBootPreloadCapBytes, kNsmb2RomFsSyncBootPreloadCapBytes, 0U);
+    Require(zeroAsyncSyncPrefix == 0U && zeroAsyncRanges.empty() &&
+                zeroAsyncWarmStats.AsyncBudgetBytes == 0U && zeroAsyncWarmStats.TotalRanges == 0U,
+            "Equal total/sync budget (4 MiB, 4 MiB) must emit 0 async warm ranges");
+
     std::vector<StarboardCtr::TitleRomFsWarmRange> appletRanges;
-    uint64_t appletSyncPrefix = 77U;
+    uint64_t appletSyncPrefix = 88U;
     const auto appletWarmStats = PlanNsmb2BootRomFsWarmRanges(
         maskedMock.Reader(), appletRanges, &appletSyncPrefix,
-        kNsmb2RomFsPreloadBudgetAppletBytes, kNsmb2RomFsPreloadBudgetAppletBytes, 0U);
-    Require(appletSyncPrefix == 0U && appletRanges.empty() &&
-                appletWarmStats.AsyncBudgetBytes == 0U && appletWarmStats.TotalRanges == 0U,
-            "Applet tier (16 MiB total == 16 MiB sync) must emit 0 async warm ranges");
+        kNsmb2RomFsPreloadBudgetAppletBytes, kNsmb2RomFsSyncBootPreloadCapBytes, 0U);
+    Require(appletSyncPrefix == 0U &&
+                appletWarmStats.AsyncBudgetBytes ==
+                    (kNsmb2RomFsPreloadBudgetAppletBytes - kNsmb2RomFsSyncBootPreloadCapBytes) &&
+                appletRanges.size() == maskedRanges.size(),
+            "Applet tier (16 MiB total / 4 MiB sync) must plan 12 MiB async warm ranges");
 
     std::vector<StarboardCtr::TitleRomFsWarmRange> nullRanges;
     const auto nullWarmStats = PlanNsmb2BootRomFsWarmRanges(
@@ -3536,6 +3562,369 @@ void TestBootRomFsPreload() {
     Require(hookSyncPrefix == 0U && hookRanges.size() == maskedRanges.size() &&
                 maskedMock.ReadOffsets.empty(),
             "PlanNsmb2BootRomFsWarm hook entry point must emit all post-sync ranges without I/O");
+
+    // 7. Optional real NSMB2 romfs.bin end-to-end audit when NSMB2_TEST_ROMFS_BIN is provided:
+    //    verifies <= 4 MiB Phase 1 sync boot core, Band 0b BigRedSound async warm priority,
+    //    exact 100% Full-tier coverage (1,142 / 1,142 files = 112.90 MiB on EUR Standard, 0 dropped),
+    //    and bit-identical masked vs standalone warm plans.
+    if (const char* envRomFsPath = std::getenv("NSMB2_TEST_ROMFS_BIN");
+        envRomFsPath != nullptr && envRomFsPath[0] != '\0') {
+        struct RealRomFsIndex {
+            struct Entry {
+                uint64_t Offset = 0U;
+                uint64_t Size = 0U;
+            };
+            std::ifstream File;
+            std::unordered_map<std::string, Entry> Entries;
+            std::unordered_set<std::string> MaskedPaths;
+            size_t ReadCalls = 0U;
+            std::vector<uint64_t> ReadOffsets;
+
+            static uint32_t ReadLe32(const std::vector<uint8_t>& buf, size_t off) noexcept {
+                return static_cast<uint32_t>(buf[off]) |
+                       (static_cast<uint32_t>(buf[off + 1U]) << 8U) |
+                       (static_cast<uint32_t>(buf[off + 2U]) << 16U) |
+                       (static_cast<uint32_t>(buf[off + 3U]) << 24U);
+            }
+
+            static uint64_t ReadLe64(const std::vector<uint8_t>& buf, size_t off) noexcept {
+                return static_cast<uint64_t>(ReadLe32(buf, off)) |
+                       (static_cast<uint64_t>(ReadLe32(buf, off + 4U)) << 32U);
+            }
+
+            bool OpenAndIndex(const char* path) {
+                File.open(path, std::ios::in | std::ios::binary);
+                if (!File.is_open()) {
+                    return false;
+                }
+                File.seekg(0, std::ios::end);
+                const std::streamoff totalLen = File.tellg();
+                if (totalLen < 0x28) {
+                    return false;
+                }
+                const uint64_t fileSize = static_cast<uint64_t>(totalLen);
+                std::vector<uint8_t> head(std::min<uint64_t>(fileSize, 0x60U));
+                File.seekg(0, std::ios::beg);
+                File.read(reinterpret_cast<char*>(head.data()),
+                          static_cast<std::streamsize>(head.size()));
+                if (!File) {
+                    return false;
+                }
+
+                uint64_t level3Base = 0U;
+                if (head.size() >= 0x60U && std::memcmp(head.data(), "IVFC", 4U) == 0) {
+                    const uint32_t masterHashSize = ReadLe32(head, 0x08U);
+                    const uint32_t blockBits = ReadLe32(head, 0x4CU);
+                    if (blockBits > 30U) {
+                        return false;
+                    }
+                    const uint64_t block = 1ULL << blockBits;
+                    level3Base = (0x60ULL + static_cast<uint64_t>(masterHashSize) + block - 1ULL) &
+                                 ~(block - 1ULL);
+                }
+                if (level3Base > fileSize || fileSize - level3Base < 0x28U) {
+                    return false;
+                }
+                std::vector<uint8_t> l3Hdr(0x28U);
+                File.seekg(static_cast<std::streamoff>(level3Base), std::ios::beg);
+                File.read(reinterpret_cast<char*>(l3Hdr.data()), 0x28);
+                if (!File || ReadLe32(l3Hdr, 0U) != 0x28U) {
+                    return false;
+                }
+
+                const uint64_t dirMetaOff = ReadLe32(l3Hdr, 12U);
+                const uint64_t dirMetaLen = ReadLe32(l3Hdr, 16U);
+                const uint64_t fileMetaOff = ReadLe32(l3Hdr, 28U);
+                const uint64_t fileMetaLen = ReadLe32(l3Hdr, 32U);
+                const uint64_t dataOff = ReadLe32(l3Hdr, 36U);
+                const uint64_t l3Size = fileSize - level3Base;
+                if (dirMetaOff > l3Size || dirMetaLen > l3Size - dirMetaOff ||
+                    fileMetaOff > l3Size || fileMetaLen > l3Size - fileMetaOff ||
+                    dataOff > l3Size) {
+                    return false;
+                }
+
+                std::vector<uint8_t> dirMeta(static_cast<size_t>(dirMetaLen));
+                std::vector<uint8_t> fileMeta(static_cast<size_t>(fileMetaLen));
+                File.seekg(static_cast<std::streamoff>(level3Base + dirMetaOff), std::ios::beg);
+                File.read(reinterpret_cast<char*>(dirMeta.data()),
+                          static_cast<std::streamsize>(dirMeta.size()));
+                File.seekg(static_cast<std::streamoff>(level3Base + fileMetaOff), std::ios::beg);
+                File.read(reinterpret_cast<char*>(fileMeta.data()),
+                          static_cast<std::streamsize>(fileMeta.size()));
+                if (!File) {
+                    return false;
+                }
+
+                const auto decodeUtf16Ascii = [](const std::vector<uint8_t>& buf, size_t off,
+                                                 size_t byteLen) -> std::string {
+                    std::string out;
+                    out.reserve(byteLen / 2U);
+                    for (size_t i = 0U; i + 1U < byteLen; i += 2U) {
+                        const uint16_t ch = static_cast<uint16_t>(
+                            buf[off + i] | (static_cast<uint16_t>(buf[off + i + 1U]) << 8U));
+                        out.push_back(ch < 0x80U ? static_cast<char>(ch) : '?');
+                    }
+                    return out;
+                };
+
+                const uint64_t absDataBase = level3Base + dataOff;
+                const auto walkDir = [&](auto&& self, uint32_t dirOff,
+                                         const std::string& prefix) -> void {
+                    if (static_cast<size_t>(dirOff) + 24U > dirMeta.size()) {
+                        return;
+                    }
+                    const uint32_t childDir = ReadLe32(dirMeta, dirOff + 8U);
+                    const uint32_t childFile = ReadLe32(dirMeta, dirOff + 12U);
+                    const uint32_t nameLen = ReadLe32(dirMeta, dirOff + 20U);
+                    if (static_cast<size_t>(dirOff) + 24U + nameLen > dirMeta.size()) {
+                        return;
+                    }
+                    const std::string name = decodeUtf16Ascii(dirMeta, dirOff + 24U, nameLen);
+                    const std::string curPrefix =
+                        name.empty() ? prefix : (prefix.empty() ? name : (prefix + "/" + name));
+
+                    uint32_t foff = childFile;
+                    while (foff != 0xFFFFFFFFU &&
+                           static_cast<size_t>(foff) + 32U <= fileMeta.size()) {
+                        const uint32_t fsib = ReadLe32(fileMeta, foff + 4U);
+                        const uint64_t fdataOff = ReadLe64(fileMeta, foff + 8U);
+                        const uint64_t fdataSz = ReadLe64(fileMeta, foff + 16U);
+                        const uint32_t fnameLen = ReadLe32(fileMeta, foff + 28U);
+                        if (static_cast<size_t>(foff) + 32U + fnameLen <= fileMeta.size()) {
+                            const std::string fname =
+                                decodeUtf16Ascii(fileMeta, foff + 32U, fnameLen);
+                            const std::string rel =
+                                curPrefix.empty() ? fname : (curPrefix + "/" + fname);
+                            Entries[rel] = Entry{absDataBase + fdataOff, fdataSz};
+                        }
+                        foff = fsib;
+                    }
+
+                    uint32_t coff = childDir;
+                    while (coff != 0xFFFFFFFFU &&
+                           static_cast<size_t>(coff) + 24U <= dirMeta.size()) {
+                        const uint32_t csib = ReadLe32(dirMeta, coff + 4U);
+                        self(self, coff, curPrefix);
+                        coff = csib;
+                    }
+                };
+                walkDir(walkDir, 0U, "");
+                return !Entries.empty();
+            }
+
+            StarboardCtr::TitleRomFsReader Reader() noexcept {
+                StarboardCtr::TitleRomFsReader r{};
+                r.Context = this;
+                r.LocateFile = [](void* ctx, std::string_view path, uint64_t* outOff,
+                                  uint64_t* outSz) -> bool {
+                    auto* self = static_cast<RealRomFsIndex*>(ctx);
+                    while (!path.empty() && path.front() == '/') {
+                        path.remove_prefix(1U);
+                    }
+                    const std::string key(path);
+                    if (self->MaskedPaths.count(key) != 0U) {
+                        return false;
+                    }
+                    const auto it = self->Entries.find(key);
+                    if (it == self->Entries.end()) {
+                        return false;
+                    }
+                    if (outOff != nullptr) *outOff = it->second.Offset;
+                    if (outSz != nullptr) *outSz = it->second.Size;
+                    return true;
+                };
+                r.ReadRange = [](void* ctx, uint64_t absOff, std::span<uint8_t> dst) -> bool {
+                    auto* self = static_cast<RealRomFsIndex*>(ctx);
+                    ++self->ReadCalls;
+                    self->ReadOffsets.push_back(absOff);
+                    self->File.clear();
+                    self->File.seekg(static_cast<std::streamoff>(absOff), std::ios::beg);
+                    self->File.read(reinterpret_cast<char*>(dst.data()),
+                                    static_cast<std::streamsize>(dst.size()));
+                    return static_cast<bool>(self->File);
+                };
+                r.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                                 std::vector<std::string>& outPaths) {
+                    auto* self = static_cast<RealRomFsIndex*>(ctx);
+                    for (const auto& [name, entry] : self->Entries) {
+                        (void)entry;
+                        if (self->MaskedPaths.count(name) != 0U) {
+                            continue;
+                        }
+                        const std::string full = "/" + name;
+                        if (dirPrefix.empty() || full.starts_with(dirPrefix)) {
+                            outPaths.push_back(full);
+                        }
+                    }
+                };
+                return r;
+            }
+        };
+
+        RealRomFsIndex realRomFs;
+        Require(realRomFs.OpenAndIndex(envRomFsPath),
+                "NSMB2_TEST_ROMFS_BIN must open and parse as a valid CTR RomFS image");
+
+        // Phase 1: Synchronous <= 4 MiB boot core preload.
+        std::vector<StarboardCtr::TitleVirtualRomFsFile> realSyncOut;
+        const auto realSyncStats = BuildNsmb2BootVirtualRomFsFiles(
+            realRomFs.Reader(), realSyncOut, kNsmb2RomFsSyncBootPreloadCapBytes);
+        Require(realSyncStats.BytesLoaded > 0U &&
+                    realSyncStats.BytesLoaded <= kNsmb2RomFsSyncBootPreloadCapBytes &&
+                    realSyncStats.FilesFailedRead == 0U &&
+                    realSyncStats.FilesLoaded == realSyncOut.size(),
+                "Real romfs.bin Phase 1 sync preload must stay strictly <= 4 MiB with 0 read failures");
+        for (size_t i = 1U; i < realRomFs.ReadOffsets.size(); ++i) {
+            Require(realRomFs.ReadOffsets[i - 1U] < realRomFs.ReadOffsets[i],
+                    "Real romfs.bin Phase 1 ReadRange calls must execute in ascending offset order");
+        }
+
+        std::unordered_set<std::string> realSyncPaths;
+        std::unordered_set<uint64_t> realSyncOffsets;
+        bool hasSyncFont = false;
+        bool hasSyncMessage = false;
+        for (const auto& vf : realSyncOut) {
+            realSyncPaths.insert(vf.Path);
+            const auto it = realRomFs.Entries.find(vf.Path);
+            if (it != realRomFs.Entries.end()) {
+                realSyncOffsets.insert(it->second.Offset);
+            }
+            if (vf.Path.starts_with("Font/")) {
+                hasSyncFont = true;
+            }
+            if (vf.Path.starts_with("Message/")) {
+                hasSyncMessage = true;
+            }
+        }
+        Require(hasSyncFont && hasSyncMessage &&
+                    realSyncPaths.count("Shader/CflShader.shbin") == 1U &&
+                    realSyncPaths.count("Effect/Common.param") == 1U &&
+                    realSyncPaths.count("Layout/TitleTop.arc") == 1U &&
+                    realSyncPaths.count("Layout/WipeTop.arc") == 1U &&
+                    realSyncPaths.count("Model/Map_obj/title_logo.bcres") == 1U &&
+                    realSyncPaths.count("Layout/FileSelect.arc") == 1U &&
+                    realSyncPaths.count("Layout/BgGrassland.arc") == 1U &&
+                    realSyncPaths.count("Sound/BigRedSound.bcsar") == 0U,
+                "Real romfs.bin <= 4 MiB sync core must contain Shader/Effect/Font/Message/Title/Wipe/Logo/FileSelect/BgGrassland and defer BigRedSound.bcsar");
+
+        // Compute full unfiltered catalog baseline for zero-drop verification.
+        size_t fullCatalogCount = 0U;
+        uint64_t fullCatalogBytes = 0U;
+        {
+            std::unordered_set<std::string> seenAll;
+            uint64_t plannedAll = 0U;
+            size_t skippedAll = 0U;
+            boot_romfs_detail::VisitNsmb2BootRomFsCatalog(
+                realRomFs.Reader(), seenAll, kNsmb2RomFsPreloadBudgetFullBytes, plannedAll,
+                skippedAll, [&](boot_romfs_detail::PlannedRomFsExtent&& ext) {
+                    ++fullCatalogCount;
+                    fullCatalogBytes += ext.Size;
+                });
+            Require(skippedAll == 0U,
+                    "Real romfs.bin Full 116 MiB catalog baseline must skip 0 eligible files");
+        }
+
+        // Mask Phase 1 sync files (mirroring CtrLayeredRomFs::BuildWithWarmPlan) and verify
+        // Phase 2 async warm plans across all 4 tiers (Applet, Lean, Medium, Full).
+        const auto bigRedIt = realRomFs.Entries.find("Sound/BigRedSound.bcsar");
+        Require(bigRedIt != realRomFs.Entries.end(),
+                "Real romfs.bin must contain Sound/BigRedSound.bcsar");
+        const uint64_t bigRedOffset =
+            bigRedIt != realRomFs.Entries.end() ? bigRedIt->second.Offset : 0U;
+
+        realRomFs.MaskedPaths = realSyncPaths;
+        realRomFs.ReadCalls = 0U;
+
+        const auto verifyTierWarm = [&](uint64_t totalBudget,
+                                        std::vector<StarboardCtr::TitleRomFsWarmRange>& ranges) {
+            uint64_t syncPrefix = 999U;
+            const auto ws = PlanNsmb2BootRomFsWarmRanges(
+                realRomFs.Reader(), ranges, &syncPrefix, totalBudget,
+                kNsmb2RomFsSyncBootPreloadCapBytes, 0U);
+            Require(syncPrefix == 0U && realRomFs.ReadCalls == 0U &&
+                        ws.TotalRanges == ranges.size() &&
+                        ws.TotalBytes <= (totalBudget - kNsmb2RomFsSyncBootPreloadCapBytes),
+                    "Real romfs.bin Phase 2 warm plan must stay within async budget with 0 ReadRange calls");
+            bool sawBigRedInHot = false;
+            for (size_t i = 0U; i < ranges.size(); ++i) {
+                Require(realSyncOffsets.count(ranges[i].AbsoluteOffset) == 0U,
+                        "Real romfs.bin Phase 2 warm plan must never overlap Phase 1 sync offsets");
+                if (i < ws.HotRanges && ranges[i].AbsoluteOffset == bigRedOffset) {
+                    sawBigRedInHot = true;
+                }
+            }
+            Require(sawBigRedInHot,
+                    "Real romfs.bin Phase 2 warm plan must include Sound/BigRedSound.bcsar in hot Band 0 prefix");
+            return ws;
+        };
+
+        std::vector<StarboardCtr::TitleRomFsWarmRange> realAppletRanges;
+        std::vector<StarboardCtr::TitleRomFsWarmRange> realLeanRanges;
+        std::vector<StarboardCtr::TitleRomFsWarmRange> realMediumRanges;
+        std::vector<StarboardCtr::TitleRomFsWarmRange> realFullRanges;
+        const auto realAppletWarm = verifyTierWarm(kNsmb2RomFsPreloadBudgetAppletBytes, realAppletRanges);
+        const auto realLeanWarm = verifyTierWarm(kNsmb2RomFsPreloadBudgetLeanBytes, realLeanRanges);
+        const auto realMediumWarm = verifyTierWarm(kNsmb2RomFsPreloadBudgetMediumBytes, realMediumRanges);
+        const auto realFullWarm = verifyTierWarm(kNsmb2RomFsPreloadBudgetFullBytes, realFullRanges);
+
+        const size_t fullTotalFiles = realSyncStats.FilesLoaded + realFullWarm.TotalRanges;
+        const uint64_t fullTotalBytes = realSyncStats.BytesLoaded + realFullWarm.TotalBytes;
+        Require(realFullWarm.FilesSkippedBudget == 0U &&
+                    fullTotalFiles == fullCatalogCount &&
+                    fullTotalBytes == fullCatalogBytes,
+                "Real romfs.bin Full 116 MiB sync + async must cover 100% of eligible files (0 dropped)");
+
+        const bool isEurStandard =
+            realRomFs.Entries.find("Message/EU_English/Common/Common_00/Common_00.msbt") !=
+                realRomFs.Entries.end() &&
+            realRomFs.Entries.find("Model/Demo/title_logo_se.bcres") == realRomFs.Entries.end();
+        if (isEurStandard) {
+            Require(fullTotalFiles == 1142U && fullTotalBytes == 118388223ULL,
+                    "Real EUR Standard romfs.bin Full coverage must remain exactly 1,142 files (118,388,223 B / 112.90 MiB)");
+        }
+
+        // Verify standalone unfiltered warm planner matches masked path bit-for-bit on Full tier.
+        realRomFs.MaskedPaths.clear();
+        std::vector<StarboardCtr::TitleRomFsWarmRange> realStandaloneFullRanges;
+        uint64_t realStandalonePrefix = 123U;
+        const auto realStandaloneWarm = PlanNsmb2BootRomFsWarmRanges(
+            realRomFs.Reader(), realStandaloneFullRanges, &realStandalonePrefix,
+            kNsmb2RomFsPreloadBudgetFullBytes, kNsmb2RomFsSyncBootPreloadCapBytes,
+            kNsmb2RomFsSyncBootPreloadCapBytes);
+        Require(realStandalonePrefix == 0U && realRomFs.ReadCalls == 0U &&
+                    realStandaloneWarm.TotalRanges == realFullWarm.TotalRanges &&
+                    realStandaloneWarm.TotalBytes == realFullWarm.TotalBytes &&
+                    realStandaloneFullRanges.size() == realFullRanges.size(),
+                "Real romfs.bin standalone and masked Full warm plans must match identically");
+        for (size_t i = 0U; i < realStandaloneFullRanges.size(); ++i) {
+            Require(realStandaloneFullRanges[i].AbsoluteOffset == realFullRanges[i].AbsoluteOffset &&
+                        realStandaloneFullRanges[i].Size == realFullRanges[i].Size,
+                    "Real romfs.bin standalone and masked warm plan ranges must match bit-for-bit");
+        }
+
+        std::fprintf(
+            stderr,
+            "NSMB2_REAL_ROMFS_AUDIT sync=%zu(%.4f MiB/%llu B) "
+            "applet_async=%zu(%.4f MiB) lean_async=%zu(%.4f MiB) "
+            "medium_async=%zu(%.4f MiB) full_async=%zu(%.4f MiB/%llu B) "
+            "full_total=%zu(%.4f MiB/%llu B)\n",
+            realSyncStats.FilesLoaded,
+            static_cast<double>(realSyncStats.BytesLoaded) / (1024.0 * 1024.0),
+            static_cast<unsigned long long>(realSyncStats.BytesLoaded),
+            realAppletWarm.TotalRanges,
+            static_cast<double>(realAppletWarm.TotalBytes) / (1024.0 * 1024.0),
+            realLeanWarm.TotalRanges,
+            static_cast<double>(realLeanWarm.TotalBytes) / (1024.0 * 1024.0),
+            realMediumWarm.TotalRanges,
+            static_cast<double>(realMediumWarm.TotalBytes) / (1024.0 * 1024.0),
+            realFullWarm.TotalRanges,
+            static_cast<double>(realFullWarm.TotalBytes) / (1024.0 * 1024.0),
+            static_cast<unsigned long long>(realFullWarm.TotalBytes),
+            fullTotalFiles,
+            static_cast<double>(fullTotalBytes) / (1024.0 * 1024.0),
+            static_cast<unsigned long long>(fullTotalBytes));
+    }
 }
 
 void TestFileSelectLayoutAndOpeningBgmFade() {
@@ -3853,11 +4242,13 @@ void TestFileSelectLayoutAndOpeningBgmFade() {
 
 void TestWave15DExtraFragmentStatesSeeding() {
     // 1. Validate banner, pure 7-bit ASCII, register tokens, priority weight,
-    //    and exact 5-entry count for captured NSMB2 layout fragment states.
+    //    and exact 6-entry count (5 captured NSMB2 UI states + 1 real-Switch
+    //    color_format=3 world fragment state).
     size_t stateLines = 0U;
     bool sawBanner = false;
     bool sawUi00 = false;
     bool sawUi04 = false;
+    bool sawWorld05 = false;
     for (const char ch : kNsmb2ExtraFragmentStatesText) {
         Require(static_cast<unsigned char>(ch) < 0x80U,
                 "kNsmb2ExtraFragmentStatesText must be pure 7-bit ASCII");
@@ -3879,14 +4270,41 @@ void TestWave15DExtraFragmentStatesSeeding() {
         ++stateLines;
         if (line.rfind("nsmb2_ui_00 ", 0U) == 0U) sawUi00 = true;
         if (line.rfind("nsmb2_ui_04 ", 0U) == 0U) sawUi04 = true;
-        Require(line.find("080=11003") != std::string_view::npos &&
-                    line.find("0f0=") != std::string_view::npos &&
-                    line.find("0f8=") != std::string_view::npos &&
-                    line.find("weight=50000") != std::string_view::npos,
+        if (line.rfind("nsmb2_world_05 ", 0U) == 0U) {
+            sawWorld05 = true;
+            Require(line.find(" 080=3 ") != std::string_view::npos &&
+                        line.find(" 0e0=400 ") != std::string_view::npos &&
+                        line.find(" 104=10 ") != std::string_view::npos &&
+                        line.find(" 0fc=1 ") != std::string_view::npos &&
+                        line.find(" color_format=3 ") != std::string_view::npos,
+                    "nsmb2_world_05 must carry verified real-Switch color_format=3 PICA registers");
+        } else {
+            Require(line.find(" 080=11003 ") != std::string_view::npos,
+                    "UI extra fragment states must carry 080=11003");
+        }
+        Require(line.find(" 080=") != std::string_view::npos &&
+                    line.find(" 0f0=") != std::string_view::npos &&
+                    line.find(" 0f8=") != std::string_view::npos &&
+                    line.find(" weight=50000") != std::string_view::npos,
                 "every seeded NSMB2 fragment state line must include 080, 0f0, 0f8, and priority weight");
+        // Verify every token after the label is a well-formed key=value pair.
+        size_t pos = line.find(' ');
+        Require(pos != std::string_view::npos, "state line must have label followed by tokens");
+        while (pos < line.size()) {
+            while (pos < line.size() && line[pos] == ' ') ++pos;
+            if (pos >= line.size()) break;
+            const size_t end = line.find(' ', pos);
+            const std::string_view tok =
+                (end == std::string_view::npos) ? line.substr(pos) : line.substr(pos, end - pos);
+            const size_t eq = tok.find('=');
+            Require(eq != std::string_view::npos && eq > 0U && eq + 1U < tok.size(),
+                    "every token after state name must be key=value");
+            pos = (end == std::string_view::npos) ? line.size() : end;
+        }
     }
-    Require(sawBanner && stateLines == 5U && sawUi00 && sawUi04,
-            "kNsmb2ExtraFragmentStatesText must carry v1 banner and all 5 captured NSMB2 fragment states");
+    Require(kNsmb2ExtraFragmentStatesBanner == "# nsmb2-extra-fragment-states v2" &&
+                sawBanner && stateLines == 6U && sawUi00 && sawUi04 && sawWorld05,
+            "kNsmb2ExtraFragmentStatesText must carry v2 banner and all 6 captured NSMB2 fragment states");
 
     // 2. Nsmb2SeedExtraFragmentStatesInDir edge cases, creation, idempotency,
     //    managed-version upgrade, and custom user-edit preservation.
@@ -3913,15 +4331,30 @@ void TestWave15DExtraFragmentStatesSeeding() {
             "second seed call on up-to-date managed NSMB2 file must be an idempotent no-op");
     {
         std::ofstream oldManaged(seedFile, std::ios::binary | std::ios::trunc);
-        oldManaged << "# nsmb2-extra-fragment-states v0\nold_entry 080=1 0c0=0\n";
+        oldManaged << "# nsmb2-extra-fragment-states v1\nnsmb2_ui_00 080=11003 0f0=0 0f8=0 weight=50000\n";
     }
     Require(Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
-            "older managed NSMB2 banner must upgrade cleanly to current v1 seed list");
+            "older managed v1 NSMB2 banner must upgrade cleanly to current v2 seed list");
     {
         std::ifstream in(seedFile, std::ios::binary);
         const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         Require(got == kNsmb2ExtraFragmentStatesText,
-                "upgraded managed NSMB2 file must match current v1 seed list byte-for-byte");
+                "upgraded managed NSMB2 file must match current v2 seed list byte-for-byte");
+    }
+    // Truncated managed v2 file (valid v2 banner, cut short) must auto-repair atomically with no leftover .tmp!
+    {
+        std::ofstream truncated(seedFile, std::ios::binary | std::ios::trunc);
+        truncated << kNsmb2ExtraFragmentStatesBanner << "\nnsmb2_ui_00 080=11003\n";
+    }
+    Require(Nsmb2SeedExtraFragmentStatesInDir(tmpDir.c_str()),
+            "truncated managed v2 NSMB2 extra_fragment_states.txt must auto-repair");
+    {
+        std::ifstream in(seedFile, std::ios::binary);
+        const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::filesystem::path tmpFile = seedFile;
+        tmpFile += ".tmp";
+        Require(got == kNsmb2ExtraFragmentStatesText && !std::filesystem::exists(tmpFile, ec),
+                "auto-repaired NSMB2 seed file must match byte-for-byte with zero stray .tmp file");
     }
     {
         std::ofstream customUser(seedFile, std::ios::binary | std::ios::trunc);
@@ -5050,9 +5483,9 @@ void TestHudShowTimerAndI18nCoverage() {
         const auto& hooks = StarboardCtr::GetTitleHooks();
         Require(hooks.Settings.CategoryStyles.empty(),
                 "Display -> HUD SubPage routing must not add a separate HUD sidebar tab");
-        const std::array<std::string_view, 7U> kExpectedHudKeys = {
-            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
-            "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
+        const std::array<std::string_view, 8U> kExpectedHudKeys = {
+            "hud_show_lives", "hud_show_star_coins", "hud_show_coins", "hud_show_timer",
+            "hud_show_score", "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
         };
         size_t hudToggleCount = 0U;
         for (const auto& row : hooks.Settings.Rows) {
@@ -5063,15 +5496,15 @@ void TestHudShowTimerAndI18nCoverage() {
                             row.SubPage != nullptr &&
                             std::string_view(row.SubPage) == "HUD" &&
                             row.DefaultOn && row.Options.empty(),
-                        "All 7 hud_show_* rows must route to Category='Display', SubPage='HUD' and default On");
+                        "All 8 hud_show_* rows must route to Category='Display', SubPage='HUD' and default On");
                 ++hudToggleCount;
             } else {
                 Require(row.SubPage == nullptr || row.SubPage[0] == '\0',
                         "Controls co-op rows must remain on main Controls page (SubPage unset)");
             }
         }
-        Require(hudToggleCount == 7U,
-                "NSMB2 must register exactly 7 per-element HUD toggles under Display -> HUD");
+        Require(hudToggleCount == 8U,
+                "NSMB2 must register exactly 8 per-element HUD toggles under Display -> HUD");
 
         // End-to-end verification against starboard-ctr's BuildStandardRowPlacements():
         // verify Display main page puts subpage_hud at index 2 (Native60Hz=true omits fps60),
@@ -5095,6 +5528,7 @@ void TestHudShowTimerAndI18nCoverage() {
 
         std::vector<std::string> displayMainKeys;
         std::vector<std::string> displayHudKeys;
+        std::vector<std::string> controlsMainKeys;
         bool foundStandaloneHudCategory = false;
         for (const auto& pl : placements) {
             if (pl.Category == "HUD") {
@@ -5104,8 +5538,17 @@ void TestHudShowTimerAndI18nCoverage() {
                 displayMainKeys.push_back(pl.Key);
             } else if (pl.Category == "Display" && pl.SubPage == "hud") {
                 displayHudKeys.push_back(pl.Key);
+            } else if (pl.Category == "Controls" && pl.SubPage.empty()) {
+                controlsMainKeys.push_back(pl.Key);
             }
         }
+        Require(std::find(controlsMainKeys.begin(), controlsMainKeys.end(), "reserve_item_button") !=
+                    controlsMainKeys.end(),
+                "Issue #3: reserve_item_button must be placed on the main Controls page");
+        for (int idx = 0; idx <= 3; ++idx) {
+            StarboardTitle::OnNsmb2SettingChanged("reserve_item_button", idx);
+        }
+        StarboardTitle::OnNsmb2SettingChanged("reserve_item_button", 0);
         Require(!foundStandaloneHudCategory,
                 "BuildStandardRowPlacements must not emit a standalone HUD sidebar category");
         Require(displayMainKeys.size() >= 3U &&
@@ -5113,23 +5556,38 @@ void TestHudShowTimerAndI18nCoverage() {
                     displayMainKeys[1] == "hd_textures" &&
                     displayMainKeys[2] == "subpage_hud",
                 "NSMB2 Display main page (Native60Hz=true) must place subpage_hud at row index 2");
-        const std::array<std::string_view, 10U> kExpectedDisplayHud = {
+        const std::array<std::string_view, 11U> kExpectedDisplayHud = {
             "hide_hud", "hud_scale", "bottom_screen_style",
-            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
+            "hud_show_lives", "hud_show_star_coins", "hud_show_coins", "hud_show_timer", "hud_show_score",
             "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
         };
         Require(displayHudKeys.size() == kExpectedDisplayHud.size(),
-                "NSMB2 Display -> HUD sub-page must contain all 10 rows (Show HUD + HUD size + Bottom screen + 7 toggles)");
+                "NSMB2 Display -> HUD sub-page must contain all 11 rows (Show HUD + HUD size + Bottom screen + 8 toggles)");
+        Require(std::find(displayMainKeys.begin(), displayMainKeys.end(), "camera_distance") != displayMainKeys.end(),
+                "Camera distance must be placed on the Display main page");
         for (size_t i = 0U; i < kExpectedDisplayHud.size(); ++i) {
             Require(displayHudKeys[i] == kExpectedDisplayHud[i],
-                    "NSMB2 Display -> HUD row order must match Show HUD, HUD size, Bottom screen, and all 7 per-element toggles");
+                    "NSMB2 Display -> HUD row order must match Show HUD, HUD size, Bottom screen, and all 8 per-element toggles");
         }
     }
 
     // 3. All 14 per-element HUD Settings strings (7 labels + 7 descriptions) must
     //    resolve in all 12 languages (en + 11 tables) with non-empty text and zero ampersands.
     {
-        const std::array<std::string_view, 14U> kHudStrings = {
+        const std::array<std::string_view, 27U> kHudStrings = {
+            "Reserve item button",
+            "Choose which button drops your stored item in courses (Stick Up lets D-Pad Up enter doors and pipes cleanly; single Joy-Con always uses X)",
+            "D-Pad Up",
+            "Stick Up",
+            "Minus",
+            "R3",
+            "Coins",
+            "Show the coin counter during courses",
+            "Camera distance",
+            "Pull the course camera back for a wider view in solo and co-op play (never past the edges of the level)",
+            "Normal",
+            "Far",
+            "Very far",
             "Lives",
             "Show the lives counter (and Coin Rush course label) during courses",
             "Star Coins",
@@ -5150,15 +5608,16 @@ void TestHudShowTimerAndI18nCoverage() {
         };
         for (const std::string_view key : kHudStrings) {
             Require(key.find('&') == std::string_view::npos,
-                    "English HUD Settings string must not contain ampersand");
+                    "English HUD/Controls Settings string must not contain ampersand");
             for (const std::string_view lang : kNonEnLangs) {
                 const char* tr = TranslateNsmb2UiText(key, lang);
                 Require(tr != nullptr && tr[0] != '\0' &&
                             std::string_view(tr).find('&') == std::string_view::npos,
-                        "Every HUD Settings string must have a non-empty, ampersand-free translation in all 11 languages");
-                if (key != "Score") {
+                        "Every HUD/Controls Settings string must have a non-empty, ampersand-free translation in all 11 languages");
+                if (key != "Score" && key != "Normal" && key != "R3" &&
+                    !(key == "Minus" && lang == "de")) {
                     Require(std::string_view(tr) != key,
-                            "Localized HUD string must translate non-universal English labels/descriptions");
+                            "Localized Settings string must translate non-universal English labels/descriptions");
                 }
             }
         }

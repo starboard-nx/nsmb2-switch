@@ -5,18 +5,20 @@
 //
 // Two-phase zero-regression boot architecture:
 //   Phase 1 (synchronous mount-time, overlapped on romFsSetupThread):
-//     BuildNsmb2BootVirtualRomFsFiles caps mount-time payload reads at <= 24 MiB
-//     (16 MiB Applet / 24 MiB Lean, Medium, Full: covering 100% of Stage 1 core
-//     sound/shaders/effects/fonts/players/items, Stage 2 messages/all 182
-//     courses/all 60 layouts, plus Title 3D, World 1 Map, and core Pa0/W1
-//     tilesets), read sequentially in one ascending-offset sweep while renderer,
-//     shaders, and audio init run in parallel.
+//     BuildNsmb2BootVirtualRomFsFiles caps mount-time payload reads at <= 4 MiB
+//     across all Switch RAM tiers (Applet, Lean, Medium, Full): covering 100%
+//     of boot-critical engine shaders/effects/fonts/BgmInfoData/Env/LUT,
+//     localized /Message/ text, and Boot/Title/Wipe/FileSelect UI + Title logo
+//     (~3.998 MiB EUR, ~3.5 MiB CJK), read sequentially in one ascending-offset
+//     sweep while renderer, shaders, and audio init run in parallel.
 //   Phase 2 (non-blocking background warm via PlanBootRomFsWarmRanges):
 //     Pure metadata-only planning (zero payload reads on the boot critical path)
-//     for Lean (32 MiB total -> +8 MiB async), Medium (48 MiB total -> +24 MiB
-//     async), and Full (116 MiB total -> +92 MiB async) Switch sessions. Emits
-//     remaining Stage 3a/3b priority ranges first (W1/pipe backdrops and boot/
-//     jingle streams) followed by Stage 4 (all remaining World Maps, stage
+//     for Applet (16 MiB total -> +12 MiB async), Lean (32 MiB total -> +28 MiB
+//     async), Medium (48 MiB total -> +44 MiB async), and Full (116 MiB total
+//     -> +112 MiB async) Switch sessions. Emits Band 0 async head first
+//     (BigRedSound.bcsar, Player/Item models, remaining Layouts, and all 182
+//     Course definitions), followed by Band 1 (W1 Map/tilesets/backdrops and 10
+//     hot boot/jingle streams) and Band 2 (all remaining World Maps, stage
 //     objects, tilesets, enemies, Distant_View backdrops & Demo cutscenes, so
 //     all 1,142 non-stream + hot-stream archives ~112.90 MiB reside in RAM with
 //     zero gameplay microSD stalls while giant looping BGM .bcstm tracks stay
@@ -63,10 +65,11 @@ inline constexpr uint64_t kNsmb2RomFsPreloadBudgetLeanBytes   = 32ULL * 1024ULL 
 inline constexpr uint64_t kNsmb2RomFsPreloadBudgetMediumBytes = 48ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kNsmb2RomFsPreloadBudgetFullBytes   = 116ULL * 1024ULL * 1024ULL;
 
-// Synchronous mount-time preload cap (<= 24 MiB) so cold boot stays snappy
-// while remaining Lean (32 MiB) / Medium (48 MiB) / Full (116 MiB) RomFS
-// archives warm asynchronously via TitleHooks::PlanBootRomFsWarmRanges.
-inline constexpr uint64_t kNsmb2RomFsSyncBootPreloadCapBytes  = 24ULL * 1024ULL * 1024ULL;
+// Synchronous mount-time preload cap (<= 4 MiB) so cold boot stays snappy
+// across all Switch RAM tiers while remaining Applet (16 MiB) / Lean (32 MiB) /
+// Medium (48 MiB) / Full (116 MiB) RomFS archives warm asynchronously via
+// TitleHooks::PlanBootRomFsWarmRanges.
+inline constexpr uint64_t kNsmb2RomFsSyncBootPreloadCapBytes  = 4ULL * 1024ULL * 1024ULL;
 
 // Single-file safety caps (largest non-stream archive is BigRedSound.bcsar at
 // 7.25 MiB; largest model/stream entry in the preload set is CS_W2.bcres at
@@ -119,10 +122,18 @@ inline constexpr uint64_t kNsmb2RomFsMaxSoundArchiveBytes = 12ULL * 1024ULL * 10
 #endif
 }
 
-// Stage 1: Core engine, sound bank, shaders, effects, fonts, players & items
-// (~11.78 MiB). Always fits even in constrained 16 MiB Applet Mode.
-inline constexpr std::array<std::string_view, 45U> kNsmb2CoreRomFsPaths{{
-    "Sound/BigRedSound.bcsar",
+// Band 0a (Phase 1 sync boot core, <= 4 MiB across Western & CJK ROMs):
+// Boot-critical shaders, effects, fonts, route/demo tables, icons, and Env/LUT
+// (~2.07 MiB EUR with /Sound/BgmInfoData/ directory sweep).
+inline constexpr std::array<std::string_view, 31U> kNsmb2CoreRomFsPaths{{
+    "Shader/CflShader.shbin",
+    "Shader/custom_shader.shbin",
+    "Shader/nwfont_RectDrawerShader.shbin",
+    "Shader/nwfont_TextWriterShader.shbin",
+    "Shader/nwgfx_DefaultShader.bcsdr",
+    "Shader/nwlyt_ConstColorShader.shbin",
+    "Shader/nwlyt_PaneShader.shbin",
+    "Shader/primitive_renderer/primitive_renderer_ctr.bsm",
     "Effect/Common.param",
     "Effect/Common_Ctr.ptcl",
     "Font/MarioFont32.bcfnt",
@@ -137,17 +148,35 @@ inline constexpr std::array<std::string_view, 45U> kNsmb2CoreRomFsPaths{{
     "Font/RP_PictureFont.bcfnt",
     "CourseSelect/routeInfo.sarc",
     "Demo/000data.sarc",
-    "Shader/CflShader.shbin",
-    "Shader/custom_shader.shbin",
-    "Shader/nwfont_RectDrawerShader.shbin",
-    "Shader/nwfont_TextWriterShader.shbin",
-    "Shader/nwgfx_DefaultShader.bcsdr",
-    "Shader/nwlyt_ConstColorShader.shbin",
-    "Shader/nwlyt_PaneShader.shbin",
-    "Shader/primitive_renderer/primitive_renderer_ctr.bsm",
+    "DefaultContents/Tga_L1.bctex",
+    "DefaultContents/Tga_L2.bctex",
+    "DefaultContents/Tga_L3.bctex",
+    "Icon/cec_icon40x40.ctpk",
+    "Icon/cec_icon48x48.ctpk",
+    "Icon/ext_save.icn",
     "Model/Env/Fog.bcres",
     "Model/Env/Light.bcres",
     "Model/LUT/LUT.bcres",
+}};
+
+// Band 0a (Phase 1 sync boot UI & Title logo, immediately after /Message/):
+// Completes the <= 4.00 MiB synchronous boot core (~3.998 MiB EUR, ~3.5 MiB CJK)
+// so Title, Wipe, Title Logo (Standard + Gold/Special Edition), FileSelect (also
+// patched in-place without extra I/O), and BgGrassland are RAM-resident on Frame 0.
+inline constexpr std::array<std::string_view, 7U> kNsmb2BootUiRomFsPaths{{
+    "Layout/TitleTop.arc",
+    "Layout/WipeTop.arc",
+    "Model/Map_obj/title_logo.bcres",
+    "Model/Demo/title_logo_ge.bcres",
+    "Model/Demo/title_logo_se.bcres",
+    "Layout/FileSelect.arc",
+    "Layout/BgGrassland.arc",
+}};
+
+// Band 0b (Head of Phase 2 async warm): Main sound bank (7.25 MiB) plus Player
+// and Item models (~2.46 MiB), streamed immediately after mount in the background.
+inline constexpr std::array<std::string_view, 14U> kNsmb2WarmCoreRomFsPaths{{
+    "Sound/BigRedSound.bcsar",
     "Model/Player/Mario.bcres",
     "Model/Player/Luigi.bcres",
     "Model/Player/Mario_Big.bcres",
@@ -161,24 +190,14 @@ inline constexpr std::array<std::string_view, 45U> kNsmb2CoreRomFsPaths{{
     "Model/Item/I_star.bcres",
     "Model/Item/I_bigKinoko.bcres",
     "Model/Item/I_goldkinoko.bcres",
-    "DefaultContents/Tga_L1.bctex",
-    "DefaultContents/Tga_L2.bctex",
-    "DefaultContents/Tga_L3.bctex",
-    "Icon/cec_icon40x40.ctpk",
-    "Icon/cec_icon48x48.ctpk",
-    "Icon/ext_save.icn",
 }};
 
-// Stage 2: Priority Title / FileSelect / World Map / Course HUD layouts
-// (~2.1 MiB; remaining layouts follow via /Layout/ directory sweep).
-inline constexpr std::array<std::string_view, 32U> kNsmb2HotLayoutRomFsPaths{{
-    "Layout/TitleTop.arc",
-    "Layout/FileSelect.arc",
+// Band 0b (Head of Phase 2 async warm): Remaining priority Menu / World Map /
+// Course HUD layouts (remaining layouts follow via /Layout/ directory sweep).
+inline constexpr std::array<std::string_view, 28U> kNsmb2HotLayoutRomFsPaths{{
     "Layout/NumberSelect.arc",
     "Layout/CommonWindowA.arc",
     "Layout/Option.arc",
-    "Layout/BgGrassland.arc",
-    "Layout/WipeTop.arc",
     "Layout/CourseSelect.arc",
     "Layout/CourseSelectParts.arc",
     "Layout/MapSceneTop.arc",
@@ -206,15 +225,12 @@ inline constexpr std::array<std::string_view, 32U> kNsmb2HotLayoutRomFsPaths{{
     "Layout/MarioSelect.arc",
 }};
 
-// Stage 3a: Priority Title 3D, World 1 Map + shared map objects, core Pa0/W1
-// tilesets, and W1 + pipe sub-area Distant_View backdrops (directly targets
-// real-Switch f=161, f=5505/f=7487, f=15627, f=18312 dv_Sora, and f=26686
-// dv_Chika stalls even on Lean/Medium RAM tiers).
-inline constexpr std::array<std::string_view, 42U> kNsmb2HotGameplayRomFsPaths{{
-    // Title & opening backdrop/logo objects (Standard + Gold/Special Edition).
-    "Model/Map_obj/title_logo.bcres",
-    "Model/Demo/title_logo_ge.bcres",
-    "Model/Demo/title_logo_se.bcres",
+// Band 1 (Stage 3a): Priority Title 3D, World 1 Map + shared map objects, core
+// Pa0/W1 tilesets, and W1 + pipe sub-area Distant_View backdrops (directly
+// targets real-Switch f=161, f=5505/f=7487, f=15627, f=18312 dv_Sora, and
+// f=26686 dv_Chika stalls even on Lean/Medium RAM tiers).
+inline constexpr std::array<std::string_view, 39U> kNsmb2HotGameplayRomFsPaths{{
+    // Title & opening backdrop objects (Title logos are in kNsmb2BootUiRomFsPaths).
     "Model/Map_obj/coin_tower.bcres",
     "Model/Map_obj/Demo_obj_castle_terrace.bcres",
     "Model/Map_obj/Demo_obj_nohara_jimen.bcres",
@@ -276,19 +292,22 @@ inline constexpr std::array<std::string_view, 10U> kNsmb2HotStreamRomFsPaths{{
 }};
 
 // Region-agnostic directory sweeps (CtrLayeredRomFs ListFiles prefixes paths with '/').
-inline constexpr std::array<std::string_view, 12U> kNsmb2CoreDirPrefixes{{
-    "/Sound/BgmInfoData/",
+inline constexpr std::array<std::string_view, 10U> kNsmb2CoreDirPrefixes{{
     "/Shader/",
     "/Effect/",
     "/Font/",
-    "/Model/Env/",
-    "/Model/LUT/",
-    "/Model/Player/",
-    "/Model/Item/",
+    "/Sound/BgmInfoData/",
     "/CourseSelect/",
     "/Demo/",
     "/DefaultContents/",
     "/Icon/",
+    "/Model/Env/",
+    "/Model/LUT/",
+}};
+
+inline constexpr std::array<std::string_view, 2U> kNsmb2WarmCoreDirPrefixes{{
+    "/Model/Player/",
+    "/Model/Item/",
 }};
 
 inline constexpr std::array<std::string_view, 6U> kNsmb2GameplayDirPrefixes{{
@@ -380,24 +399,39 @@ template <size_t N>
 
 static_assert(
     boot_romfs_detail::ValidatePathList(kNsmb2CoreRomFsPaths) &&
+        boot_romfs_detail::ValidatePathList(kNsmb2BootUiRomFsPaths) &&
+        boot_romfs_detail::ValidatePathList(kNsmb2WarmCoreRomFsPaths) &&
         boot_romfs_detail::ValidatePathList(kNsmb2HotLayoutRomFsPaths) &&
         boot_romfs_detail::ValidatePathList(kNsmb2HotGameplayRomFsPaths) &&
         boot_romfs_detail::ValidatePathList(kNsmb2HotStreamRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreRomFsPaths, kNsmb2BootUiRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreRomFsPaths, kNsmb2WarmCoreRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreRomFsPaths, kNsmb2HotLayoutRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreRomFsPaths, kNsmb2HotGameplayRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreRomFsPaths, kNsmb2HotStreamRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2BootUiRomFsPaths, kNsmb2WarmCoreRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2BootUiRomFsPaths, kNsmb2HotLayoutRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2BootUiRomFsPaths, kNsmb2HotGameplayRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2BootUiRomFsPaths, kNsmb2HotStreamRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2WarmCoreRomFsPaths, kNsmb2HotLayoutRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2WarmCoreRomFsPaths, kNsmb2HotGameplayRomFsPaths) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2WarmCoreRomFsPaths, kNsmb2HotStreamRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2HotLayoutRomFsPaths, kNsmb2HotGameplayRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2HotLayoutRomFsPaths, kNsmb2HotStreamRomFsPaths) &&
         boot_romfs_detail::ArePathListsDisjoint(kNsmb2HotGameplayRomFsPaths, kNsmb2HotStreamRomFsPaths) &&
         boot_romfs_detail::ValidateDirPrefixList(kNsmb2CoreDirPrefixes) &&
-        boot_romfs_detail::ValidateDirPrefixList(kNsmb2GameplayDirPrefixes),
+        boot_romfs_detail::ValidateDirPrefixList(kNsmb2WarmCoreDirPrefixes) &&
+        boot_romfs_detail::ValidateDirPrefixList(kNsmb2GameplayDirPrefixes) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreDirPrefixes, kNsmb2WarmCoreDirPrefixes) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2CoreDirPrefixes, kNsmb2GameplayDirPrefixes) &&
+        boot_romfs_detail::ArePathListsDisjoint(kNsmb2WarmCoreDirPrefixes, kNsmb2GameplayDirPrefixes),
     "NSMB2 boot RomFS preload path lists and prefixes must be valid ASCII and duplicate-free");
 
 static_assert(
     kNsmb2RomFsMaxFileBytes <= kNsmb2RomFsMaxSoundArchiveBytes &&
         kNsmb2RomFsMaxSoundArchiveBytes <= kNsmb2RomFsPreloadBudgetAppletBytes &&
-        kNsmb2RomFsPreloadBudgetAppletBytes <= kNsmb2RomFsSyncBootPreloadCapBytes &&
-        kNsmb2RomFsSyncBootPreloadCapBytes <= kNsmb2RomFsPreloadBudgetLeanBytes &&
+        kNsmb2RomFsSyncBootPreloadCapBytes <= kNsmb2RomFsPreloadBudgetAppletBytes &&
+        kNsmb2RomFsPreloadBudgetAppletBytes <= kNsmb2RomFsPreloadBudgetLeanBytes &&
         kNsmb2RomFsPreloadBudgetLeanBytes <= kNsmb2RomFsPreloadBudgetMediumBytes &&
         kNsmb2RomFsPreloadBudgetMediumBytes <= kNsmb2RomFsPreloadBudgetFullBytes &&
         SelectNsmb2RomFsPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
@@ -410,7 +444,7 @@ static_assert(
             kNsmb2RomFsPreloadBudgetFullBytes &&
         SelectNsmb2RomFsPreloadBudgetBytes(0U, 0U) == kNsmb2RomFsPreloadBudgetLeanBytes &&
         SelectNsmb2SyncBootPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
-            kNsmb2RomFsPreloadBudgetAppletBytes &&
+            kNsmb2RomFsSyncBootPreloadCapBytes &&
         SelectNsmb2SyncBootPreloadBudgetBytes(1024ULL << 20, 1024ULL << 20) ==
             kNsmb2RomFsSyncBootPreloadCapBytes &&
         SelectNsmb2SyncBootPreloadBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
@@ -503,23 +537,36 @@ inline void VisitNsmb2BootRomFsCatalog(
         }
     };
 
-    // Band 0 (Stage 1 & Stage 2): Core sound bank, shaders, effects, fonts,
-    // players, items, messages, all 182 Course definitions, and all Layouts.
+    // Band 0a (Phase 1 sync boot core, <= 4 MiB across Western & CJK ROMs):
+    // Shaders, effects, fonts, BgmInfoData, route/demo tables, DefaultContents,
+    // icons, Env/LUT, localized /Message/ text, and Boot/Title/Wipe/FileSelect UI.
     for (std::string_view path : kNsmb2CoreRomFsPaths) {
-        enqueuePath(path, kNsmb2RomFsMaxSoundArchiveBytes, 0U);
+        enqueuePath(path, kNsmb2RomFsMaxFileBytes, 0U);
     }
     for (std::string_view prefix : kNsmb2CoreDirPrefixes) {
+        enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false, 0U);
+    }
+    enqueueDir("/Message/", kNsmb2RomFsMaxFileBytes, false, 0U);
+    for (std::string_view path : kNsmb2BootUiRomFsPaths) {
+        enqueuePath(path, kNsmb2RomFsMaxFileBytes, 0U);
+    }
+
+    // Band 0b (Head of Phase 2 async warm): Main sound bank (7.25 MiB), Player/
+    // Item models, remaining Layouts, and all 182 Course definitions.
+    for (std::string_view path : kNsmb2WarmCoreRomFsPaths) {
+        enqueuePath(path, kNsmb2RomFsMaxSoundArchiveBytes, 0U);
+    }
+    for (std::string_view prefix : kNsmb2WarmCoreDirPrefixes) {
         enqueueDir(prefix, kNsmb2RomFsMaxFileBytes, false, 0U);
     }
     // Catch any regional non-stream Sound/ archives (e.g. BigRedSound.bcsar)
     // while excluding the ~225 MiB Sound/stream/*.bcstm directory.
     enqueueDir("/Sound/", kNsmb2RomFsMaxSoundArchiveBytes, true, 0U);
-    enqueueDir("/Message/", kNsmb2RomFsMaxFileBytes, false, 0U);
-    enqueueDir("/Course/", kNsmb2RomFsMaxFileBytes, false, 0U);
     for (std::string_view path : kNsmb2HotLayoutRomFsPaths) {
         enqueuePath(path, kNsmb2RomFsMaxFileBytes, 0U);
     }
     enqueueDir("/Layout/", kNsmb2RomFsMaxFileBytes, false, 0U);
+    enqueueDir("/Course/", kNsmb2RomFsMaxFileBytes, false, 0U);
 
     // Band 1 (Stage 3): Priority Title 3D, World 1 Map, core tilesets, pipe
     // backdrops & boot/jingle streams.
@@ -550,7 +597,8 @@ inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
     }
 
     std::vector<boot_romfs_detail::PlannedRomFsExtent> pending;
-    pending.reserve(kNsmb2CoreRomFsPaths.size() + kNsmb2HotLayoutRomFsPaths.size() +
+    pending.reserve(kNsmb2CoreRomFsPaths.size() + kNsmb2BootUiRomFsPaths.size() +
+                    kNsmb2WarmCoreRomFsPaths.size() + kNsmb2HotLayoutRomFsPaths.size() +
                     kNsmb2HotGameplayRomFsPaths.size() + kNsmb2HotStreamRomFsPaths.size() + 256U);
     std::unordered_set<std::string> seen;
     seen.reserve(1024U);
@@ -599,12 +647,12 @@ inline Nsmb2RomFsPreloadStats BuildNsmb2BootVirtualRomFsFiles(
 // clean 64 KiB block coalescing in CtrRomFsWarmWorker.
 //
 // When invoked from CtrLayeredRomFs::BuildWithWarmPlan after BuildVirtualFiles,
-// every synchronously preloaded file (<= 24 MiB) has already been promoted to
+// every synchronously preloaded file (<= 4 MiB) has already been promoted to
 // ExtentSource::MemoryBuffer and is automatically omitted by reader.LocateFile,
 // so syncSkipBudgetBytes defaults to 0 (preventing double-skip of post-sync
 // hot gameplay assets). Standalone callers on an unfiltered RomFS reader may
 // pass an explicit syncSkipBudgetBytes cap. Always sets *outSyncPrefixBytes = 0
-// because Phase 1 (<= 24 MiB) already ran overlapped on romFsSetupThread.
+// because Phase 1 (<= 4 MiB) already ran overlapped on romFsSetupThread.
 inline Nsmb2RomFsWarmPlanStats PlanNsmb2BootRomFsWarmRanges(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,

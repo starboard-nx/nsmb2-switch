@@ -205,6 +205,267 @@ void PopulateEurV0Signatures(FakeGuestMemory& mem) {
     PopulateCoopBuildSignatures(mem, kNsmb2CoopBuilds[0]);
 }
 
+void TestV014CameraDistanceSoloAndCoop() {
+    std::printf("[TEST] NSMB2 v0.1.4 Camera distance (Normal / Far / Very far) in Solo and 2P Co-op\n");
+    using Cam = Nsmb2DynamicCoopCamera;
+    using Tun = Nsmb2CoopCameraTuning;
+    using SR = Nsmb2DynamicCameraSuspendReason;
+
+    Require(Cam::DistanceZoomForSetting(0U) == 1.00F && Cam::DistanceZoomForSetting(1U) == 1.15F &&
+                Cam::DistanceZoomForSetting(2U) == 1.28F && Cam::DistanceZoomForSetting(7U) == 1.00F,
+            "Camera distance must map Normal/Far/Very far to 1.00/1.15/1.28 (unknown -> Normal)");
+    Require(Cam::SanitizeDistanceZoom(std::nanf("")) == 1.0F && Cam::SanitizeDistanceZoom(9.0F) == 1.28F &&
+                Cam::SanitizeDistanceZoom(0.2F) == 1.0F,
+            "Camera distance multiplier must be sanitized to [1.00, 1.28]");
+    Require(Tun::kDistanceZoomVeryFar < Tun::kMaxDynamicZoom,
+            "Very far must stay below the 1.45x dynamic cap so 2P zoom keeps headroom");
+
+    const auto makeIn = [](float nativeCx, float nativeCy, Nsmb2CameraRect zone, float distance) {
+        Nsmb2DynamicCameraInput in{};
+        in.CourseActive = true;
+        in.CoopCourseActive = false;
+        in.DynamicSettingEnabled = true;
+        in.DistanceZoom = distance;
+        in.StageCameraAddr = 0x00200000U;
+        in.CameraActive = true;
+        in.NativeZoom = 1.0F;
+        in.ZoneMaxZoom = 1.0F;
+        in.ZoneBounds = zone;
+        in.EffectiveBounds = zone;
+        in.NativeRect = {nativeCx - 160.0F, nativeCy - 96.0F, nativeCx + 160.0F, nativeCy + 96.0F};
+        in.P1Trackable = true;
+        in.P1IsLeader = true;
+        in.P1X = nativeCx;
+        in.P1Y = nativeCy - 40.0F;
+        return in;
+    };
+    // Zero void: the whole 16:9 visible area (341.333u * zoom wide) stays inside the zone.
+    const auto visibleInside = [](const Nsmb2DynamicCameraOutput& o, const Nsmb2CameraRect& z) {
+        const float hw = 0.5F * Tun::kWidescreenViewWidth * o.Zoom;
+        const float hh = 0.5F * Tun::kBaseViewHeight * o.Zoom;
+        const float cx = o.Rect.CenterX();
+        const float cy = o.Rect.CenterY();
+        return cx - hw >= z.Left - 0.01F && cx + hw <= z.Right + 0.01F &&
+               cy - hh >= z.Bottom - 0.01F && cy + hh <= z.Top + 0.01F &&
+               std::fabs(o.Rect.Width() - Tun::kBaseViewWidth * o.Zoom) < 0.05F &&
+               std::fabs(o.Rect.Height() - Tun::kBaseViewHeight * o.Zoom) < 0.05F;
+    };
+    struct RunStats {
+        Nsmb2DynamicCameraOutput Last{};
+        bool StepOk = true;
+        bool Inside = true;
+        float PrevZoom = 1.0F;
+    };
+    const auto run = [&](Cam& cam, RunStats& st, int frames, const auto& inputFor) {
+        for (int f = 0; f < frames; ++f) {
+            const Nsmb2DynamicCameraInput in = inputFor(f);
+            st.Last = cam.Step(in);
+            const float z = st.Last.ApplyWrite ? st.Last.Zoom : in.NativeZoom;
+            if (std::fabs(z - st.PrevZoom) > Tun::kMaxZoomStep + 0.0005F) {
+                st.StepOk = false;
+            }
+            if (st.Last.ApplyWrite && !visibleInside(st.Last, in.ZoneBounds)) {
+                st.Inside = false;
+            }
+            st.PrevZoom = z;
+        }
+    };
+    const Nsmb2CameraRect bigZone{0.0F, 0.0F, 4000.0F, 1000.0F};
+
+    // 1. Solo: Normal leaves the native camera untouched; Far / Very far widen it
+    //    around NSMB2's own camera center, ramping in with no pop.
+    {
+        Cam cam;
+        RunStats st;
+        run(cam, st, 120, [&](int) { return makeIn(1000.0F, 300.0F, bigZone, 1.0F); });
+        Require(!st.Last.Active && !st.Last.ApplyWrite && !st.Last.DistanceOnly &&
+                    st.Last.SuspendReason == SR::NotInCoopCourse,
+                "Solo + Normal must never write the StageCamera (vanilla framing)");
+    }
+    for (const float dist : {1.15F, 1.28F}) {
+        Cam cam;
+        RunStats st;
+        run(cam, st, 180, [&](int) { return makeIn(1000.0F, 300.0F, bigZone, dist); });
+        Require(st.Last.Active && st.Last.ApplyWrite && st.Last.DistanceOnly &&
+                    std::fabs(st.Last.Zoom - dist) < 0.001F &&
+                    std::fabs(st.Last.Rect.CenterX() - 1000.0F) < 0.5F &&
+                    std::fabs(st.Last.Rect.CenterY() - 300.0F) < 0.5F,
+                "Solo Far / Very far must settle at exactly 1.15x / 1.28x around the native camera center");
+        Require(st.StepOk && st.Inside,
+                "Solo camera distance must ramp in within the 0.024/frame zoom cap and never expose void");
+
+        // 1b. Fast native scroll (12u/frame, faster than the 8.5u pan cap): the widened
+        //     view rides along exactly, always containing the native view.
+        bool tracks = true;
+        run(cam, st, 60, [&](int f) {
+            return makeIn(1000.0F + 12.0F * static_cast<float>(f + 1), 300.0F, bigZone, dist);
+        });
+        const float finalNativeCx = 1000.0F + 12.0F * 60.0F;
+        tracks = std::fabs(st.Last.Rect.CenterX() - finalNativeCx) < 0.5F &&
+                 st.Last.Rect.Left <= finalNativeCx - 160.0F + 0.01F &&
+                 st.Last.Rect.Right >= finalNativeCx + 160.0F - 0.01F;
+        Require(tracks && st.Inside && st.StepOk,
+                "Solo camera distance must track fast native scrolling exactly (player always framed)");
+
+        // 1c. Pause holds the exact framing.
+        const float heldZoom = st.Last.Zoom;
+        auto pausedIn = makeIn(finalNativeCx, 300.0F, bigZone, dist);
+        pausedIn.Paused = true;
+        const auto paused = cam.Step(pausedIn);
+        Require(paused.ApplyWrite && paused.Zoom == heldZoom && paused.SuspendReason == SR::Paused,
+                "Course Pause must hold the camera-distance framing steady");
+
+        // 1d. Leaving the course resets cleanly.
+        auto leave = makeIn(finalNativeCx, 300.0F, bigZone, dist);
+        leave.CourseActive = false;
+        const auto left = cam.Step(leave);
+        Require(!left.Active && !left.ApplyWrite && cam.CurrentBlend() == 0.0F &&
+                    left.SuspendReason == SR::NotInCoopCourse,
+                "Leaving the course must restore the native camera and reset the solver");
+    }
+
+    // 2. Zone-bounds clamping: a 400x240 room caps Very far at 400 / 341.333 = 1.1719x
+    //    (pinned to the left edge), and a 330u-wide room keeps native 1.0x.
+    {
+        const Nsmb2CameraRect room{0.0F, 0.0F, 400.0F, 240.0F};
+        Cam cam;
+        RunStats st;
+        run(cam, st, 180, [&](int) { return makeIn(160.0F, 96.0F, room, 1.28F); });
+        Require(std::fabs(st.Last.Zoom - 400.0F / Tun::kWidescreenViewWidth) < 0.001F &&
+                    st.Inside && st.StepOk && st.Last.MaxZoneZoom < 1.28F,
+                "Very far must clamp to the zone width (zero out-of-bounds void)");
+
+        const Nsmb2CameraRect narrow{0.0F, 0.0F, 330.0F, 600.0F};
+        Cam cam2;
+        bool neverWider = true;
+        for (int f = 0; f < 120; ++f) {
+            const auto o = cam2.Step(makeIn(165.0F, 300.0F, narrow, 1.28F));
+            if (o.ApplyWrite && o.Zoom > 1.0F + 0.0001F) {
+                neverWider = false;
+            }
+        }
+        Require(neverWider, "A room narrower than the 16:9 view must keep its native 1.0x framing");
+
+        const Nsmb2CameraRect shortRoom{0.0F, 0.0F, 3000.0F, 200.0F};
+        Cam cam3;
+        RunStats st3;
+        run(cam3, st3, 180, [&](int) { return makeIn(1000.0F, 100.0F, shortRoom, 1.28F); });
+        Require(std::fabs(st3.Last.Zoom - 200.0F / Tun::kBaseViewHeight) < 0.001F && st3.Inside,
+                "Very far must clamp to the zone height too");
+    }
+
+    // 3. Boss / fixed-zoom rooms, goal zoom and switching back to Normal yield smoothly.
+    {
+        struct Case {
+            int Kind;
+            SR Expect;
+        };
+        for (const Case c : {Case{0, SR::BossOrFixedRoom}, Case{1, SR::GoalOrSpecialZoom},
+                             Case{2, SR::AutoScroller}, Case{3, SR::NotInCoopCourse}}) {
+            Cam cam;
+            RunStats st;
+            run(cam, st, 180, [&](int) { return makeIn(1000.0F, 300.0F, bigZone, 1.28F); });
+            bool monotonic = true;
+            float prev = st.Last.Zoom;
+            SR lastReason = SR::None;
+            bool anyDistanceOnly = false;
+            run(cam, st, 150, [&](int) {
+                auto in = makeIn(1000.0F, 300.0F, bigZone, c.Kind == 3 ? 1.0F : 1.28F);
+                in.BossOrFixedRoom = (c.Kind == 0);
+                in.GoalOrSpecialZoom = (c.Kind == 1);
+                in.AutoScrollActive = (c.Kind == 2);
+                return in;
+            });
+            // Re-run a few frames to sample the steady state and reason.
+            for (int f = 0; f < 5; ++f) {
+                auto in = makeIn(1000.0F, 300.0F, bigZone, c.Kind == 3 ? 1.0F : 1.28F);
+                in.BossOrFixedRoom = (c.Kind == 0);
+                in.GoalOrSpecialZoom = (c.Kind == 1);
+                in.AutoScrollActive = (c.Kind == 2);
+                const auto o = cam.Step(in);
+                const float z = o.ApplyWrite ? o.Zoom : 1.0F;
+                monotonic = monotonic && z <= prev + 0.0001F;
+                prev = z;
+                lastReason = o.SuspendReason;
+                anyDistanceOnly = anyDistanceOnly || o.DistanceOnly;
+            }
+            Require(st.StepOk && st.Inside && monotonic && !anyDistanceOnly &&
+                        !st.Last.Active && lastReason == c.Expect && prev == 1.0F,
+                    "Boss room / goal zoom / autoscroll / Normal must glide back to the native 1.0x camera");
+        }
+    }
+
+    // 4. 2P Co-op Dynamic: the distance is the zoom floor and dynamic zoom stacks above it.
+    {
+        const auto coopIn = [&](float separation, float dist, bool dynamic, bool p2Trackable) {
+            auto in = makeIn(1000.0F, 300.0F, bigZone, dist);
+            in.CoopCourseActive = true;
+            in.DynamicSettingEnabled = dynamic;
+            in.P1X = 1000.0F - 0.5F * separation;
+            in.P2X = 1000.0F + 0.5F * separation;
+            in.P1Y = 260.0F;
+            in.P2Y = 260.0F;
+            in.P2Trackable = p2Trackable;
+            return in;
+        };
+        for (const float dist : {1.0F, 1.15F, 1.28F}) {
+            Cam cam;
+            RunStats st;
+            run(cam, st, 240, [&](int) { return coopIn(40.0F, dist, true, true); });
+            Require(std::fabs(st.Last.Zoom - dist) < 0.002F && st.Last.SuspendReason == SR::None &&
+                        !st.Last.DistanceOnly && st.StepOk && st.Inside,
+                    "2P Dynamic with players together must sit exactly at the camera-distance floor");
+            // 200u apart needs only (200 + 128) / 320 = 1.025x: the floor still wins.
+            run(cam, st, 240, [&](int) { return coopIn(200.0F, dist, true, true); });
+            Require(std::fabs(st.Last.Zoom - std::max(dist, 328.0F / 320.0F)) < 0.002F,
+                    "2P Dynamic zoom must be max(camera distance floor, separation zoom)");
+            // 600u apart: dynamic zoom opens up past the floor to the 1.45x zone-safe cap.
+            run(cam, st, 300, [&](int) { return coopIn(600.0F, dist, true, true); });
+            Require(std::fabs(st.Last.Zoom - Tun::kMaxDynamicZoom) < 0.002F && st.StepOk && st.Inside,
+                    "2P Dynamic zoom must stack above the camera distance up to the 1.45x cap");
+            // P2 bubbled: yield the midpoint but keep the camera distance, gliding 1.45 -> floor.
+            run(cam, st, 300, [&](int) { return coopIn(600.0F, dist, true, false); });
+            if (dist > 1.0F) {
+                Require(st.Last.DistanceOnly && st.Last.SuspendReason == SR::SingleOrNoPlayer &&
+                            std::fabs(st.Last.Zoom - dist) < 0.002F && st.StepOk && st.Inside,
+                        "One bubbled player must keep the camera distance with a smooth glide down");
+            } else {
+                Require(!st.Last.Active && !st.Last.DistanceOnly && st.StepOk,
+                        "Normal + one bubbled player must yield back to the native camera");
+            }
+        }
+        // Classic co-op camera keeps the camera distance around the native leader camera.
+        Cam cam;
+        RunStats st;
+        run(cam, st, 240, [&](int) { return coopIn(600.0F, 1.28F, false, true); });
+        Require(st.Last.DistanceOnly && st.Last.SuspendReason == SR::DisabledOrClassic &&
+                    std::fabs(st.Last.Zoom - 1.28F) < 0.002F &&
+                    std::fabs(st.Last.Rect.CenterX() - 1000.0F) < 0.5F && st.Inside,
+                "Classic co-op camera must apply the camera distance around the native camera");
+        // Boss room in co-op suspends both dynamic zoom and the distance.
+        run(cam, st, 150, [&](int) {
+            auto in = coopIn(600.0F, 1.28F, true, true);
+            in.BossOrFixedRoom = true;
+            return in;
+        });
+        Require(!st.Last.Active && st.Last.SuspendReason == SR::BossOrFixedRoom && st.StepOk,
+                "Co-op boss / fixed-zoom rooms must suspend dynamic zoom and camera distance");
+    }
+
+    // 5. Hooks store the setting (out-of-range -> Normal).
+    {
+        Nsmb2CoopHooks hooks;
+        Require(hooks.CameraDistance() == 0U && !hooks.CameraDistanceActive(),
+                "Camera distance must default to Normal");
+        hooks.SetCameraDistance(2U);
+        Require(hooks.CameraDistance() == 2U && hooks.CameraDistanceActive(),
+                "SetCameraDistance(2) must select Very far");
+        hooks.SetCameraDistance(9U);
+        Require(hooks.CameraDistance() == 0U && !hooks.CameraDistanceActive(),
+                "Out-of-range camera distance must fall back to Normal");
+    }
+}
+
 void TestSignaturesAndProbing() {
     Require(kNsmb2CoopBuilds.size() == 10U,
             "kNsmb2CoopBuilds must cover all 10 worldwide NSMB2 builds (5 Standard + 5 Gold/Special)");
@@ -388,37 +649,68 @@ void TestEndToEndCoopHooks() {
     // 1. Settings rows + Switch 2P Npad player cap verification.
     StarboardTitle::RegisterTitleHooks();
     const auto& titleHooks = StarboardCtr::GetTitleHooks();
-    Require(titleHooks.Settings.Rows.size() == 10U &&
-                titleHooks.Settings.Rows[0].Key == "coop_enabled" &&
+    Require(titleHooks.Settings.Rows.size() == 13U &&
+                titleHooks.Settings.Rows[0].Key == "reserve_item_button" &&
+                titleHooks.Settings.Rows[0].File == "reserve_item_button" &&
+                titleHooks.Settings.Rows[0].EnvVar == "NSMB2_RESERVE_ITEM_BUTTON" &&
+                titleHooks.Settings.Rows[0].Label == "Reserve item button" &&
                 titleHooks.Settings.Rows[0].Category == "Controls" &&
-                titleHooks.Settings.Rows[1].Key == "coop_camera" &&
-                titleHooks.Settings.Rows[1].File == "coop_camera" &&
-                titleHooks.Settings.Rows[1].EnvVar == "NSMB2_COOP_CAMERA" &&
-                titleHooks.Settings.Rows[1].Label == "Co-op camera" &&
+                titleHooks.Settings.Rows[0].SubPage == nullptr &&
+                titleHooks.Settings.Rows[0].Options.size() == 4U &&
+                titleHooks.Settings.Rows[0].Options[0].Name == "D-Pad Up" &&
+                !titleHooks.Settings.Rows[0].Options[0].FileValue.has_value() &&
+                titleHooks.Settings.Rows[0].Options[1].Name == "Stick Up" &&
+                titleHooks.Settings.Rows[0].Options[1].FileValue == "stick_up" &&
+                titleHooks.Settings.Rows[0].Options[2].Name == "Minus" &&
+                titleHooks.Settings.Rows[0].Options[2].FileValue == "minus" &&
+                titleHooks.Settings.Rows[0].Options[3].Name == "R3" &&
+                titleHooks.Settings.Rows[0].Options[3].FileValue == "r3" &&
+                titleHooks.Settings.Rows[0].Label.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[0].Description.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[1].Key == "coop_enabled" &&
                 titleHooks.Settings.Rows[1].Category == "Controls" &&
-                titleHooks.Settings.Rows[1].Options.size() == 2U &&
-                titleHooks.Settings.Rows[1].Options[0].Name == "Classic" &&
-                titleHooks.Settings.Rows[1].Options[0].FileValue == "0" &&
-                titleHooks.Settings.Rows[1].Options[1].Name == "Dynamic" &&
-                !titleHooks.Settings.Rows[1].Options[1].FileValue.has_value() &&
-                titleHooks.Settings.Rows[2].Key == "coop_player_collision" &&
-                titleHooks.Settings.Rows[2].File == "coop_player_collision" &&
-                titleHooks.Settings.Rows[2].EnvVar == "NSMB2_COOP_PLAYER_COLLISION" &&
-                titleHooks.Settings.Rows[2].Label == "Player collision" &&
+                titleHooks.Settings.Rows[2].Key == "coop_camera" &&
+                titleHooks.Settings.Rows[2].File == "coop_camera" &&
+                titleHooks.Settings.Rows[2].EnvVar == "NSMB2_COOP_CAMERA" &&
+                titleHooks.Settings.Rows[2].Label == "Co-op camera" &&
                 titleHooks.Settings.Rows[2].Category == "Controls" &&
                 titleHooks.Settings.Rows[2].Options.size() == 2U &&
-                titleHooks.Settings.Rows[2].Options[0].Name == "Off" &&
+                titleHooks.Settings.Rows[2].Options[0].Name == "Classic" &&
                 titleHooks.Settings.Rows[2].Options[0].FileValue == "0" &&
-                titleHooks.Settings.Rows[2].Options[1].Name == "On" &&
-                !titleHooks.Settings.Rows[2].Options[1].FileValue.has_value(),
-            "NSMB2 Settings provider must expose 3 Controls rows + 7 per-element HUD toggles");
+                titleHooks.Settings.Rows[2].Options[1].Name == "Dynamic" &&
+                !titleHooks.Settings.Rows[2].Options[1].FileValue.has_value() &&
+                titleHooks.Settings.Rows[3].Key == "coop_player_collision" &&
+                titleHooks.Settings.Rows[3].File == "coop_player_collision" &&
+                titleHooks.Settings.Rows[3].EnvVar == "NSMB2_COOP_PLAYER_COLLISION" &&
+                titleHooks.Settings.Rows[3].Label == "Player collision" &&
+                titleHooks.Settings.Rows[3].Category == "Controls" &&
+                titleHooks.Settings.Rows[3].Options.size() == 2U &&
+                titleHooks.Settings.Rows[3].Options[0].Name == "Off" &&
+                titleHooks.Settings.Rows[3].Options[0].FileValue == "0" &&
+                titleHooks.Settings.Rows[3].Options[1].Name == "On" &&
+                !titleHooks.Settings.Rows[3].Options[1].FileValue.has_value() &&
+                titleHooks.Settings.Rows[4].Key == "camera_distance" &&
+                titleHooks.Settings.Rows[4].File == "camera_distance" &&
+                titleHooks.Settings.Rows[4].EnvVar == "NSMB2_CAMERA_DISTANCE" &&
+                titleHooks.Settings.Rows[4].Label == "Camera distance" &&
+                titleHooks.Settings.Rows[4].Category == "Display" &&
+                titleHooks.Settings.Rows[4].SubPage == nullptr &&
+                titleHooks.Settings.Rows[4].Options.size() == 3U &&
+                titleHooks.Settings.Rows[4].Options[0].Name == "Normal" &&
+                !titleHooks.Settings.Rows[4].Options[0].FileValue.has_value() &&
+                titleHooks.Settings.Rows[4].Options[1].Name == "Far" &&
+                titleHooks.Settings.Rows[4].Options[1].FileValue == "far" &&
+                titleHooks.Settings.Rows[4].Options[2].Name == "Very far" &&
+                titleHooks.Settings.Rows[4].Options[2].FileValue == "very_far" &&
+                titleHooks.Settings.Rows[4].Description.find('&') == std::string_view::npos,
+            "NSMB2 Settings provider must expose 4 Controls rows, Camera distance, and 8 per-element HUD toggles");
     {
-        const std::array<std::string_view, 7U> kExpectedHudKeys = {
-            "hud_show_lives", "hud_show_star_coins", "hud_show_timer", "hud_show_score",
-            "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
+        const std::array<std::string_view, 8U> kExpectedHudKeys = {
+            "hud_show_lives", "hud_show_star_coins", "hud_show_coins", "hud_show_timer",
+            "hud_show_score", "hud_show_reserve_item", "hud_show_p_meter", "hud_show_world_map",
         };
         for (size_t i = 0U; i < kExpectedHudKeys.size(); ++i) {
-            const auto& row = titleHooks.Settings.Rows[3U + i];
+            const auto& row = titleHooks.Settings.Rows[5U + i];
             Require(row.Key == kExpectedHudKeys[i] && row.File == kExpectedHudKeys[i] &&
                         row.Category == "Display" &&
                         row.SubPage != nullptr && std::string_view(row.SubPage) == "HUD" &&
@@ -431,16 +723,16 @@ void TestEndToEndCoopHooks() {
         Require(titleHooks.Settings.CategoryStyles.empty(),
                 "NSMB2 Settings provider must not register a separate top-level HUD sidebar tab");
     }
-    Require(titleHooks.Settings.Rows[1].Description.find("Dynamic") != std::string_view::npos &&
-                titleHooks.Settings.Rows[1].Description.find("Classic") != std::string_view::npos &&
-                titleHooks.Settings.Rows[1].Label.find('&') == std::string_view::npos &&
-                titleHooks.Settings.Rows[1].Description.find('&') == std::string_view::npos,
-            "Co-op camera label and footer description must explain Dynamic vs Classic with zero ampersands");
-    Require(titleHooks.Settings.Rows[2].Description.find("vanilla") != std::string_view::npos &&
-                titleHooks.Settings.Rows[2].Description.find("Wonder") != std::string_view::npos,
-            "Player collision footer description must explain vanilla NSMB bumping vs Super Mario Bros. Wonder pass-through");
-    Require(titleHooks.Settings.Rows[2].Label.find('&') == std::string_view::npos &&
+    Require(titleHooks.Settings.Rows[2].Description.find("Dynamic") != std::string_view::npos &&
+                titleHooks.Settings.Rows[2].Description.find("Classic") != std::string_view::npos &&
+                titleHooks.Settings.Rows[2].Label.find('&') == std::string_view::npos &&
                 titleHooks.Settings.Rows[2].Description.find('&') == std::string_view::npos,
+            "Co-op camera label and footer description must explain Dynamic vs Classic with zero ampersands");
+    Require(titleHooks.Settings.Rows[3].Description.find("vanilla") != std::string_view::npos &&
+                titleHooks.Settings.Rows[3].Description.find("Wonder") != std::string_view::npos,
+            "Player collision footer description must explain vanilla NSMB bumping vs Super Mario Bros. Wonder pass-through");
+    Require(titleHooks.Settings.Rows[3].Label.find('&') == std::string_view::npos &&
+                titleHooks.Settings.Rows[3].Description.find('&') == std::string_view::npos,
             "Player collision label and description must contain zero ampersands");
     Require(StarboardCtr::CoopSupportedNpadPlayers(0U) == 2U &&
                 StarboardCtr::CoopSupportedNpadPlayers(1U) == 2U,
@@ -1976,7 +2268,7 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
             "P2 A confirms in Course Pause while Bubble & Reserve Item stay gated while paused");
 
     // 3e. Sideways single Joy-Con (JoyLeft): Minus (Select) pauses WITHOUT dropping Reserve Item,
-    //     and sideways stick-click (ReserveItemTriggered) drops P2 Reserve on rising edge only!
+    //     and sideways X (ReserveItemTriggered) drops P2 Reserve on rising edge only!
     coursePaused = false;
     guestPauseMenu = false;
     mockP2.GuestButtons = 0U;
@@ -1991,15 +2283,15 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
                 coop.GetStats().P2ReserveItems == resBeforeSideways &&
                 (mem.GetU32(a.SyncedPadP1Addr + 0x0CU) & kSeadBtnStart) != 0U,
             "Sideways JoyLeft Minus must trigger Pause cleanly without also dropping Reserve Item");
-    mockP2.GuestButtons = (1U << 6U); // Sideways stick-click also sets DpadUp
+    mockP2.GuestButtons = (1U << 10U); // Sideways X (top face button)
     mockP2.ReserveItemTriggered = true;
     runFrame();
     Require(coop.GetStats().P2ReserveItems == resBeforeSideways + 1U &&
-                (mem.GetU32(a.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) == 0U,
-            "Sideways Joy-Con stick-click must drop P2 Reserve on rising edge while stripping kSeadBtnUp");
+                (mem.GetU32(a.SyncedPadP2Addr + 0x08U) & (kSeadBtnUp | kSeadBtnX)) == 0U,
+            "Sideways Joy-Con X must drop P2 Reserve on rising edge while stripping X (never Run)");
     runFrame(); // Held continuously -> must NOT double-fire
     Require(coop.GetStats().P2ReserveItems == resBeforeSideways + 1U,
-            "Holding sideways Joy-Con stick-click must not re-fire Reserve Item");
+            "Holding sideways Joy-Con X must not re-fire Reserve Item");
     mockP2.ReserveItemTriggered = false;
 
     // 3e-bis. Toad's House guard (AreaTask + 0x4D != 0): neither P1 D-Pad Up nor P2
@@ -2018,12 +2310,12 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
                 (mem.GetU32(a.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) == 0U &&
                 (mem.GetU32(a.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) == 0U,
             "Inside Toad House (AreaTask+0x4D!=0), neither P1 nor P2 D-Pad Up may emit Reserve Item");
-    // Sideways stick-click is also suppressed inside a Toad House.
+    // Sideways X is also suppressed inside a Toad House.
     mockP2.Sideways = true;
     mockP2.ReserveItemTriggered = true;
     runFrame(0U, 0U);
     Require(coop.GetStats().P2ReserveItems == p2ResInToadBefore,
-            "Inside Toad House, P2 sideways stick-click must not emit Reserve Item");
+            "Inside Toad House, P2 sideways X must not emit Reserve Item");
     // Leaving Toad House (AreaTask + 0x4D == 0) restores both P1 & P2 Reserve cleanly!
     mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
     mockP2.Sideways = false;
@@ -2035,6 +2327,328 @@ void TestCoopUxFixesReserveReturnToMapAndP2Pause() {
     Require(coop.GetStats().P1ReserveItems == p1ResInToadBefore + 1U &&
                 coop.GetStats().P2ReserveItems == p2ResInToadBefore + 1U,
             "Leaving Toad House must restore both P1 and P2 Reserve Item triggers immediately");
+
+    // 3e-ter. v0.1.4 single sideways Joy-Con (P2) in active course gameplay:
+    //   B = Jump, Y = Run, X = Drop Reserve Item (stripped, never Run), A = Spin Jump
+    //   (R, never a second Jump), SL / SR Spin, SL + SR Bubble, SL + A never Bubble,
+    //   stick click reserved for Starboard Settings (no gameplay at all); Pause and
+    //   Toad Houses keep plain A / X.
+    {
+        using Sm3dlNativeGame::SwitchNpadStyleKind;
+        const auto p2Hold = [&]() { return mem.GetU32(a.SyncedPadP2Addr + 0x08U); };
+        const auto joy = [](SwitchNpadStyleKind style, uint64_t raw) {
+            return Nsmb2CoopPortFromSwitchNpad(style, raw, 0, 0, 0, 0);
+        };
+        constexpr uint64_t kJlRight = uint64_t{1U} << 14U; // -> X
+        constexpr uint64_t kJlDown = uint64_t{1U} << 15U;  // -> A
+        constexpr uint64_t kJlLeft = uint64_t{1U} << 12U;  // -> B
+        constexpr uint64_t kJlUp = uint64_t{1U} << 13U;    // -> Y
+        constexpr uint64_t kJlSl = uint64_t{1U} << 24U;    // -> L
+        constexpr uint64_t kJlSr = uint64_t{1U} << 25U;    // -> R
+        constexpr uint64_t kJlStick = uint64_t{1U} << 4U;  // Settings shortcut
+        coursePaused = false;
+        guestPauseMenu = false;
+        mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+        const uint64_t res0 = coop.GetStats().P2ReserveItems;
+        const uint64_t bub0 = coop.GetStats().P2Bubbles;
+
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlStick);
+        Require(mockP2.Sideways && mockP2.GuestButtons == 0U && !mockP2.ReserveItemTriggered &&
+                    !StarboardCtr::CoopPortTriggersReserveItem(mockP2) &&
+                    !StarboardCtr::CoopPortTriggersPause(mockP2),
+                "v0.1.4: P2 single Joy-Con stick click carries no gameplay button (Settings only)");
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 && p2Hold() == 0U,
+                "v0.1.4: P2 single Joy-Con stick click never drops the Reserve Item");
+
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlRight);
+        Require(mockP2.ReserveItemTriggered && (mockP2.GuestButtons & (1U << 10U)) != 0U,
+                "v0.1.4: P2 single Joy-Con X is its Reserve Item button");
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 + 1U &&
+                    (p2Hold() & (kSeadBtnX | kSeadBtnY | kSeadBtnUp)) == 0U,
+                "v0.1.4: P2 single Joy-Con X drops Reserve Item in course and never Runs");
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 + 1U,
+                "v0.1.4: holding P2 single Joy-Con X never re-fires Reserve Item");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlDown);
+        runFrame();
+        Require((p2Hold() & kSeadBtnR) != 0U && (p2Hold() & (kSeadBtnA | kSeadBtnB)) == 0U,
+                "v0.1.4: P2 single Joy-Con A is Spin Jump (R) in course, never a second Jump");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlDown | kJlSl);
+        runFrame();
+        Require(coop.GetStats().P2Bubbles == bub0,
+                "v0.1.4: P2 single Joy-Con SL + A (both Spin) never triggers the 2P Bubble");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+        Require((p2Hold() & (kSeadBtnR | kSeadBtnA)) == 0U,
+                "v0.1.4: releasing P2 single Joy-Con A releases its Spin Jump");
+
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlLeft);
+        runFrame();
+        Require((p2Hold() & kSeadBtnB) != 0U && (p2Hold() & kSeadBtnR) == 0U,
+                "v0.1.4: P2 single Joy-Con B stays Jump");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlUp);
+        runFrame();
+        Require((p2Hold() & kSeadBtnY) != 0U && coop.GetStats().P2ReserveItems == res0 + 1U,
+                "v0.1.4: P2 single Joy-Con Y stays Run / Fireball / Grab");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlSl | kJlSr);
+        runFrame();
+        Require(coop.GetStats().P2Bubbles == bub0 + 1U,
+                "v0.1.4: P2 single Joy-Con SL + SR still triggers the 2P Bubble");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+
+        // JoyRight: Y (raw bit 3) -> X -> Reserve Item; X (raw bit 2) -> A -> Spin.
+        mockP2 = joy(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 3U);
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 + 2U && (p2Hold() & kSeadBtnX) == 0U,
+                "v0.1.4: P2 single JoyRight top face button drops Reserve Item");
+        mockP2 = joy(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 2U);
+        runFrame();
+        Require((p2Hold() & kSeadBtnR) != 0U && (p2Hold() & kSeadBtnA) == 0U,
+                "v0.1.4: P2 single JoyRight right face button is Spin Jump");
+        mockP2 = joy(SwitchNpadStyleKind::JoyRight, 0U);
+        runFrame();
+
+        // A Spin held when Pause opens stays stripped until released (never confirms).
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlDown);
+        runFrame();
+        coursePaused = true;
+        guestPauseMenu = true;
+        runFrame();
+        Require((p2Hold() & (kSeadBtnA | kSeadBtnR)) == 0U,
+                "v0.1.4: P2 Spin A held into Pause stays stripped (never a Pause confirm)");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+        // Fresh presses in Pause keep plain A / X.
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlDown);
+        runFrame();
+        Require((p2Hold() & kSeadBtnA) != 0U && (p2Hold() & kSeadBtnR) == 0U,
+                "v0.1.4: P2 single Joy-Con A confirms in Pause");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlRight);
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 + 2U && (p2Hold() & kSeadBtnX) != 0U,
+                "v0.1.4: P2 single Joy-Con X stays X in Pause (no Reserve Item)");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        coursePaused = false;
+        guestPauseMenu = false;
+        runFrame();
+
+        // Toad House: A stays Jump.
+        mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 1U);
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, kJlDown);
+        runFrame();
+        Require((p2Hold() & kSeadBtnA) != 0U && (p2Hold() & kSeadBtnR) == 0U,
+                "v0.1.4: P2 single Joy-Con A stays Jump inside a Toad House");
+        mockP2 = joy(SwitchNpadStyleKind::JoyLeft, 0U);
+        runFrame();
+        mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+
+        // P1 single Joy-Con: SL + A (Spin from A only) never bubbles; SL + SR does.
+        const uint64_t p1Bub0 = coop.GetStats().P1Bubbles;
+        runFrame(0U, 0U);
+        coop.SetP1SpinFromFaceOnly(true);
+        runFrame(kSeadBubbleChord, kSeadBubbleChord);
+        Require(coop.GetStats().P1Bubbles == p1Bub0,
+                "v0.1.4: P1 single Joy-Con SL + A (Spin from A) never triggers the 2P Bubble");
+        coop.SetP1SpinFromFaceOnly(false);
+        runFrame(0U, 0U);
+        runFrame(kSeadBubbleChord, kSeadBubbleChord);
+        Require(coop.GetStats().P1Bubbles == p1Bub0 + 1U,
+                "v0.1.4: P1 single Joy-Con SL + SR still triggers the 2P Bubble");
+        runFrame(0U, 0U);
+        mockP2 = StarboardCtr::CoopPortInput{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+    }
+
+    // 3e-quater. v0.1.4 P2 follows a CUSTOM active Button Mapping (the table P1's
+    //   Settings -> Button Mapping edits): rebinding moves P2's buttons exactly like
+    //   P1's, and a rebound X / A loses its single Joy-Con extra meaning (Reserve
+    //   Item / Spin Jump) because it is no longer on its own slot.
+    {
+        using Sm3dlNativeGame::SwitchNpadStyleKind;
+        const auto p2Hold = [&]() { return mem.GetU32(a.SyncedPadP2Addr + 0x08U); };
+        constexpr uint32_t kHidA = 1U << 0U;
+        constexpr uint32_t kHidB = 1U << 1U;
+        constexpr uint32_t kHidX = 1U << 10U;
+        constexpr uint32_t kHidY = 1U << 11U;
+        constexpr uint64_t kJlRight = uint64_t{1U} << 14U; // -> X
+        constexpr uint64_t kJlDown = uint64_t{1U} << 15U;  // -> A
+        constexpr uint64_t kJlLeft = uint64_t{1U} << 12U;  // -> B
+        constexpr uint64_t kJlUp = uint64_t{1U} << 13U;    // -> Y
+
+        // Custom table: A <-> B swapped, X presses Y, Y untouched.
+        StarboardCtr::ButtonMappingTable custom = StarboardCtr::CanonicalButtonMappingTable();
+        custom.HidByGamepadBit[0] = kHidB;
+        custom.HidByGamepadBit[1] = kHidA;
+        custom.HidByGamepadBit[2] = kHidY;
+        Require(custom.IsRebound(0U) && custom.IsRebound(1U) && custom.IsRebound(2U) &&
+                    !custom.IsRebound(3U),
+                "v0.1.4 remap: custom table rebinds A, B and X and keeps Y on its own slot");
+        const auto pad = [&](SwitchNpadStyleKind style, uint64_t raw,
+                             const StarboardCtr::ButtonMappingTable& table) {
+            return Nsmb2CoopPadFromSwitchNpad(style, raw, 0, 0, 0, 0, table);
+        };
+
+        // Pure mapping: P2's pad goes through the given table, own-slot bits follow it.
+        {
+            const auto sA = pad(SwitchNpadStyleKind::JoyLeft, kJlDown, custom);
+            const auto sB = pad(SwitchNpadStyleKind::JoyLeft, kJlLeft, custom);
+            const auto sX = pad(SwitchNpadStyleKind::JoyLeft, kJlRight, custom);
+            const auto sY = pad(SwitchNpadStyleKind::JoyLeft, kJlUp, custom);
+            Require(sA.Port.GuestButtons == kHidB && sA.OwnSlotHid == 0U,
+                    "v0.1.4 remap: P2 A presses B through the custom table (not on its own slot)");
+            Require(sB.Port.GuestButtons == kHidA && sB.OwnSlotHid == 0U,
+                    "v0.1.4 remap: P2 B presses A through the custom table (not on its own slot)");
+            Require(sX.Port.GuestButtons == kHidY && sX.OwnSlotHid == 0U &&
+                        !sX.Port.ReserveItemTriggered,
+                    "v0.1.4 remap: P2 X rebound to Y is no Reserve Item button");
+            Require(sY.Port.GuestButtons == kHidY && sY.OwnSlotHid == kHidY,
+                    "v0.1.4 remap: P2 Y left alone stays Y on its own slot");
+            // JoyRight: raw Y (bit 3) -> X, raw X (bit 2) -> A through the same table.
+            const auto jrX = pad(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 3U, custom);
+            const auto jrA = pad(SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 2U, custom);
+            Require(jrX.Port.GuestButtons == kHidY && !jrX.Port.ReserveItemTriggered &&
+                        jrA.Port.GuestButtons == kHidB && jrA.OwnSlotHid == 0U,
+                    "v0.1.4 remap: P2 JoyRight follows the same custom table");
+            // Canonical table == default overload while nothing is published.
+            StarboardCtr::ResetActiveButtonMapping();
+            const auto canon = pad(SwitchNpadStyleKind::JoyLeft, kJlRight,
+                                   StarboardCtr::CanonicalButtonMappingTable());
+            const auto dflt = Nsmb2CoopPadFromSwitchNpad(SwitchNpadStyleKind::JoyLeft, kJlRight,
+                                                         0, 0, 0, 0);
+            Require(canon.Port.GuestButtons == kHidX && canon.OwnSlotHid == kHidX &&
+                        canon.Port.ReserveItemTriggered &&
+                        dflt.Port.GuestButtons == canon.Port.GuestButtons &&
+                        dflt.OwnSlotHid == canon.OwnSlotHid,
+                    "v0.1.4 remap: unpublished active mapping is the canonical table");
+            // Published full-controller custom table applies to upright P2 (FullKey / JoyDual).
+            StarboardCtr::PublishActiveButtonMapping(custom, 77U);
+            uint64_t rev = 0U;
+            const auto liveFull = Nsmb2CoopPadFromSwitchNpad(SwitchNpadStyleKind::FullKey,
+                                                             uint64_t{1U} << 0U, // Switch A
+                                                             0, 0, 0, 0);
+            Require(StarboardCtr::ActiveButtonMappingPublished(&rev) && rev == 77U &&
+                        liveFull.Port.GuestButtons == kHidB && liveFull.OwnSlotHid == 0U,
+                    "v0.1.4 remap: upright live P2 read uses the published active Button Mapping");
+#if __has_include("starboard_single_joycon_mapping.h")
+            // Single sideways Joy-Con P2 uses its own separate single Joy-Con profile
+            // (independent of the full-controller table).
+            const auto liveSidewaysDefault = Nsmb2CoopPadFromSwitchNpad(SwitchNpadStyleKind::JoyLeft,
+                                                                        kJlDown, 0, 0, 0, 0);
+            Require(liveSidewaysDefault.Port.GuestButtons == kHidA && liveSidewaysDefault.OwnSlotHid == kHidA,
+                    "v0.1.4 remap: sideways P2 ignores full-controller table and uses single Joy-Con profile");
+            auto sjc = StarboardCtr::DefaultSingleJoyConMapping();
+            sjc.Targets[0] = Sm3dlNativeGame::NativeControlAction::B; // rotated A -> B
+            sjc.Targets[1] = Sm3dlNativeGame::NativeControlAction::A; // rotated B -> A
+            StarboardCtr::SetActiveSingleJoyConMapping(sjc);
+            const auto liveSidewaysCustom = Nsmb2CoopPadFromSwitchNpad(SwitchNpadStyleKind::JoyLeft,
+                                                                       kJlDown, 0, 0, 0, 0);
+            Require(liveSidewaysCustom.Port.GuestButtons == kHidB && liveSidewaysCustom.OwnSlotHid == 0U,
+                    "v0.1.4 remap: sideways P2 read uses ActiveSingleJoyConButtonMapping");
+            StarboardCtr::ResetActiveSingleJoyConMapping();
+#else
+            const auto live = Nsmb2CoopPadFromSwitchNpad(SwitchNpadStyleKind::JoyLeft, kJlDown,
+                                                         0, 0, 0, 0);
+            Require(live.Port.GuestButtons == kHidB && live.OwnSlotHid == 0U,
+                    "v0.1.4 remap: live P2 read uses the published active Button Mapping");
+#endif
+            StarboardCtr::CoopPortInput mapped{};
+            mapped.GuestButtons = kHidX | kHidY;
+            Require(Nsmb2OwnSlotHidFromMapping(mapped, custom) == kHidY &&
+                        Nsmb2OwnSlotHidFromMapping(mapped, StarboardCtr::CanonicalButtonMappingTable()) ==
+                            (kHidX | kHidY),
+                    "v0.1.4 remap: scripted / desktop own-slot bits drop rebound buttons only");
+            StarboardCtr::ResetActiveButtonMapping();
+        }
+
+        // End to end through the hooks with the sample source (the Switch path).
+        coursePaused = false;
+        guestPauseMenu = false;
+        mem.PutU8(kAreaTaskAddr + Off::kAreaTaskToadHouseFlag, 0U);
+        Nsmb2P2PadSample sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, custom);
+        coop.SetPort1SampleSource(
+            [](void* ctx) noexcept { return *static_cast<Nsmb2P2PadSample*>(ctx); }, &sample);
+        runFrame();
+        const uint64_t res0 = coop.GetStats().P2ReserveItems;
+
+        sample = pad(SwitchNpadStyleKind::JoyLeft, kJlRight, custom);
+        runFrame();
+        Require(coop.LastPort1OwnSlotHid() == 0U && coop.GetStats().P2ReserveItems == res0 &&
+                    (p2Hold() & kSeadBtnY) != 0U && (p2Hold() & kSeadBtnX) == 0U,
+                "v0.1.4 remap: P2 X rebound to Y Runs (Y) in course and never drops Reserve Item");
+        sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, custom);
+        runFrame();
+
+        sample = pad(SwitchNpadStyleKind::JoyLeft, kJlDown, custom);
+        runFrame();
+        Require((p2Hold() & kSeadBtnB) != 0U && (p2Hold() & (kSeadBtnA | kSeadBtnR)) == 0U,
+                "v0.1.4 remap: P2 A rebound to B Jumps (B) and is never Spin Jump");
+        sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, custom);
+        runFrame();
+
+        sample = pad(SwitchNpadStyleKind::JoyLeft, kJlLeft, custom);
+        runFrame();
+        Require((p2Hold() & kSeadBtnA) != 0U && (p2Hold() & kSeadBtnR) == 0U,
+                "v0.1.4 remap: P2 B rebound to A presses plain A (a rebound A never Spins)");
+        sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, custom);
+        runFrame();
+
+        // Y -> X: X arrives from another controller button, so it is plain X (Run).
+        StarboardCtr::ButtonMappingTable yToX = StarboardCtr::CanonicalButtonMappingTable();
+        yToX.HidByGamepadBit[3] = kHidX;
+        sample = pad(SwitchNpadStyleKind::JoyLeft, kJlUp, yToX);
+        runFrame();
+        Require(coop.GetStats().P2ReserveItems == res0 && (p2Hold() & kSeadBtnX) != 0U,
+                "v0.1.4 remap: X pressed by a rebound Y is plain X (no Reserve Item)");
+        sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, yToX);
+        runFrame();
+
+        // Back to the canonical table: X on its own slot drops the Reserve Item again.
+        sample = pad(SwitchNpadStyleKind::JoyLeft, kJlRight, StarboardCtr::CanonicalButtonMappingTable());
+        runFrame();
+        Require(coop.LastPort1OwnSlotHid() == kHidX && coop.GetStats().P2ReserveItems == res0 + 1U &&
+                    (p2Hold() & kSeadBtnX) == 0U,
+                "v0.1.4 remap: canonical X on its own slot drops the P2 Reserve Item again");
+        sample = pad(SwitchNpadStyleKind::JoyLeft, 0U, StarboardCtr::CanonicalButtonMappingTable());
+        runFrame();
+
+        // Legacy Port1 source (scripted / desktop, already mapped): own-slot bits come
+        // from the ACTIVE mapping, so a published X rebind also blocks its Reserve Item.
+        coop.SetPort1SampleSource(nullptr, nullptr);
+        StarboardCtr::PublishActiveButtonMapping(custom, 78U);
+        mockP2 = StarboardCtr::CoopPortInput{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+        mockP2.Sideways = true;
+        runFrame();
+        mockP2.GuestButtons = kHidX;
+        mockP2.ReserveItemTriggered = true;
+        runFrame();
+        Require(coop.LastPort1OwnSlotHid() == 0U && coop.GetStats().P2ReserveItems == res0 + 1U &&
+                    (p2Hold() & kSeadBtnX) != 0U,
+                "v0.1.4 remap: scripted P2 X with X rebound (published) is plain X, no Reserve Item");
+        mockP2.GuestButtons = 0U;
+        mockP2.ReserveItemTriggered = false;
+        runFrame();
+        StarboardCtr::ResetActiveButtonMapping();
+        mockP2.GuestButtons = kHidX;
+        mockP2.ReserveItemTriggered = true;
+        runFrame();
+        Require(coop.LastPort1OwnSlotHid() == kHidX && coop.GetStats().P2ReserveItems == res0 + 2U,
+                "v0.1.4 remap: scripted P2 X with the canonical mapping drops the Reserve Item");
+        mockP2 = StarboardCtr::CoopPortInput{};
+        mockP2.Joined = true;
+        mockP2.Connected = true;
+        runFrame();
+    }
 
     // 3f. World Map Pause: P2 + opens World Map Pause; while WorldMapOverlayPause is true,
     //     guest SyncedPadP1 is NOT poked (overlay owns P2 input); when native Save/Quit confirm
@@ -3797,7 +4411,16 @@ void TestSingleJoyCon2pCoopEndToEnd() {
         cp.CirclePadY = static_cast<int16_t>((static_cast<int32_t>(st.LeftY) * 154) / 32767);
         cp.GuestButtons = gbToCtrHid(gb) |
                           StarboardCtr::CoopCirclePadDirections(cp.CirclePadX, cp.CirclePadY);
-        cp.ReserveItemTriggered = (gb & (1U << 11U)) != 0U;
+        // starboard-ctr 8bcae305: the stick click is the Settings shortcut only;
+        // the single Joy-Con's X is its Reserve Item button.
+        cp.ReserveItemTriggered = (gb & (1U << 2U)) != 0U;
+        if (!horizHold) {
+            const auto real = Nsmb2CoopPortFromSwitchNpad(style, rawBtns, lx, ly, rx, ry);
+            Require(real.GuestButtons == cp.GuestButtons && real.CirclePadX == cp.CirclePadX &&
+                        real.CirclePadY == cp.CirclePadY && real.Sideways &&
+                        real.ReserveItemTriggered == cp.ReserveItemTriggered,
+                    "Nsmb2CoopPortFromSwitchNpad matches the reference single Joy-Con mapping");
+        }
         return cp;
     };
 
@@ -3824,8 +4447,12 @@ void TestSingleJoyCon2pCoopEndToEnd() {
         Require(HidToSeadControllerBits(jlSlSr.GuestButtons) == kSeadBubbleChord, "JoyLeft SL+SR must trigger Bubble chord");
         Require(StarboardCtr::CoopPortTriggersPause(jlMinus) && !StarboardCtr::CoopPortTriggersReserveItem(jlMinus),
                 "JoyLeft Minus must trigger Pause ONLY (never Reserve Item)");
-        Require(StarboardCtr::CoopPortTriggersReserveItem(jlStickClick) && !StarboardCtr::CoopPortTriggersPause(jlStickClick),
-                "JoyLeft Stick click must trigger Reserve Item ONLY (never Pause)");
+        Require(!StarboardCtr::CoopPortTriggersReserveItem(jlStickClick) &&
+                    !StarboardCtr::CoopPortTriggersPause(jlStickClick) &&
+                    jlStickClick.GuestButtons == 0U,
+                "JoyLeft Stick click is the Settings shortcut only (no Reserve Item, Pause or button)");
+        Require(jlX.ReserveItemTriggered && !StarboardCtr::CoopPortTriggersPause(jlX),
+                "JoyLeft top face button (X) is the single Joy-Con Reserve Item button");
         Require((CoopPortToOverlayPauseButtons(jlStickClick) & StarboardCtr::TitleOverlayButton::Up) == 0U,
                 "JoyLeft Stick click must not spuriously move World Map Pause cursor Up");
         Require(jlStickRight.CirclePadX == 154 && jlStickRight.CirclePadY == 0 &&
@@ -3854,8 +4481,12 @@ void TestSingleJoyCon2pCoopEndToEnd() {
         Require(HidToSeadControllerBits(jrSlSr.GuestButtons) == kSeadBubbleChord, "JoyRight SL+SR must trigger Bubble chord");
         Require(StarboardCtr::CoopPortTriggersPause(jrPlus) && !StarboardCtr::CoopPortTriggersReserveItem(jrPlus),
                 "JoyRight Plus must trigger Pause ONLY (never Reserve Item)");
-        Require(StarboardCtr::CoopPortTriggersReserveItem(jrStickClick) && !StarboardCtr::CoopPortTriggersPause(jrStickClick),
-                "JoyRight Stick click must trigger Reserve Item ONLY (never Pause)");
+        Require(!StarboardCtr::CoopPortTriggersReserveItem(jrStickClick) &&
+                    !StarboardCtr::CoopPortTriggersPause(jrStickClick) &&
+                    jrStickClick.GuestButtons == 0U,
+                "JoyRight Stick click is the Settings shortcut only (no Reserve Item, Pause or button)");
+        Require(jrX.ReserveItemTriggered && !StarboardCtr::CoopPortTriggersPause(jrX),
+                "JoyRight top face button (X) is the single Joy-Con Reserve Item button");
         Require((CoopPortToOverlayPauseButtons(jrStickClick) & StarboardCtr::TitleOverlayButton::Up) == 0U,
                 "JoyRight Stick click must not spuriously move World Map Pause cursor Up");
         Require(jrStickRight.CirclePadX == 154 && jrStickRight.CirclePadY == 0 &&
@@ -3875,6 +4506,287 @@ void TestSingleJoyCon2pCoopEndToEnd() {
     }
 }
 
+void TestIssue3ReserveItemTriggerSoloAndCoop() {
+    using namespace nsmb2_coop;
+    using Off = Nsmb2CoopOffsets;
+    using StarboardTitle::Nsmb2CoopHooks;
+    using StarboardTitle::Nsmb2CoopPadFromSwitchNpad;
+    using StarboardTitle::Nsmb2P2PadSample;
+    using StarboardTitle::Nsmb2ReserveItemTrigger;
+    using Sm3dlNativeGame::SwitchNpadStyleKind;
+
+    // 1. Nsmb2CoopPadFromSwitchNpad R3 detection:
+    //    - FullKey / JoyDual with StickR alone -> R3Held == true
+    //    - FullKey with StickL + StickR (L3+R3 Settings chord) -> R3Held == false
+    //    - Single sideways Joy-Con -> R3Held == false (stick click reserved for Settings)
+    {
+        const auto r3Full = Nsmb2CoopPadFromSwitchNpad(
+            SwitchNpadStyleKind::FullKey, uint64_t{1U} << 5U, 0, 0, 0, 0);
+        const auto r3Dual = Nsmb2CoopPadFromSwitchNpad(
+            SwitchNpadStyleKind::JoyDual, uint64_t{1U} << 5U, 0, 0, 0, 0);
+        const auto l3r3Chord = Nsmb2CoopPadFromSwitchNpad(
+            SwitchNpadStyleKind::FullKey, (uint64_t{1U} << 4U) | (uint64_t{1U} << 5U), 0, 0, 0, 0);
+        const auto jrStick = Nsmb2CoopPadFromSwitchNpad(
+            SwitchNpadStyleKind::JoyRight, uint64_t{1U} << 5U, 0, 0, 0, 0);
+        Require(r3Full.R3Held && r3Dual.R3Held,
+                "Issue #3: FullKey and JoyDual StickR click alone must set sample.R3Held");
+        Require(!l3r3Chord.R3Held,
+                "Issue #3: L3+R3 Settings shortcut chord must suppress sample.R3Held");
+        Require(!jrStick.R3Held,
+                "Issue #3: Single sideways Joy-Con stick click must never set sample.R3Held");
+    }
+
+    // 2. 1P Solo OnMidFramePre stripping across all 4 Reserve Item triggers + P1 sideways Joy-Con.
+    {
+        FakeGuestMemory mem;
+        PopulateEurV0Signatures(mem);
+        const auto& kAddr = kNsmb2CoopBuilds[0].Addresses;
+
+        constexpr uint32_t kWipeTopAddr = 0x08005000U;
+        mem.PutU32(kAddr.WipeMgrTopPtr, kWipeTopAddr);
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+
+        Nsmb2CoopHooks coop;
+        coop.SetEnabled(false);
+        bool p1ReserveSrc = false;
+        coop.SetP1DpadUpSource(
+            [](void* ctx) noexcept -> bool { return *static_cast<const bool*>(ctx); },
+            &p1ReserveSrc);
+        Require(coop.Update(mem), "Issue #3 1P Solo Update patches WipeMgr");
+
+        std::array<uint32_t, 16> regs{};
+        StarboardCtr::TitleCheatGuestState st{regs.data()};
+        uint32_t nextPc = 0U;
+
+        const auto runSoloPad = [&](float sx, float sy, uint32_t hold, uint32_t trig, uint32_t rel) {
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x00U, std::bit_cast<uint32_t>(sx));
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x04U, std::bit_cast<uint32_t>(sy));
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, hold);
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, trig);
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, rel);
+            regs[0] = kWipeTopAddr;
+            Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                        nextPc == kAddr.WipeMgrCalcOrigPc,
+                    "Issue #3 1P Solo MidFramePre succeeds");
+        };
+
+        // StickUp: strips ONLY kSeadStickUp + positive StickY; preserves D-Pad Up (doors/pipes!) and StickX!
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::StickUp);
+        p1ReserveSrc = false; // Even below trigger threshold (slight stick tilt), strip StickUp!
+        runSoloPad(0.60F, 0.35F, kSeadBtnUp | kSeadStickUp | kSeadStickRight,
+                   kSeadBtnUp | kSeadStickUp, 0U);
+        Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadBtnUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x0CU) & kSeadStickUp) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickRight) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x00U)) == 0.60F &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == 0.0F,
+                "Issue #3 1P Solo StickUp must strip kSeadStickUp/positive StickY while keeping D-Pad Up and StickX intact");
+
+        // StickUp must NEVER clamp negative StickY (crouching/ground-pounding with stick down).
+        runSoloPad(0.0F, -0.85F, kSeadStickDown, kSeadStickDown, 0U);
+        Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickDown) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == -0.85F,
+                "Issue #3 1P Solo StickUp must preserve downward StickY and kSeadStickDown");
+
+        // StickUp with P1 single sideways Joy-Con must NEVER strip StickUp (its only movement stick!).
+        coop.SetP1SidewaysJoyCon(true);
+        runSoloPad(0.0F, 0.90F, kSeadStickUp, kSeadStickUp, 0U);
+        Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == 0.90F,
+                "Issue #3 1P Solo single sideways Joy-Con must preserve StickUp even when setting is StickUp");
+        coop.SetP1SidewaysJoyCon(false);
+
+        // Minus: strips ONLY kSeadBtnSelect; preserves BOTH D-Pad Up and Stick Up!
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::Minus);
+        p1ReserveSrc = true;
+        runSoloPad(0.0F, 0.90F, kSeadBtnUp | kSeadStickUp | kSeadBtnSelect,
+                   kSeadBtnUp | kSeadStickUp | kSeadBtnSelect, 0U);
+        Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnSelect) == 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == 0.90F,
+                "Issue #3 1P Solo Minus must strip only Select while preserving D-Pad Up and Stick Up");
+
+        // R3: preserves D-Pad Up, Stick Up, AND Select!
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::R3);
+        p1ReserveSrc = true;
+        runSoloPad(0.0F, 0.90F, kSeadBtnUp | kSeadStickUp | kSeadBtnSelect,
+                   kSeadBtnUp | kSeadStickUp | kSeadBtnSelect, 0U);
+        Require((mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnSelect) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == 0.90F,
+                "Issue #3 1P Solo R3 must leave D-Pad Up, Stick Up, and Select untouched");
+    }
+
+    // 3. 2P Co-op end-to-end: independent P1 + P2 Reserve triggers & direction preservation across
+    //    StickUp, Minus, R3 (and P2 sideways Joy-Con override).
+    {
+        FakeGuestMemory mem;
+        PopulateEurV0Signatures(mem);
+        const auto& kAddr = kNsmb2CoopBuilds[0].Addresses;
+
+        constexpr uint32_t kNetMgrAddr = 0x14001000U;
+        constexpr uint32_t kNetFlagAddr = 0x14001400U;
+        constexpr uint32_t kNetErrAddr = 0x14001200U;
+        constexpr uint32_t kNetDataAddr = 0x14001600U;
+        constexpr uint32_t kWipeTopAddr = 0x14001C00U;
+        constexpr uint32_t kPlayerMgrAddr = 0x14001A00U;
+
+        mem.MapRange(kNetMgrAddr, 0x80U, 0U);
+        mem.MapRange(kNetFlagAddr, 0x40U, 0U);
+        mem.MapRange(kNetErrAddr, 0x80U, 0U);
+        mem.MapRange(kNetDataAddr, 0x200U, 0U);
+        mem.MapRange(kWipeTopAddr, 0x40U, 0U);
+        mem.MapRange(kPlayerMgrAddr, 0x80U, 0U);
+        mem.MapRange(kAddr.SceneMgrStateAddr, 0x20U, 0U);
+        mem.MapRange(kAddr.SyncedPadP1Addr, 40U, 0U);
+
+        mem.PutU32(kAddr.NetGameMgrPtr, kNetMgrAddr);
+        mem.PutU32(kAddr.NetGameFlagMgrPtr, kNetFlagAddr);
+        mem.PutU32(kAddr.NetGameErrMgrPtr, kNetErrAddr);
+        mem.PutU32(kAddr.NetGameDataPtr, kNetDataAddr);
+        mem.PutU32(kAddr.WipeMgrTopPtr, kWipeTopAddr);
+        mem.PutU32(kAddr.PlayerMgrPtr, kPlayerMgrAddr);
+        mem.PutU32(kNetMgrAddr + Off::kNetMgrState, kNetStateCoopActive);
+        mem.PutU16(kAddr.SceneMgrStateAddr + Off::kSceneMgrCurrentId,
+                   static_cast<uint16_t>(nsmb2_coop::Nsmb2SceneId::Course));
+        mem.PutU16(kPlayerMgrAddr + Off::kPlayerMgrActiveMask, 0x0003U);
+        for (uint32_t i = 0U; i < Off::kNetPacketSize; ++i) {
+            mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + i, 0U);
+        }
+
+        Nsmb2P2PadSample p2Sample{};
+        p2Sample.Port.Joined = true;
+        p2Sample.Port.Connected = true;
+        bool p1ReserveSrc = false;
+
+        Nsmb2CoopHooks coop;
+        coop.SetEnabled(true);
+        coop.SetPort1SampleSource(
+            [](void* ctx) noexcept -> Nsmb2P2PadSample {
+                return *static_cast<const Nsmb2P2PadSample*>(ctx);
+            },
+            &p2Sample);
+        coop.SetP1DpadUpSource(
+            [](void* ctx) noexcept -> bool { return *static_cast<const bool*>(ctx); },
+            &p1ReserveSrc);
+        Require(coop.Update(mem) && coop.HooksPatched(), "Issue #3 2P Co-op Update patches hooks");
+
+        std::array<uint32_t, 16> regs{};
+        regs[13] = 0x0FFFF000U;
+        regs[14] = 0x00222222U;
+        StarboardCtr::TitleCheatGuestState st{regs.data()};
+        uint32_t nextPc = 0U;
+
+        const auto runCoopFrame = [&](float p1Sx, float p1Sy, uint32_t p1Hold, uint32_t p1Trig) {
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x00U, std::bit_cast<uint32_t>(p1Sx));
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x04U, std::bit_cast<uint32_t>(p1Sy));
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x08U, p1Hold);
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x0CU, p1Trig);
+            mem.PutU32(kAddr.SyncedPadP1Addr + 0x10U, 0U);
+            mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffReserveItem, 0U);
+            mem.PutU8(kNetDataAddr + Off::kNetDataLocalPacket + Off::kPktOffBubble, 0U);
+            Require(coop.ExecuteHook(kCoopMainLoopPreHookPc, st, mem, &nextPc), "Issue #3 Hook 1");
+            regs[0] = kWipeTopAddr;
+            Require(coop.ExecuteHook(kCoopMidFramePreHookPc, st, mem, &nextPc) &&
+                        nextPc == kAddr.NetGameDataPackLocalPc,
+                    "Issue #3 Hook 2");
+            Require(coop.ExecuteHook(kCoopPackPacketPostPc, st, mem, &nextPc), "Issue #3 PackPost");
+        };
+
+        // 3a. StickUp: D-Pad Up on BOTH P1 & P2 passes through intact (zero Reserve drops!).
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::StickUp);
+        p1ReserveSrc = false;
+        p2Sample.Port.Sideways = false;
+        p2Sample.Port.GuestButtons = (1U << 6U); // P2 D-Pad Up
+        p2Sample.Port.CirclePadX = 0;
+        p2Sample.Port.CirclePadY = 0;
+        p2Sample.R3Held = false;
+        runCoopFrame(0.0F, 0.0F, kSeadBtnUp, kSeadBtnUp);
+        Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 0U &&
+                    mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) != 0U,
+                "Issue #3 2P StickUp: D-Pad Up must NOT drop Reserve Item and must pass through for doors/pipes");
+
+        // 3b. StickUp: Left Stick Up on P1 & P2 drops Reserve Item independently and strips Stick Up!
+        p1ReserveSrc = true;
+        p2Sample.Port.GuestButtons = (1U << 6U) | (1U << 30U); // D-Pad Up + Stick Up
+        p2Sample.Port.CirclePadY = 140;
+        runCoopFrame(0.0F, 0.90F, kSeadBtnUp | kSeadStickUp, kSeadBtnUp | kSeadStickUp);
+        Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 1U &&
+                    mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadStickUp) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP1Addr + 0x04U)) == 0.0F &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadStickUp) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnUp) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP2Addr + 0x04U)) == 0.0F,
+                "Issue #3 2P StickUp: Stick Up drops P1/P2 Reserve Item and strips only StickUp while keeping D-Pad Up");
+
+        // Release both triggers for clean edge reset.
+        p1ReserveSrc = false;
+        p2Sample.Port.GuestButtons = 0U;
+        p2Sample.Port.CirclePadY = 0;
+        runCoopFrame(0.0F, 0.0F, 0U, 0U);
+
+        // 3c. Minus: P1 & P2 Minus drop Reserve Item independently and strip Select; D-Pad Up & Stick Up stay intact!
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::Minus);
+        p1ReserveSrc = true;
+        p2Sample.Port.GuestButtons = (1U << 2U) | (1U << 6U) | (1U << 30U); // Select + D-Pad Up + Stick Up
+        p2Sample.Port.CirclePadY = 140;
+        runCoopFrame(0.0F, 0.90F, kSeadBtnSelect | kSeadBtnUp | kSeadStickUp,
+                     kSeadBtnSelect | kSeadBtnUp | kSeadStickUp);
+        Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 1U &&
+                    mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & kSeadBtnSelect) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnUp | kSeadStickUp)) ==
+                        (kSeadBtnUp | kSeadStickUp) &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadBtnSelect) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & (kSeadBtnUp | kSeadStickUp)) ==
+                        (kSeadBtnUp | kSeadStickUp),
+                "Issue #3 2P Minus: Minus drops Reserve Item and strips Select while keeping D-Pad Up & Stick Up");
+
+        p1ReserveSrc = false;
+        p2Sample.Port.GuestButtons = 0U;
+        p2Sample.Port.CirclePadY = 0;
+        runCoopFrame(0.0F, 0.0F, 0U, 0U);
+
+        // 3d. R3: P1 (source) & P2 (sample.R3Held) drop Reserve Item independently; D-Pad Up & Stick Up stay intact!
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::R3);
+        p1ReserveSrc = true;
+        p2Sample.Port.GuestButtons = (1U << 6U) | (1U << 30U);
+        p2Sample.Port.CirclePadY = 140;
+        p2Sample.R3Held = true;
+        runCoopFrame(0.0F, 0.90F, kSeadBtnUp | kSeadStickUp, kSeadBtnUp | kSeadStickUp);
+        Require(mem.GetU8(kNetDataAddr + Off::kNetDataP1Packet + Off::kPktOffReserveItem) == 1U &&
+                    mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 1U &&
+                    (mem.GetU32(kAddr.SyncedPadP1Addr + 0x08U) & (kSeadBtnUp | kSeadStickUp)) ==
+                        (kSeadBtnUp | kSeadStickUp) &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & (kSeadBtnUp | kSeadStickUp)) ==
+                        (kSeadBtnUp | kSeadStickUp),
+                "Issue #3 2P R3: R3 drops Reserve Item independently while preserving D-Pad Up & Stick Up");
+
+        // 3e. P2 single sideways Joy-Con with StickUp setting still uses X and NEVER strips its movement Stick Up!
+        p1ReserveSrc = false;
+        p2Sample.R3Held = false;
+        coop.SetReserveItemTrigger(Nsmb2ReserveItemTrigger::StickUp);
+        p2Sample.Port.Sideways = true;
+        p2Sample.Port.GuestButtons = (1U << 30U); // Sideways Stick Up (no X)
+        p2Sample.Port.CirclePadY = 140;
+        p2Sample.OwnSlotHid = 0U;
+        runCoopFrame(0.0F, 0.0F, 0U, 0U);
+        Require(mem.GetU8(kNetDataAddr + Off::kNetDataP2Packet + Off::kPktOffReserveItem) == 0U &&
+                    (mem.GetU32(kAddr.SyncedPadP2Addr + 0x08U) & kSeadStickUp) != 0U &&
+                    std::bit_cast<float>(mem.GetU32(kAddr.SyncedPadP2Addr + 0x04U)) > 0.8F,
+                "Issue #3 2P sideways Joy-Con under StickUp setting must NOT drop on Stick Up and must keep Stick Up for doors");
+    }
+}
+
 int main() {
     TestSignaturesAndProbing();
     TestHidTranslationAndStateMachine();
@@ -3887,6 +4799,8 @@ int main() {
     Test2pOverlayAndRgba8Decoder();
     TestActive2pHotPathTrims();
     TestSingleJoyCon2pCoopEndToEnd();
+    TestV014CameraDistanceSoloAndCoop();
+    TestIssue3ReserveItemTriggerSoloAndCoop();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "nsmb2_coop_tests: %d failure(s)\n", gFailures);
